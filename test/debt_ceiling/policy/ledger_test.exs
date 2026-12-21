@@ -48,7 +48,42 @@ defmodule DebtCeiling.Policy.LedgerTest do
 
     assert out.new == []
     assert out.status == :pass
-    assert "1 changed" in out.notes
+    assert out.notes == ["1 changed"]
+  end
+
+  test "count_changed: true notes changed findings once, inside the new count" do
+    head = [finding("a", data: %{n: 2}), finding("b")]
+    base = [finding("a", data: %{n: 1})]
+
+    out = Ledger.evaluate(rule(count_changed: true), head, base, nil)
+
+    assert out.notes == ["2 new (including 1 changed)"]
+  end
+
+  test "count_changed: true with nothing changed notes plain new" do
+    out = Ledger.evaluate(rule(count_changed: true), [finding("a")], [], nil)
+    assert out.notes == ["1 new"]
+  end
+
+  test "scope :changed with no changed files considers nothing" do
+    out =
+      Ledger.evaluate(rule(scope: :changed), [finding("a")], [finding("gone")], [])
+
+    assert out.new == []
+    assert out.resolved == []
+    assert out.findings == []
+    assert out.total == 0
+  end
+
+  test "head findings sharing a fingerprint are all kept but the split sees it once" do
+    head = [finding("dup", line: 1), finding("dup", line: 2)]
+
+    out = Ledger.evaluate(rule(), head, [], nil)
+
+    assert length(out.findings) == 2
+    assert out.total == 2
+    assert [%{fingerprint: "dup"}] = out.new
+    assert out.notes == ["1 new"]
   end
 
   test "count_changed: true counts changed findings as new" do

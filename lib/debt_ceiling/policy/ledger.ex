@@ -4,13 +4,17 @@ defmodule DebtCeiling.Policy.Ledger do
 
   A finding in head only is `new`; in base only, `resolved`. A finding present on both sides with
   different `data` is `changed`: it is counted in the notes and is neither new nor a violation unless the
-  rule sets `count_changed: true`. With `scope: :changed` and a list of changed files, only findings whose
+  rule sets `count_changed: true`, when
+  the note reads `"N new (including M changed)"`. With `scope: :changed` and a list of changed files, only findings whose
   `file` or `data[:files]` intersect that list are considered, on both sides. Without a base nothing can be
   compared, so every finding is reported and there is no violation.
+
+  Findings that share a fingerprint all stay in `findings` and `total`, but the new/changed/resolved split
+  sees each fingerprint once (the first head finding with it).
   """
 
-  alias DebtCeiling.Policy.Tier
   alias DebtCeiling.{Finding, Outcome, Rule}
+  alias DebtCeiling.Policy.Tier
 
   @doc "Compares `head` with `base` (or reports `head` alone when `base` is `nil`)."
   @spec evaluate(Rule.t(), [Finding.t()], [Finding.t()] | nil, [String.t()] | nil) :: Outcome.t()
@@ -44,28 +48,37 @@ defmodule DebtCeiling.Policy.Ledger do
     base_by_fp = Map.new(base, &{&1.fingerprint, &1})
     head_fps = MapSet.new(head, & &1.fingerprint)
 
-    {added, present} = Enum.split_with(head, &(not is_map_key(base_by_fp, &1.fingerprint)))
+    {added, present} =
+      head
+      |> Enum.uniq_by(& &1.fingerprint)
+      |> Enum.split_with(&(not is_map_key(base_by_fp, &1.fingerprint)))
+
     changed = Enum.filter(present, &(&1.data != base_by_fp[&1.fingerprint].data))
     resolved = Enum.reject(base, &MapSet.member?(head_fps, &1.fingerprint))
-    new = if Keyword.get(rule.opts, :count_changed, false), do: added ++ changed, else: added
+    count_changed? = Keyword.get(rule.opts, :count_changed, false)
+    new = if count_changed?, do: added ++ changed, else: added
 
     %{
       outcome
       | status: Tier.status(rule.tier, new != []),
         new: new,
         resolved: resolved,
-        notes: notes(new, changed)
+        notes: notes(added, changed, count_changed?)
     }
   end
 
-  defp notes(new, changed) do
-    Enum.reject(
-      [
-        if(new != [], do: "#{length(new)} new"),
-        if(changed != [], do: "#{length(changed)} changed")
-      ],
-      &is_nil/1
-    )
+  defp notes(added, changed, true) do
+    case {length(added) + length(changed), length(changed)} do
+      {0, _} -> []
+      {n, 0} -> ["#{n} new"]
+      {n, m} -> ["#{n} new (including #{m} changed)"]
+    end
+  end
+
+  defp notes(added, changed, false) do
+    [{added, "new"}, {changed, "changed"}]
+    |> Enum.reject(fn {list, _} -> list == [] end)
+    |> Enum.map(fn {list, word} -> "#{length(list)} #{word}" end)
   end
 
   defp scoped(findings, %Rule{opts: opts}, changed_files) when is_list(changed_files) do
