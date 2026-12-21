@@ -10,6 +10,7 @@ defmodule DebtCeiling.MixProject do
       version: @version,
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
+      elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
       description: "A ratchet for technical debt: debt may fall but never rise.",
       package: package(),
@@ -21,6 +22,9 @@ defmodule DebtCeiling.MixProject do
   def application do
     [extra_applications: [:crypto]]
   end
+
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_), do: ["lib"]
 
   defp deps do
     [

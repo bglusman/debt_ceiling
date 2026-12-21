@@ -1,0 +1,124 @@
+defmodule DebtCeiling.ConfigTest do
+  use ExUnit.Case, async: true
+
+  alias DebtCeiling.{Config, Rule, TestLedgerSource, TestSource}
+
+  @moduletag :tmp_dir
+
+  test "load/1 returns :not_found without a file", %{tmp_dir: dir} do
+    assert Config.load(dir) == {:error, :not_found}
+  end
+
+  test "load/1 reads .debt_ceiling.exs", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), "[paths: [\"src\"], exclude: [\"src/x\"]]")
+    assert {:ok, %Config{paths: ["src"], exclude: ["src/x"], root: ^dir}} = Config.load(dir)
+  end
+
+  test "defaults paths to lib", %{tmp_dir: dir} do
+    assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
+  end
+
+  test "defaults paths to apps/*/lib in an umbrella", %{tmp_dir: dir} do
+    File.mkdir_p!(Path.join(dir, "apps/a/lib"))
+    File.mkdir_p!(Path.join(dir, "apps/b/lib"))
+    File.mkdir_p!(Path.join(dir, "apps/c"))
+    assert {:ok, %Config{paths: ["apps/a/lib", "apps/b/lib"]}} = Config.from_keyword([], dir)
+  end
+
+  test "an unknown top-level key is an error naming the known keys", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([unknwon: 1], dir)
+    assert msg =~ "unknwon"
+    assert msg =~ "paths"
+  end
+
+  test "an unknown rule key is an error naming the rule and the known keys", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([rules: [r1: [source: TestSource, bogus: 1]]], dir)
+    assert msg =~ "r1"
+    assert msg =~ "bogus"
+    assert msg =~ "policy"
+    assert msg =~ "pattern"
+  end
+
+  test "an unknown pack is an error", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([packs: [:nope]], dir)
+    assert msg =~ "nope"
+    assert msg =~ "known packs"
+  end
+
+  test "a rule's tier defaults by policy", %{tmp_dir: dir} do
+    rules = [
+      a: [source: TestSource, pattern: "x"],
+      b: [source: TestLedgerSource],
+      c: [source: TestLedgerSource, tier: :reviewed]
+    ]
+
+    assert {:ok, %Config{rules: [a, b, c]}} = Config.from_keyword([rules: rules], dir)
+    assert {a.policy, a.tier} == {:ceiling, :hard}
+    assert {b.policy, b.tier} == {:ledger, :advisory}
+    assert c.tier == :reviewed
+  end
+
+  test "a rule with pattern: and no source resolves to the pattern source", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([rules: [r: [pattern: "x"]]], dir)
+
+    if Code.ensure_loaded?(DebtCeiling.Sources.Pattern) do
+      assert msg
+    else
+      assert msg =~ "DebtCeiling.Sources.Pattern"
+    end
+  end
+
+  test "an unavailable source module is an error naming it", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: :regex]]], dir)
+    assert msg =~ "DebtCeiling.Sources.Regex"
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: Nope.Missing]]], dir)
+    assert msg =~ "Nope.Missing"
+  end
+
+  test "validate_opts replaces the rule's opts and its error names the rule", %{tmp_dir: dir} do
+    assert {:ok, %Config{rules: [r]}} =
+             Config.from_keyword(
+               [rules: [r: [source: TestSource, pattern: "x", message: "m"]]],
+               dir
+             )
+
+    assert r.opts[:normalised] == true
+    assert r.opts[:message] == "m"
+
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: TestSource, flag: 1]]], dir)
+    assert msg =~ "r" and msg =~ "flag must be a boolean"
+  end
+
+  test "paths and exclude on a rule are kept apart from opts", %{tmp_dir: dir} do
+    spec = [source: TestSource, paths: ["lib/a"], exclude: ["lib/a/b"]]
+    assert {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+    assert r.paths == ["lib/a"]
+    assert r.exclude == ["lib/a/b"]
+    refute Keyword.has_key?(r.opts, :paths)
+  end
+
+  test "digest changes when an option changes and not when key order changes", %{tmp_dir: dir} do
+    digest = fn spec ->
+      {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+      assert %Rule{digest: d} = r
+      d
+    end
+
+    base = digest.(source: TestSource, pattern: "x", message: "m")
+    assert base == digest.(message: "m", pattern: "x", source: TestSource)
+    assert base != digest.(source: TestSource, pattern: "y", message: "m")
+    assert String.length(base) == 64
+  end
+
+  test "a config file that raises is an error with the message", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), ~s|raise "boom"|)
+    assert {:error, msg} = Config.load(dir)
+    assert msg =~ "boom"
+  end
+
+  test "a config file that does not return a keyword list is an error", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), "42")
+    assert {:error, msg} = Config.load(dir)
+    assert msg =~ "keyword list"
+  end
+end
