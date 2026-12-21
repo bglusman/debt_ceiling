@@ -118,12 +118,43 @@ defmodule DebtCeiling.FilesTest do
     for f <- ["lib/.hidden.ex", "lib/a.ex", "lib/.dir/b.ex"], do: touch(dir, f)
 
     assert Files.for_rule(config(dir, paths: ["lib"]), rule([])) == ["lib/a.ex"]
-    assert Files.for_rule(config(dir, paths: ["lib/.hidden.ex"]), rule([])) == []
   end
 
   test "\".\" selects from the project root", %{tmp_dir: dir} do
     for f <- ["a.ex", "lib/b.ex"], do: touch(dir, f)
 
     assert Files.for_rule(config(dir, paths: ["."]), rule([])) == ["a.ex", "lib/b.ex"]
+  end
+
+  test "a file named directly is considered even when hidden or in a dot directory", %{
+    tmp_dir: dir
+  } do
+    for f <- [".dir/b.ex", "lib/.hidden.ex"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: [".dir/b.ex", "lib/.hidden.ex"]), rule([])) ==
+             [".dir/b.ex", "lib/.hidden.ex"]
+  end
+
+  test "a configured file is matched against the last segment of a glob with a directory part", %{
+    tmp_dir: dir
+  } do
+    for f <- ["lib/a.ex", "lib/b.md"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["lib/a.ex", "lib/b.md"]), rule([]), "lib/*.ex") ==
+             ["lib/a.ex"]
+  end
+
+  describe "validate_glob/1" do
+    test "accepts well-formed globs" do
+      for g <- ["lib/*.ex", "**/*_test.{ex,exs}", "lib/[ab].ex", "lib/a?.ex", "plain/dir"],
+          do: assert(Files.validate_glob(g) == :ok)
+    end
+
+    test "rejects unclosed braces and classes, naming the glob" do
+      for g <- ["lib/{a.ex", "lib/[ab.ex"] do
+        assert {:error, msg} = Files.validate_glob(g)
+        assert msg =~ g
+      end
+    end
   end
 end

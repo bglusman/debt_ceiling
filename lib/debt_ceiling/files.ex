@@ -3,7 +3,8 @@ defmodule DebtCeiling.Files do
   Selects the files a rule looks at.
 
   A rule's own `paths` replace the config's (`paths: []` selects nothing). A configured path may be a
-  directory, searched with the glob, or a single file, selected when its name matches the glob. The
+  directory, searched with the glob, or a single file, selected when its name matches the glob's last
+  `/`-separated segment. The
   config's and the rule's `exclude` entries are combined: an entry without glob characters (`*?[{`)
   is a directory prefix, anything else is a glob matched against the whole path relative to the
   project root. Paths and excludes are normalized (`./lib`, `lib/`, `lib//x`).
@@ -17,7 +18,8 @@ defmodule DebtCeiling.Files do
   @doc """
   Sorted project-relative paths under the rule's paths that match `glob`, minus the excludes.
 
-  Like `Path.wildcard/2`, dotfiles and files under dot directories are skipped.
+  Dot files and dot directories are skipped when walking a directory (as `Path.wildcard/2` does); a
+  file named directly in `paths` is always considered.
   """
   @spec for_rule(Config.t(), Rule.t(), String.t()) :: [String.t()]
   def for_rule(%Config{} = config, %Rule{} = rule, glob \\ @default_glob) do
@@ -26,7 +28,7 @@ defmodule DebtCeiling.Files do
       |> Enum.map(&normalize/1)
       |> Enum.split_with(&glob?/1)
 
-    patterns = Enum.map(globs, &glob_to_regex/1)
+    patterns = Enum.map(globs, &regex!/1)
 
     (rule.paths || config.paths)
     |> Enum.map(&normalize/1)
@@ -42,8 +44,8 @@ defmodule DebtCeiling.Files do
     full = Path.join(root, path)
 
     if File.regular?(full) do
-      name = Path.basename(path)
-      if not hidden?(name) and Regex.match?(glob_to_regex(glob), name), do: [path], else: []
+      last_segment = glob |> String.split("/") |> List.last()
+      if Regex.match?(regex!(last_segment), Path.basename(path)), do: [path], else: []
     else
       root
       |> escape()
@@ -53,8 +55,6 @@ defmodule DebtCeiling.Files do
       |> Enum.map(&Path.relative_to(&1, root))
     end
   end
-
-  defp hidden?(name), do: String.starts_with?(name, ".")
 
   defp normalize(entry) do
     case entry |> Path.split() |> Enum.reject(&(&1 in [".", "/"])) do
@@ -72,9 +72,30 @@ defmodule DebtCeiling.Files do
 
   # Glob to anchored regex: `**/` any directories (or none), `**` anything, `*` within a segment,
   # `?` one non-slash character, `{a,b}` alternatives, `[...]` a class.
-  defp glob_to_regex(glob), do: Regex.compile!("^" <> to_regex(glob, 0) <> "$")
+  defp glob_to_regex(glob) do
+    Regex.compile("^" <> to_regex(glob, 0) <> "$")
+  rescue
+    e in ArgumentError -> {:error, e.message}
+  end
 
-  defp to_regex("", _depth), do: ""
+  defp regex!(glob) do
+    case glob_to_regex(glob) do
+      {:ok, regex} -> regex
+      {:error, reason} -> raise ArgumentError, "invalid glob #{inspect(glob)}: #{reason}"
+    end
+  end
+
+  @doc "Checks that `glob` is well formed (balanced `{}` and `[]`)."
+  @spec validate_glob(String.t()) :: :ok | {:error, String.t()}
+  def validate_glob(glob) do
+    case glob_to_regex(glob) do
+      {:ok, _regex} -> :ok
+      {:error, reason} -> {:error, "invalid glob #{inspect(glob)}: #{reason}"}
+    end
+  end
+
+  defp to_regex("", 0), do: ""
+  defp to_regex("", _depth), do: raise(ArgumentError, "unclosed {")
   defp to_regex("**/" <> rest, d), do: "(?:.*/)?" <> to_regex(rest, d)
   defp to_regex("**" <> rest, d), do: ".*" <> to_regex(rest, d)
   defp to_regex("*" <> rest, d), do: "[^/]*" <> to_regex(rest, d)
@@ -90,7 +111,7 @@ defmodule DebtCeiling.Files do
         "[" <> String.replace(class, "\\", "\\\\") <> "]" <> to_regex(tail, d)
 
       [_] ->
-        "\\[" <> to_regex(rest, d)
+        raise ArgumentError, "unclosed ["
     end
   end
 

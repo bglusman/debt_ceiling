@@ -139,4 +139,18 @@ defmodule DebtCeiling.ConfigTest do
     File.write!(Path.join(dir, "apps"), "not a directory")
     assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
   end
+
+  test "a malformed exclude glob is a config error", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([exclude: ["lib/{a.ex"]], dir)
+    assert msg =~ "lib/{a.ex"
+
+    assert {:error, msg} =
+             Config.from_keyword(
+               [rules: [r: [source: TestSource, exclude: ["lib/[ab.ex"]]]],
+               dir
+             )
+
+    assert msg =~ "lib/[ab.ex"
+    assert msg =~ ":r"
+  end
 end

@@ -6,7 +6,7 @@ defmodule DebtCeiling.Config do
   `false` (`rules: [some_rule: false]`).
   """
 
-  alias DebtCeiling.{Packs, Rule}
+  alias DebtCeiling.{Files, Packs, Rule}
 
   @file_name ".debt_ceiling.exs"
   @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
@@ -55,6 +55,7 @@ defmodule DebtCeiling.Config do
          :ok <- check_keys(keyword, @top_keys, "config"),
          {:ok, paths} <- string_list(keyword, :paths, default_paths(root)),
          {:ok, exclude} <- string_list(keyword, :exclude, []),
+         :ok <- validate_globs(exclude, "config"),
          {:ok, packs} <- atom_list(keyword, :packs),
          {:ok, warnings} <- warnings(keyword),
          {:ok, rule_specs} <- rule_specs(keyword, packs),
@@ -143,6 +144,15 @@ defmodule DebtCeiling.Config do
     end
   end
 
+  defp validate_globs(entries, what) do
+    Enum.reduce_while(entries, :ok, fn entry, :ok ->
+      case Files.validate_glob(entry) do
+        :ok -> {:cont, :ok}
+        {:error, message} -> {:halt, {:error, "#{what}: exclude #{message}"}}
+      end
+    end)
+  end
+
   defp warnings(keyword) do
     case Keyword.get(keyword, :warnings, :diagnostics) do
       w when w in [:diagnostics, :compiler] -> {:ok, w}
@@ -204,6 +214,7 @@ defmodule DebtCeiling.Config do
          {:ok, tier} <- tier(name, policy, spec),
          {:ok, paths} <- optional_string_list(name, spec, :paths, nil),
          {:ok, exclude} <- optional_string_list(name, spec, :exclude, []),
+         :ok <- validate_globs(exclude, what),
          {:ok, opts} <-
            validate_opts(
              name,
