@@ -79,6 +79,37 @@ defmodule DebtCeiling.Test.GitRepoTest do
     assert GitRepo.git(other, ["rev-list", "--all"]) == ""
   end
 
+  test "a global config with a rejecting hook does not affect commits", %{repo: repo} do
+    dir =
+      Path.join(
+        Path.expand(System.tmp_dir!()),
+        "debt_ceiling_hooks_#{System.unique_integer([:positive])}"
+      )
+
+    hooks = Path.join(dir, "hooks")
+    File.mkdir_p!(hooks)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    hook = Path.join(hooks, "pre-commit")
+    File.write!(hook, "#!/bin/sh\nexit 1\n")
+    File.chmod!(hook, 0o755)
+    global = Path.join(dir, "gitconfig")
+    File.write!(global, "[core]\n\thooksPath = #{hooks}\n")
+
+    previous = System.get_env("GIT_CONFIG_GLOBAL")
+    System.put_env("GIT_CONFIG_GLOBAL", global)
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("GIT_CONFIG_GLOBAL", previous),
+        else: System.delete_env("GIT_CONFIG_GLOBAL")
+    end)
+
+    GitRepo.write(repo, "a.txt", "1\n")
+    sha = GitRepo.commit(repo, "hook ignored")
+    assert GitRepo.git(repo, ["rev-parse", "HEAD"]) == sha
+  end
+
   test "a failing git call raises with the arguments and output", %{repo: repo} do
     error = assert_raise RuntimeError, fn -> GitRepo.checkout(repo, "no-such-ref") end
     assert error.message =~ "checkout"

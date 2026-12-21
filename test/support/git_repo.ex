@@ -23,16 +23,23 @@ defmodule DebtCeiling.Test.GitRepo do
   def new do
     path =
       Path.join(
-        System.tmp_dir!(),
+        Path.expand(System.tmp_dir!()),
         "debt_ceiling_repo_#{System.unique_integer([:positive])}_#{Base.encode16(:crypto.strong_rand_bytes(4))}"
       )
 
     File.mkdir_p!(path)
-    git(path, ["init", "-q", "-b", "main"])
-    git(path, ["config", "user.name", "Debt Ceiling Test"])
-    git(path, ["config", "user.email", "test@example.com"])
-    git(path, ["config", "commit.gpgsign", "false"])
-    path
+
+    try do
+      git(path, ["init", "-q", "-b", "main"])
+      git(path, ["config", "user.name", "Debt Ceiling Test"])
+      git(path, ["config", "user.email", "test@example.com"])
+      git(path, ["config", "commit.gpgsign", "false"])
+      path
+    rescue
+      error ->
+        cleanup(path)
+        reraise error, __STACKTRACE__
+    end
   end
 
   @doc "Deletes the repository directory."
