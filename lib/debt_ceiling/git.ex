@@ -64,6 +64,27 @@ defmodule DebtCeiling.Git do
     end
   end
 
+  @doc """
+  The immediate subdirectories of `dir` at commit `sha`, as paths from the repository root, sorted.
+  `{:ok, []}` when `dir` does not exist there or is not a directory.
+  """
+  @spec ls_dirs(Path.t(), String.t(), String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def ls_dirs(root, sha, dir) do
+    with :ok <- check_ref(sha),
+         {:ok, out} <-
+           raw(root, [
+             "ls-tree",
+             "-d",
+             "--name-only",
+             "-z",
+             sha,
+             "--",
+             String.trim_trailing(dir, "/") <> "/"
+           ]) do
+      {:ok, out |> String.split("\0", trim: true) |> Enum.sort()}
+    end
+  end
+
   @spec changed_files(Path.t(), String.t(), String.t()) ::
           {:ok, [String.t()]} | {:error, String.t()}
   def changed_files(root, from_sha, to_ref) do

@@ -10,12 +10,16 @@ defmodule DebtCeiling.Runner.Base do
   #
   # The config is evaluated in this process, with this checkout's code, and prints nothing: its output
   # goes to a temporary group leader and its diagnostics are captured, to be named in the note when the
-  # evaluation fails. Writes to `:stderr` other than through warnings are not captured. A base rule whose
-  # source module no longer exists is still listed (as removed, or as changed when HEAD keeps its name).
+  # evaluation fails. Writes to `:stderr` other than through warnings are not captured. A config that
+  # defines a module (`defmodule`, `defprotocol`, `defimpl`, `Module.create`) is not evaluated, since the
+  # module would replace this checkout's. Without `paths:`, the base side's default paths come from the
+  # base commit's tree. A base rule whose source module no longer exists is still listed (as removed, or
+  # as changed when HEAD keeps its name).
 
   alias DebtCeiling.{BaseSide, Baseline, Config, Files, Git, Rule}
 
   @config_file ".debt_ceiling.exs"
+  @module_definers [:defmodule, :defprotocol, :defimpl]
 
   @enforce_keys [:ref, :commit, :mode, :behind?]
   defstruct [:ref, :commit, :mode, :behind?, :changed_files, config: :unknown, notes: []]
@@ -39,9 +43,9 @@ defmodule DebtCeiling.Runner.Base do
           notes: [String.t()]
         }
 
-  # A ceiling rule's base total: a count, `:missing` for a new rule, `nil` when it cannot be compared
-  # (a note says why) or `{:error, message}` when git could not read the file.
-  @type total :: non_neg_integer() | :missing | nil | {:error, String.t()}
+  # A ceiling rule's base total: a count, `:missing` for a new rule, or `{:error, message}` when the base
+  # baseline cannot be read or parsed (a violation at the rule's tier).
+  @type total :: non_neg_integer() | :missing | {:error, String.t()}
 
   @spec prepare(String.t(), String.t() | nil) :: {:ok, t() | nil} | {:error, String.t()}
   def prepare(_root, nil), do: {:ok, nil}
@@ -77,22 +81,15 @@ defmodule DebtCeiling.Runner.Base do
     do: %{ref: b.ref, commit: b.commit, mode: b.mode, behind?: b.behind?}
 
   @doc false
-  # The base total of each ceiling rule (see `t:total/0`), with report notes. Empty without a base.
-  @spec ceiling_totals(t() | nil, String.t(), [Rule.t()]) :: {%{atom() => total()}, [String.t()]}
-  def ceiling_totals(nil, _root, _rules), do: {%{}, []}
+  # The base total of each ceiling rule (see `t:total/0`). Empty without a base.
+  @spec ceiling_totals(t() | nil, String.t(), [Rule.t()]) :: %{atom() => total()}
+  def ceiling_totals(nil, _root, _rules), do: %{}
 
   def ceiling_totals(%__MODULE__{} = base, root, rules) do
-    {totals, notes} =
-      rules
-      |> Enum.filter(&(&1.policy == :ceiling))
-      |> Enum.map_reduce([], fn rule, notes ->
-        {total, new_notes} =
-          if absent_on_base?(base, rule), do: {:missing, []}, else: base_total(root, base, rule)
-
-        {{rule.name, total}, notes ++ new_notes}
-      end)
-
-    {Map.new(totals), notes}
+    for rule <- rules, rule.policy == :ceiling, into: %{} do
+      {rule.name,
+       if(absent_on_base?(base, rule), do: :missing, else: base_total(root, base, rule))}
+    end
   end
 
   @doc false
@@ -153,34 +150,35 @@ defmodule DebtCeiling.Runner.Base do
     end
   end
 
+  # Any base baseline that cannot be read or parsed is an error at the rule's tier, never a skipped
+  # comparison: a branch could otherwise hide a rise behind a broken (or newer-format) base file.
   defp base_total(root, base, rule) do
     rel = ".debt_ceiling/#{rule.name}.txt"
-    skipped = "; #{rule.name} is not compared with the base"
+
+    unreadable =
+      "the base branch's #{rel} at #{String.slice(base.commit, 0, 12)} could not be read: "
 
     case Git.show(root, base.commit, rel) do
       :missing ->
-        {:missing, []}
+        :missing
 
       {:ok, text} ->
         case Baseline.parse(text, rule.name) do
-          {:ok, baseline} ->
-            {Baseline.total(baseline), []}
-
-          {:error, :conflict} ->
-            {nil, ["the base branch's #{rel} has merge conflict markers" <> skipped]}
-
-          {:error, message} ->
-            {nil, ["the base branch's #{rel} could not be read: #{message}" <> skipped]}
+          {:ok, baseline} -> Baseline.total(baseline)
+          {:error, :conflict} -> {:error, unreadable <> "it has merge conflict markers"}
+          {:error, message} -> {:error, unreadable <> message}
         end
 
       {:error, message} ->
-        {{:error, "the base branch's #{rel} could not be read: #{message}"}, []}
+        {:error, unreadable <> message}
     end
   end
 
   defp base_config(root, commit) do
     with {:ok, text} <- show_config(root, commit),
+         :ok <- refuse_module_definitions(text),
          {:ok, keyword} <- eval(text),
+         {:ok, keyword} <- with_base_default_paths(keyword, root, commit),
          {:ok, config} <- read_config(keyword, root) do
       {config, []}
     else
@@ -197,6 +195,65 @@ defmodule DebtCeiling.Runner.Base do
       {:ok, text} -> {:ok, text}
       :missing -> {:error, "not found at #{String.slice(commit, 0, 12)}"}
       {:error, _} = error -> error
+    end
+  end
+
+  # A module defined by the base config would replace this checkout's module of the same name for the
+  # rest of the run, so such a config is not evaluated. Text that does not parse is evaluated, which
+  # runs nothing and reports the syntax error.
+  defp refuse_module_definitions(text) do
+    with {:ok, ast} <- Code.string_to_quoted(text),
+         true <- defines_module?(ast) do
+      {:error,
+       "it defines a module, which would replace this checkout's code, so it is not evaluated"}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp defines_module?(ast) do
+    {_ast, found?} =
+      Macro.prewalk(ast, false, fn
+        {name, _meta, args} = node, _found when name in @module_definers and is_list(args) ->
+          {node, true}
+
+        {{:., _, [{:__aliases__, _, [:Module]}, :create]}, _meta, _args} = node, _found ->
+          {node, true}
+
+        node, found ->
+          {node, found}
+      end)
+
+    found?
+  end
+
+  # Without `paths:`, Config defaults to the `apps/*/lib` directories it finds on disk, which are HEAD's;
+  # the base side's defaults come from the base commit's tree instead.
+  defp with_base_default_paths(keyword, root, commit) do
+    if Keyword.keyword?(keyword) and not Keyword.has_key?(keyword, :paths) do
+      with {:ok, paths} <- base_default_paths(root, commit),
+           do: {:ok, Keyword.put(keyword, :paths, paths)}
+    else
+      {:ok, keyword}
+    end
+  end
+
+  defp base_default_paths(root, commit) do
+    with {:ok, apps} <- Git.ls_dirs(root, commit, "apps") do
+      apps
+      |> Enum.reduce_while({:ok, []}, fn app, {:ok, acc} ->
+        case Git.ls_dirs(root, commit, app) do
+          {:ok, dirs} ->
+            {:cont, {:ok, if("#{app}/lib" in dirs, do: acc ++ ["#{app}/lib"], else: acc)}}
+
+          {:error, _} = error ->
+            {:halt, error}
+        end
+      end)
+      |> case do
+        {:ok, []} -> {:ok, ["lib"]}
+        other -> other
+      end
     end
   end
 

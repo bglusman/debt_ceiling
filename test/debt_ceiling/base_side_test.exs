@@ -150,6 +150,20 @@ defmodule DebtCeiling.BaseSideTest do
       assert {:ok, [_ | _]} = Git.changed_files(repo, base, "HEAD")
     end
 
+    test "ls_dirs lists the subdirectories of a directory at a commit", %{repo: repo, base: base} do
+      GitRepo.write(repo, "apps/b/lib/b.ex", "b\n")
+      GitRepo.write(repo, "apps/a app/lib/a.ex", "a\n")
+      GitRepo.write(repo, "apps/file.txt", "not a dir\n")
+      sha = GitRepo.commit(repo, "apps")
+
+      assert Git.ls_dirs(repo, sha, "apps") == {:ok, ["apps/a app", "apps/b"]}
+      assert Git.ls_dirs(repo, sha, "apps/b") == {:ok, ["apps/b/lib"]}
+      assert Git.ls_dirs(repo, sha, "apps/file.txt") == {:ok, []}
+      assert Git.ls_dirs(repo, base, "apps") == {:ok, []}
+      assert {:error, _} = Git.ls_dirs(repo, "-x", "apps")
+      assert {:error, _} = Git.ls_dirs(repo, String.duplicate("0", 40), "apps")
+    end
+
     test "show on a directory is an error naming the path", %{repo: repo, base: base} do
       GitRepo.write(repo, "dir/x.txt", "x\n")
       sha = GitRepo.commit(repo, "dir")

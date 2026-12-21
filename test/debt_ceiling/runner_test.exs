@@ -7,6 +7,12 @@ defmodule DebtCeiling.RunnerTest do
   alias DebtCeiling.Test.{GitRepo, StubSource}
 
   @conflict ".debt_ceiling/debt.txt has merge conflict markers; run mix debt_ceiling.update"
+
+  defmodule Probe do
+    @moduledoc false
+    def v, do: :head
+  end
+
   @fall "uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
 
   setup do
@@ -704,7 +710,10 @@ defmodule DebtCeiling.RunnerTest do
 
       for {rule, status} <- [hard: :fail, rev: :review, adv: :pass] do
         assert %Outcome{status: ^status, error: error} = outcome(report, rule)
-        assert error =~ "the base branch's .debt_ceiling/#{rule}.txt could not be read: "
+
+        assert error =~
+                 ~r"the base branch's \.debt_ceiling/#{rule}\.txt at [0-9a-f]{12} could not be read: "
+
         assert error =~ "not a file"
       end
 
@@ -712,15 +721,76 @@ defmodule DebtCeiling.RunnerTest do
       assert Report.exit_status(report) == 1
     end
 
-    test "evaluating the base config prints nothing", %{repo: repo} do
-      module = "DebtCeiling.RunnerTest.BaseConfigHelper#{System.unique_integer([:positive])}"
+    test "a base config that defines a module is not evaluated", %{repo: repo} do
+      for {wrap, n} <- [{& &1, 1}, {&"if true do\n#{&1}\nend", 2}] do
+        GitRepo.git(repo, ["checkout", "-q", "--orphan", "base-#{n}"])
 
+        GitRepo.write(
+          repo,
+          ".debt_ceiling.exs",
+          wrap.("defmodule DebtCeiling.RunnerTest.Probe do\n  def v, do: :base\nend") <>
+            "\n[rules: [debt: [source: DebtCeiling.Test.StubSource]]]\n"
+        )
+
+        baseline(repo, :debt, %{"lib/a.ex" => 1})
+        GitRepo.commit(repo, "base defines a module")
+        GitRepo.branch(repo, "feature-#{n}")
+        config(repo, debt: [])
+        stub(repo, %{debt: %{"lib/a.ex" => 2}})
+        baseline(repo, :debt, %{"lib/a.ex" => 2})
+        GitRepo.commit(repo, "raise")
+
+        report = run!(repo, mode: :check, base: "base-#{n}")
+
+        assert DebtCeiling.RunnerTest.Probe.v() == :head
+
+        assert report.notes == [
+                 "could not read the base branch's .debt_ceiling.exs: it defines a module, " <>
+                   "which would replace this checkout's code, so it is not evaluated; " <>
+                   "rule changes cannot be listed"
+               ]
+
+        assert report.lifecycle == %{new_rules: [], removed_rules: [], changed_rules: []}
+        assert %Outcome{status: :fail, base_total: 1} = outcome(report, :debt)
+      end
+    end
+
+    test "a base config that does not parse is a note naming the syntax error", %{repo: repo} do
+      GitRepo.write(repo, ".debt_ceiling.exs", "[rules: [")
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      config(repo, debt: [])
+      GitRepo.commit(repo, "feature")
+
+      {report, stderr} = with_io(:stderr, fn -> run!(repo, mode: :check, base: "main") end)
+
+      assert stderr == ""
+      assert [note] = report.notes
+      assert note =~ "could not read the base branch's .debt_ceiling.exs: "
+      assert note =~ ".debt_ceiling.exs (base)"
+      assert note =~ "; rule changes cannot be listed"
+    end
+
+    test "the base side's default paths come from the base commit's apps", %{repo: repo} do
+      config(repo, inherits: [], own: [paths: ["src"]])
+      GitRepo.write(repo, "apps/a/lib/a.ex", "a\n")
+      GitRepo.write(repo, "apps/docs/README", "no lib here\n")
+      GitRepo.commit(repo, "main with one app")
+      GitRepo.branch(repo, "feature")
+
+      assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == []
+
+      GitRepo.write(repo, "apps/b/lib/b.ex", "b\n")
+      GitRepo.commit(repo, "add an app")
+
+      assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == [:inherits]
+    end
+
+    test "evaluating the base config prints nothing", %{repo: repo} do
       GitRepo.write(repo, ".debt_ceiling.exs", """
       IO.puts("hello from the base config")
       IO.warn("a warning from the base config")
-      defmodule #{module} do
-        def helper(unused), do: :ok
-      end
+      _ = fn unused -> :ok end
       [rules: [debt: [source: DebtCeiling.Test.StubSource]]]
       """)
 
@@ -818,40 +888,45 @@ defmodule DebtCeiling.RunnerTest do
       assert %Outcome{base_total: 1} = outcome(report, :replaced)
     end
 
-    test "a conflicted base baseline is a note and the rule is not compared with the base",
-         %{repo: repo} do
-      config(repo, debt: [])
-      conflict_markers(repo, :debt)
-      GitRepo.commit(repo, "main")
-      GitRepo.branch(repo, "feature")
-      baseline(repo, :debt, %{"lib/a.ex" => 1})
-      stub(repo, %{debt: %{"lib/a.ex" => 1}})
-      GitRepo.commit(repo, "fix")
+    test "a base baseline that does not parse fails the rule at its tier", %{repo: repo} do
+      for {broken, reason} <- [
+            {"# rule: hard\n<<<<<<< HEAD\nlib/a.ex\t1\n=======\n>>>>>>> x\n",
+             "it has merge conflict markers"},
+            {"# rule: hard\n# version: 0\nlib/a.ex\t1\n", "unsupported version"},
+            {"lib/a.ex\tzero\n", "count must be a positive integer"}
+          ] do
+        File.rm_rf!(Path.join(repo, ".debt_ceiling"))
+        GitRepo.git(repo, ["checkout", "-q", "--orphan", "base-#{:erlang.phash2(broken)}"])
+        config(repo, hard: [], rev: [tier: :reviewed], adv: [tier: :advisory])
 
-      report = run!(repo, mode: :check, base: "main")
+        for rule <- [:hard, :rev, :adv] do
+          GitRepo.write(
+            repo,
+            ".debt_ceiling/#{rule}.txt",
+            String.replace(broken, "# rule: hard", "# rule: #{rule}")
+          )
+        end
 
-      assert [note] = report.notes
-      assert note =~ ".debt_ceiling/debt.txt"
-      assert note =~ "merge conflict markers"
-      assert report.lifecycle.new_rules == []
-      assert %Outcome{status: :pass, base_total: nil, notes: []} = outcome(report, :debt)
-    end
+        base = GitRepo.commit(repo, "broken base baselines")
+        GitRepo.branch(repo, "feature-#{:erlang.phash2(broken)}")
+        stub(repo, %{hard: %{"lib/a.ex" => 5}, rev: %{"lib/a.ex" => 5}, adv: %{"lib/a.ex" => 5}})
+        for rule <- [:hard, :rev, :adv], do: baseline(repo, rule, %{"lib/a.ex" => 5})
+        GitRepo.commit(repo, "raise to 5")
 
-    test "an unparsable base baseline is a note", %{repo: repo} do
-      config(repo, debt: [])
-      GitRepo.write(repo, ".debt_ceiling/debt.txt", "lib/a.ex\tzero\n")
-      GitRepo.commit(repo, "main")
-      GitRepo.branch(repo, "feature")
-      baseline(repo, :debt, %{"lib/a.ex" => 1})
-      stub(repo, %{debt: %{"lib/a.ex" => 1}})
-      GitRepo.commit(repo, "fix")
+        report = run!(repo, mode: :check, base: "base-#{:erlang.phash2(broken)}")
 
-      report = run!(repo, mode: :check, base: "main")
+        for {rule, status} <- [hard: :fail, rev: :review, adv: :pass] do
+          assert %Outcome{status: ^status, error: error, base_total: nil} = outcome(report, rule)
 
-      assert [note] = report.notes
-      assert note =~ ".debt_ceiling/debt.txt"
-      assert note =~ "count must be a positive integer"
-      assert %Outcome{base_total: nil} = outcome(report, :debt)
+          assert error =~
+                   "the base branch's .debt_ceiling/#{rule}.txt at #{String.slice(base, 0, 12)} could not be read: "
+
+          assert error =~ reason
+        end
+
+        assert report.notes == []
+        assert Report.exit_status(report) == 1
+      end
     end
 
     test "the context carries the files changed since the base", %{repo: repo} do

@@ -49,7 +49,7 @@ defmodule DebtCeiling.Runner do
          {:ok, config} <- load_config(root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
          {:ok, base} <- Base.prepare(root, opts[:base]) do
-      {base_totals, total_notes} = Base.ceiling_totals(base, root, rules)
+      base_totals = Base.ceiling_totals(base, root, rules)
 
       run = %{
         root: root,
@@ -73,7 +73,7 @@ defmodule DebtCeiling.Runner do
          outcomes: outcomes,
          lifecycle: Base.lifecycle(base, config, rules, base_totals),
          written: Enum.reject(written, &is_nil/1),
-         notes: if(base, do: base.notes, else: []) ++ total_notes,
+         notes: if(base, do: base.notes, else: []),
          today: run.today
        }}
     end
