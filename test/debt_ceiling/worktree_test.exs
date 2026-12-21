@@ -109,9 +109,10 @@ defmodule DebtCeiling.WorktreeTest do
     assert [^repo] = worktrees(repo)
   end
 
-  test "leaves another run's checkout alone, locked or not", %{repo: repo, base: base, dir: dir} do
-    other = Path.join(dir, "#{base}-1-1")
-    locked = Path.join(dir, "#{base}-1-2")
+  test "leaves a live run's checkout alone, locked or not", %{repo: repo, base: base, dir: dir} do
+    # This test's own OS process is alive, so these are a live run's checkouts.
+    other = Path.join(dir, "#{base}-#{System.pid()}-1")
+    locked = Path.join(dir, "#{base}-#{System.pid()}-2")
     GitRepo.git(repo, ["worktree", "add", "--detach", other, base])
     GitRepo.git(repo, ["worktree", "add", "--detach", locked, base])
     GitRepo.git(repo, ["worktree", "lock", locked])
@@ -122,6 +123,34 @@ defmodule DebtCeiling.WorktreeTest do
     assert File.read!(Path.join(other, "a.txt")) == "base\n"
     assert File.read!(Path.join(locked, "a.txt")) == "base\n"
     assert worktrees(repo) == [repo, other, locked]
+  end
+
+  test "reclaims an old checkout of a dead run, locked or not, but not a young one",
+       %{repo: repo, base: base, dir: dir} do
+    dead = dead_pid()
+    old = Path.join(dir, "#{base}-#{dead}-1")
+    old_locked = Path.join(dir, "#{base}-#{dead}-2")
+    young = Path.join(dir, "#{base}-#{dead}-3")
+
+    for path <- [old, old_locked, young],
+        do: GitRepo.git(repo, ["worktree", "add", "--detach", path, base])
+
+    GitRepo.git(repo, ["worktree", "lock", old_locked])
+    make_old(old)
+    make_old(old_locked)
+
+    assert Worktree.with_checkout(repo, base, fn _ -> :ok end) == :ok
+    assert worktrees(repo) == [repo, young]
+    assert File.ls!(dir) == [Path.basename(young)]
+  end
+
+  # The pid of an OS process that has exited.
+  defp dead_pid do
+    {pid, 0} = System.cmd("sh", ["-c", "echo $$"])
+    pid = String.trim(pid)
+    {_, status} = System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid])
+    assert status != 0
+    pid
   end
 
   test "removes an old directory git does not know, but not a young one",
@@ -264,6 +293,24 @@ defmodule DebtCeiling.WorktreeTest do
   end
 
   describe "unchanged?/3" do
+    test "runs no Git LFS filter, which a missing git-lfs would fail", %{repo: repo} do
+      GitRepo.git(repo, ["config", "filter.lfs.clean", "cat"])
+      GitRepo.git(repo, ["config", "filter.lfs.smudge", "cat"])
+      GitRepo.git(repo, ["config", "filter.lfs.required", "true"])
+      GitRepo.write(repo, ".gitattributes", "*.bin filter=lfs\n")
+      GitRepo.write(repo, "big.bin", "pointer\n")
+      base = GitRepo.commit(repo, "lfs file")
+
+      for key <- ["clean", "smudge", "process"],
+          do: GitRepo.git(repo, ["config", "filter.lfs.#{key}", "debt-ceiling-no-such-git-lfs"])
+
+      assert Worktree.with_checkout(repo, base, fn checkout ->
+               # A new mtime makes status read the file again, through the clean filter if it runs.
+               File.touch!(Path.join(checkout, "big.bin"), System.os_time(:second) - 100)
+               Worktree.unchanged?(repo, checkout, base)
+             end)
+    end
+
     test "is true for an untouched checkout, untracked files included",
          %{repo: repo, base: base} do
       assert Worktree.with_checkout(repo, base, fn checkout ->

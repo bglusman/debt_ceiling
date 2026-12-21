@@ -293,11 +293,24 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     config = %DebtCeiling.Config{root: "/a", rules: [rule]}
     name = &LedgerBase.cache_name("t", 1, rule, &1, &2)
 
-    assert name.(config, ~c"0.1.0") == name.(%{config | root: "/b", raw: [x: 1]}, ~c"0.1.0")
-    assert name.(config, ~c"0.1.0") != name.(config, ~c"0.1.1")
-    assert name.(config, ~c"0.1.0") != name.(%{config | warnings: :compiler}, ~c"0.1.0")
-    assert name.(config, ~c"0.1.0") != name.(%{config | raw: [deadlines: [x: 1]]}, ~c"0.1.0")
-    assert name.(config, ~c"0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
+    assert name.(config, "0.1.0") == name.(%{config | root: "/b", raw: [x: 1]}, "0.1.0")
+    assert name.(config, "0.1.0") != name.(config, "0.1.1")
+    assert name.(config, "0.1.0") != name.(%{config | warnings: :compiler}, "0.1.0")
+    assert name.(config, "0.1.0") != name.(%{config | raw: [deadlines: [x: 1]]}, "0.1.0")
+    assert name.(config, "0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
+  end
+
+  test "the cache name holds the package's own version by default" do
+    rule = DebtCeiling.Rule.new(name: :led, source: StubSource, policy: :ledger, tier: :advisory)
+    config = %DebtCeiling.Config{root: "/a", rules: [rule]}
+    version = Mix.Project.config()[:version]
+    assert is_binary(version)
+
+    assert LedgerBase.cache_name("t", 1, rule, config) ==
+             LedgerBase.cache_name("t", 1, rule, config, version)
+
+    refute LedgerBase.cache_name("t", 1, rule, config) ==
+             LedgerBase.cache_name("t", 1, rule, config, nil)
   end
 
   test "a base side whose source fails fails the rule at its tier and is not cached",

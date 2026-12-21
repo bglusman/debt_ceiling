@@ -16,7 +16,9 @@ defmodule DebtCeiling.Worktree do
   #   * A directory there that git does not know is deleted once it is a minute old. A younger one may
   #     belong to a `git worktree add` still in progress, which creates the directory before it
   #     registers it.
-  #   * A registered worktree whose directory exists belongs to a run still going and is left alone.
+  #   * A registered worktree whose directory exists is reclaimed when the OS pid in its name is not a
+  #     live process (`kill -0` fails: the run was killed hard) and it is a minute old. Otherwise it
+  #     belongs to a run still going, or to someone else, and is left alone.
 
   alias DebtCeiling.Git
 
@@ -47,8 +49,8 @@ defmodule DebtCeiling.Worktree do
          top = String.replace_suffix(checkout, "/" <> String.trim_trailing(prefix, "/"), ""),
          # Without its `.git` file the directory would be read as part of the main worktree.
          true <- File.regular?(Path.join(top, ".git")),
-         {:ok, ^sha} <- Git.rev_parse(top, "HEAD"),
-         {:ok, ""} <- Git.status(top) do
+         {:ok, ^sha} <- Git.checkout_head(top),
+         {:ok, ""} <- Git.checkout_status(top) do
       true
     else
       _ -> false
@@ -105,6 +107,11 @@ defmodule DebtCeiling.Worktree do
           not File.exists?(Path.join(dir, name)),
           do: forget(root, Path.join(real_dir, name))
 
+      for name <- ours,
+          dead_run?(name),
+          old?(Path.join(dir, name)),
+          do: reclaim(root, Path.join(dir, name), Path.join(real_dir, name))
+
       for name <- names,
           name not in ours,
           old?(Path.join(dir, name)),
@@ -112,6 +119,31 @@ defmodule DebtCeiling.Worktree do
     end
 
     :ok
+  end
+
+  # A checkout named by a run whose OS process is gone. A name without a pid is not ours to judge.
+  defp dead_run?(name) do
+    case Regex.run(~r/\A[0-9a-f]+-(\d+)-\d+\z/, name) do
+      [_, pid] -> pid != System.pid() and not alive?(pid)
+      nil -> false
+    end
+  end
+
+  defp alive?(pid) do
+    {_, status} = System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid])
+    status == 0
+  rescue
+    # Without a shell nothing can be judged dead.
+    _ in [ErlangError, ArgumentError] -> true
+  end
+
+  # `git worktree remove --force` refuses a locked worktree, so the files go first and the entry is then
+  # forgotten as a stale one.
+  defp reclaim(root, path, real_path) do
+    with {:error, _} <- Git.worktree_remove(root, real_path) do
+      _ = File.rm_rf(path)
+      forget(root, real_path)
+    end
   end
 
   defp forget(root, path) do

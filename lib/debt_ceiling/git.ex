@@ -143,26 +143,41 @@ defmodule DebtCeiling.Git do
     end
   end
 
-  @doc """
-  `git status --porcelain --untracked-files=no` in `root`: empty when no tracked file differs from HEAD.
-  """
-  @spec status(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def status(root), do: run_msg(root, ["status", "--porcelain", "--untracked-files=no"])
-
   # `git worktree add` and `remove` run the user's hooks (post-checkout); these must not, so hooks are
   # turned off for these two commands only.
   @no_hooks ["-c", "core.hooksPath=/dev/null"]
 
   # A checkout runs the smudge filters, and Git LFS's downloads objects; the package makes no network
-  # calls, so `worktree add` turns the LFS filter off (the checkout holds LFS pointer files).
+  # calls, so the commands on a base checkout turn the LFS filter off (the checkout holds LFS pointer
+  # files, which is what the index records). With the filter off, a missing git-lfs cannot fail them
+  # under `filter.lfs.required=true` either.
   @no_lfs [
     "-c",
     "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.clean=",
     "-c",
     "filter.lfs.process=",
     "-c",
     "filter.lfs.required=false"
   ]
+  @no_lfs_env [env: [{"GIT_LFS_SKIP_SMUDGE", "1"}]]
+
+  @doc """
+  The commit HEAD points to in a base checkout at `root`. Runs no Git LFS filter.
+  """
+  @spec checkout_head(Path.t()) :: {:ok, sha} | {:error, String.t()}
+  def checkout_head(root),
+    do:
+      run_msg(root, @no_lfs ++ ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], @no_lfs_env)
+
+  @doc """
+  `git status --porcelain --untracked-files=no` in a base checkout at `root`: empty when no tracked file
+  differs from HEAD. Runs no Git LFS filter.
+  """
+  @spec checkout_status(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def checkout_status(root),
+    do: run_msg(root, @no_lfs ++ ["status", "--porcelain", "--untracked-files=no"], @no_lfs_env)
 
   @doc """
   Checks out `sha` with a detached HEAD in a new worktree at `path`. Runs no hooks and no Git LFS
@@ -171,8 +186,10 @@ defmodule DebtCeiling.Git do
   @spec worktree_add(Path.t(), Path.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def worktree_add(root, path, sha) do
     with :ok <- check_ref(sha) do
-      run_msg(root, @no_hooks ++ @no_lfs ++ ["worktree", "add", "--detach", path, sha],
-        env: [{"GIT_LFS_SKIP_SMUDGE", "1"}]
+      run_msg(
+        root,
+        @no_hooks ++ @no_lfs ++ ["worktree", "add", "--detach", path, sha],
+        @no_lfs_env
       )
     end
   end

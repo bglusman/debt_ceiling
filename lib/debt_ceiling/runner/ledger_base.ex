@@ -133,12 +133,10 @@ defmodule DebtCeiling.Runner.LedgerBase do
         {:error, _} -> nil
       end
 
-    package = Application.spec(:debt_ceiling, :vsn)
-
     Map.new(rules, fn rule ->
       case {tree, version(rule.source)} do
         {tree, version} when is_binary(tree) and is_integer(version) and version > 0 ->
-          name = cache_name(tree, version, rule, context.config, package)
+          name = cache_name(tree, version, rule, context.config)
           {rule.name, Path.join(context.cache_dir, name)}
 
         _ ->
@@ -153,10 +151,20 @@ defmodule DebtCeiling.Runner.LedgerBase do
       else: 1
   end
 
+  # The package's own version, fixed when it is compiled (`Application.spec/2` is nil while the
+  # application is not loaded).
+  @package_version Mix.Project.config()[:version]
+
   @doc false
   # The cache file name for a rule's base findings (see the module comment).
   @spec cache_name(String.t(), pos_integer(), Rule.t(), Config.t(), term()) :: String.t()
-  def cache_name(tree, version, %Rule{} = rule, %Config{} = config, package_version) do
+  def cache_name(
+        tree,
+        version,
+        %Rule{} = rule,
+        %Config{} = config,
+        package_version \\ @package_version
+      ) do
     settings =
       config
       |> Map.from_struct()
