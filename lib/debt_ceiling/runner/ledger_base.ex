@@ -6,12 +6,15 @@ defmodule DebtCeiling.Runner.LedgerBase do
   # ledger policy, so the base findings depend only on the base tree and the rule and can be cached.
   #
   # Findings are cached as ETF at `_build/debt_ceiling/cache/<tree>-<version>-<digest>.etf`: the base
-  # commit's tree, the source's `version/0` (1 without one) and a digest of the rule's name and
-  # definition (`Rule.digest`, which leaves out the name that findings carry) and the config's top-level
-  # `paths` and `exclude` (which select the rule's files). One checkout serves every rule that
-  # misses the cache, and none is made when every rule hits.
+  # commit's tree, the source's `version/0` (1 without one) and a digest of the package version, the
+  # rule's name and definition (`Rule.digest`, which leaves out the name that findings carry) and the
+  # config apart from its root and rules (paths, exclude, packs, warnings, debt tags, deadlines). `today`
+  # is not in the key: ledger findings must not depend on it (see `DebtCeiling.Source`). One checkout
+  # serves every rule that misses the cache, and none is made when every rule hits. Findings are cached
+  # only when the checkout is unchanged after the sources ran; otherwise they are used for this run and
+  # a note says they were not cached.
 
-  alias DebtCeiling.{Context, Finding, Git, Rule, Worktree}
+  alias DebtCeiling.{Config, Context, Finding, Git, Rule, Worktree}
   alias DebtCeiling.Runner.Base, as: RunnerBase
 
   @type result :: {:ok, [Finding.t()]} | {:error, String.t()}
@@ -37,7 +40,13 @@ defmodule DebtCeiling.Runner.LedgerBase do
   def findings(nil, _rules, _context, _find), do: {%{}, []}
 
   def findings(%RunnerBase{} = base, rules, %Context{} = context, find) do
-    rules = Enum.filter(rules, &(&1.policy == :ledger and not compiled?(&1)))
+    case Enum.filter(rules, &(&1.policy == :ledger and not compiled?(&1))) do
+      [] -> {%{}, []}
+      rules -> ledger_findings(base, rules, context, find)
+    end
+  end
+
+  defp ledger_findings(base, rules, context, find) do
     paths = cache_paths(base.commit, rules, context)
 
     cached =
@@ -45,13 +54,16 @@ defmodule DebtCeiling.Runner.LedgerBase do
         {rule.name, {:ok, findings}}
       end
 
-    {computed, notes} =
+    {computed, cache?, notes} =
       case Enum.reject(rules, &is_map_key(cached, &1.name)) do
-        [] -> {%{}, []}
+        [] -> {%{}, false, []}
         misses -> on_checkout(base.commit, misses, context, find)
       end
 
-    for {name, {:ok, findings}} <- computed, do: write_cache(paths[name], findings)
+    if cache? do
+      for {name, {:ok, findings}} <- computed, do: write_cache(paths[name], findings)
+    end
+
     {Map.merge(cached, computed), notes}
   end
 
@@ -72,10 +84,12 @@ defmodule DebtCeiling.Runner.LedgerBase do
               changed_files: nil
           }
 
-          {:ok,
-           Map.new(rules, fn rule ->
-             {rule.name, on_base_side(find.(rule, base_context), short)}
-           end)}
+          by_rule =
+            Map.new(rules, fn rule ->
+              {rule.name, on_base_side(find.(rule, base_context), short)}
+            end)
+
+          {:ok, by_rule, Worktree.unchanged?(context.root, root, commit)}
         end,
         on_cleanup_error: &send(parent, {ref, &1})
       )
@@ -83,12 +97,18 @@ defmodule DebtCeiling.Runner.LedgerBase do
     notes = cleanup_notes(ref)
 
     case result do
-      {:ok, by_rule} ->
-        {by_rule, notes}
+      {:ok, by_rule, true} ->
+        {by_rule, true, notes}
+
+      {:ok, by_rule, false} ->
+        changed =
+          "the base checkout at #{short} changed while the sources ran; its findings were not cached"
+
+        {by_rule, false, [changed | notes]}
 
       {:error, message} ->
         error = {:error, "could not check out the base side at #{short}: #{message}"}
-        {Map.new(rules, &{&1.name, error}), notes}
+        {Map.new(rules, &{&1.name, error}), false, notes}
     end
   end
 
@@ -113,11 +133,13 @@ defmodule DebtCeiling.Runner.LedgerBase do
         {:error, _} -> nil
       end
 
+    package = Application.spec(:debt_ceiling, :vsn)
+
     Map.new(rules, fn rule ->
       case {tree, version(rule.source)} do
         {tree, version} when is_binary(tree) and is_integer(version) and version > 0 ->
-          {rule.name,
-           Path.join(context.cache_dir, "#{tree}-#{version}-#{digest(rule, context)}.etf")}
+          name = cache_name(tree, version, rule, context.config, package)
+          {rule.name, Path.join(context.cache_dir, name)}
 
         _ ->
           {rule.name, nil}
@@ -126,15 +148,29 @@ defmodule DebtCeiling.Runner.LedgerBase do
   end
 
   defp version(source) do
-    if function_exported?(source, :version, 0), do: source.version(), else: 1
+    if Code.ensure_loaded?(source) and function_exported?(source, :version, 0),
+      do: source.version(),
+      else: 1
   end
 
-  defp digest(rule, %Context{config: config}) do
-    term = {rule.name, rule.digest, config.paths, config.exclude}
+  @doc false
+  # The cache file name for a rule's base findings (see the module comment).
+  @spec cache_name(String.t(), pos_integer(), Rule.t(), Config.t(), term()) :: String.t()
+  def cache_name(tree, version, %Rule{} = rule, %Config{} = config, package_version) do
+    settings =
+      config
+      |> Map.from_struct()
+      |> Map.drop([:root, :rules, :raw])
+      |> Map.put(:deadlines, Keyword.get(config.raw, :deadlines))
 
-    :sha256
-    |> :crypto.hash(:erlang.term_to_binary(term, [:deterministic]))
-    |> Base.encode16(case: :lower)
+    term = Rule.stable_term({package_version, rule.name, rule.digest, settings})
+
+    digest =
+      :sha256
+      |> :crypto.hash(:erlang.term_to_binary(term, [:deterministic]))
+      |> Base.encode16(case: :lower)
+
+    "#{tree}-#{version}-#{digest}.etf"
   end
 
   # A cache file that is missing, unreadable or not a list of findings is a miss (and is rewritten).
@@ -143,12 +179,22 @@ defmodule DebtCeiling.Runner.LedgerBase do
   defp read_cache(path) do
     with {:ok, binary} <- File.read(path),
          findings when is_list(findings) <- decode(binary),
-         true <- Enum.all?(findings, &is_struct(&1, Finding)) do
+         true <- findings?(findings) do
       {:ok, findings}
     else
       _ -> :miss
     end
   end
+
+  @finding_keys Finding.__struct__() |> Map.keys() |> Enum.sort()
+
+  # A proper list of `%Finding{}` structs with exactly the struct's keys.
+  defp findings?([]), do: true
+
+  defp findings?([%Finding{} = finding | rest]),
+    do: Enum.sort(Map.keys(finding)) == @finding_keys and findings?(rest)
+
+  defp findings?(_), do: false
 
   defp decode(binary) do
     :erlang.binary_to_term(binary, [:safe])

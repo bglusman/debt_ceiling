@@ -11,6 +11,7 @@ defmodule DebtCeiling.MixProject do
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
+      test_ignore_filters: [~r"^test/fixtures/"],
       deps: deps(),
       description: "A ratchet for technical debt: debt may fall but never rise.",
       package: package(),

@@ -3,6 +3,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
   use ExUnit.Case, async: true
 
   alias DebtCeiling.{Finding, Outcome, Report, Runner}
+  alias DebtCeiling.Runner.LedgerBase
   alias DebtCeiling.Test.{GitRepo, StubSource}
 
   defmodule CompiledLedger do
@@ -52,6 +53,32 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
         do: GitRepo.git(ctx.root, ["worktree", "lock", ctx.root])
 
       {:ok, []}
+    end
+  end
+
+  # Damages the base checkout it runs on: edits a tracked file or moves HEAD.
+  defmodule Damaging do
+    @moduledoc false
+    @behaviour DebtCeiling.Source
+    @impl true
+    def id, do: :damaging
+    @impl true
+    def default_policy, do: :ledger
+    @impl true
+    def option_keys, do: [:damage]
+    @impl true
+    def findings(ctx, opts) do
+      send(self(), {:damaging, ctx.root})
+
+      if ctx.root =~ "/_build/debt_ceiling/worktrees/" do
+        case opts[:damage] do
+          :edit -> File.write!(Path.join(ctx.root, ".gitignore"), "edited\n")
+          :move -> GitRepo.git(ctx.root, ["checkout", "-q", "--detach", "feature"])
+        end
+      end
+
+      {:ok,
+       [DebtCeiling.Finding.new(rule: ctx.rule.name, kind: :d, file: "lib/a.ex", message: "m")]}
     end
   end
 
@@ -130,6 +157,14 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
   defp files(findings), do: Enum.map(findings, & &1.file)
 
+  # Whether `path` is a base checkout of `sha` for `root` (`sub` is the project's directory in it).
+  defp checkout?(path, root, sha, sub \\ nil) do
+    {top, expected_sub} = if sub, do: {Path.dirname(path), Path.basename(path)}, else: {path, nil}
+
+    Path.dirname(top) == worktrees(root) and Path.basename(top) =~ ~r/\A#{sha}-\d+-\d+\z/ and
+      expected_sub == sub
+  end
+
   test "reports new and resolved findings against the base side and removes the checkout",
        %{repo: repo} do
     config(repo, led: [tier: :hard])
@@ -147,7 +182,8 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert report.notes == []
     assert Report.exit_status(report) == 1
 
-    assert Enum.sort(stub_roots(:led)) == Enum.sort([repo, Path.join(worktrees(repo), base)])
+    assert [^repo, checkout] = Enum.sort_by(stub_roots(:led), &(&1 != repo))
+    assert checkout?(checkout, repo, base)
     assert File.ls!(worktrees(repo)) == []
 
     assert GitRepo.git(repo, ["worktree", "list", "--porcelain"]) =~ ~r/\Aworktree /
@@ -204,7 +240,17 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     [cache] = cache_files(repo)
     _ = stub_roots(:led)
 
-    for junk <- ["not etf", :erlang.term_to_binary(:not_a_list), :erlang.term_to_binary([:x]), ""] do
+    finding = Finding.new(rule: :led, kind: :stub, file: "lib/a.ex", message: "m")
+
+    for junk <- [
+          "not etf",
+          "",
+          :erlang.term_to_binary(:not_a_list),
+          :erlang.term_to_binary([:x]),
+          :erlang.term_to_binary([finding | :x]),
+          :erlang.term_to_binary([Map.delete(finding, :line)]),
+          :erlang.term_to_binary([Map.put(finding, :extra, 1)])
+        ] do
       File.write!(cache, junk)
 
       assert %Outcome{status: :pass, new: [], resolved: []} =
@@ -218,7 +264,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert File.ls!(Path.dirname(cache)) == [Path.basename(cache)]
   end
 
-  test "the cache key changes with the rule, the source version and the top-level paths",
+  test "the cache key changes with the rule, the source version and the top-level config",
        %{repo: repo} do
     two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})
 
@@ -227,15 +273,31 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
           {[led: [tier: :reviewed]], []},
           {[led: [tier: :reviewed]], [exclude: ["lib/x"]]},
           {[led: [tier: :reviewed]], [exclude: ["lib/x"], paths: ["src"]]},
-          {[led: [tier: :reviewed, source: ScopedStub]], [exclude: ["lib/x"], paths: ["src"]]}
+          {[led: [tier: :reviewed, source: ScopedStub]], [exclude: ["lib/x"], paths: ["src"]]},
+          {[led: [tier: :reviewed, source: ScopedStub]],
+           [exclude: ["lib/x"], paths: ["src"], debt_tags: [tag: 1]]},
+          {[led: [tier: :reviewed, source: ScopedStub]],
+           [exclude: ["lib/x"], paths: ["src"], debt_tags: [tag: 2]]}
         ] do
       config(repo, rules, top)
       run!(repo, base: "main")
       assert length(stub_roots(:led)) == 2
     end
 
-    assert length(cache_files(repo)) == 5
-    assert Enum.count(cache_files(repo), &(Path.basename(&1) =~ ~r/\A[0-9a-f]{40}-2-/)) == 1
+    assert length(cache_files(repo)) == 7
+    assert Enum.count(cache_files(repo), &(Path.basename(&1) =~ ~r/\A[0-9a-f]{40}-2-/)) == 3
+  end
+
+  test "the cache name changes with the package version" do
+    rule = DebtCeiling.Rule.new(name: :led, source: StubSource, policy: :ledger, tier: :advisory)
+    config = %DebtCeiling.Config{root: "/a", rules: [rule]}
+    name = &LedgerBase.cache_name("t", 1, rule, &1, &2)
+
+    assert name.(config, ~c"0.1.0") == name.(%{config | root: "/b", raw: [x: 1]}, ~c"0.1.0")
+    assert name.(config, ~c"0.1.0") != name.(config, ~c"0.1.1")
+    assert name.(config, ~c"0.1.0") != name.(%{config | warnings: :compiler}, ~c"0.1.0")
+    assert name.(config, ~c"0.1.0") != name.(%{config | raw: [deadlines: [x: 1]]}, ~c"0.1.0")
+    assert name.(config, ~c"0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
   end
 
   test "a base side whose source fails fails the rule at its tier and is not cached",
@@ -295,13 +357,38 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert %Outcome{status: :pass, error: nil} = outcome(report, :ceil)
   end
 
+  test "findings from a checkout damaged while the sources ran are used but not cached",
+       %{repo: repo} do
+    two_commits(repo, %{}, %{})
+
+    for damage <- [:edit, :move] do
+      config(repo, led: [source: Damaging, damage: damage])
+      base = GitRepo.git(repo, ["rev-parse", "main"])
+
+      for _ <- 1..2 do
+        report = run!(repo, base: "main")
+        assert %Outcome{new: [], resolved: [], error: nil} = outcome(report, :led)
+
+        # The base commit has no config of its own, hence the other note.
+        assert [_no_base_config, note] = report.notes
+
+        assert note ==
+                 "the base checkout at #{String.slice(base, 0, 12)} changed while the sources ran; its findings were not cached"
+
+        assert_received {:damaging, ^repo}
+        assert_received {:damaging, checkout}
+        assert checkout?(checkout, repo, base)
+      end
+
+      assert cache_files(repo) == []
+    end
+  end
+
   test "several ledger rules share one checkout", %{repo: repo} do
     config(repo, one: [source: CheckoutProbe], two: [source: CheckoutProbe])
     base = two_commits(repo, %{}, %{})
 
     run!(repo, base: "main")
-
-    checkout = Path.join(worktrees(repo), base)
 
     seen =
       for _ <- 1..4 do
@@ -309,11 +396,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
         {root, seen}
       end
 
-    assert seen
-           |> Enum.filter(&(elem(&1, 0) == checkout))
-           |> Enum.map(&elem(&1, 1))
-           |> Enum.sort() ==
-             [false, true]
+    assert [{checkout, _}, {checkout, _}] = base_calls = Enum.reject(seen, &(elem(&1, 0) == repo))
+    assert checkout?(checkout, repo, base)
+    assert base_calls |> Enum.map(&elem(&1, 1)) |> Enum.sort() == [false, true]
   end
 
   # `two` has the same definition as `one`; only the name tells their cache files apart.
@@ -340,7 +425,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
     assert %Outcome{status: :pass, error: nil} = outcome(report, :led)
     assert [note] = report.notes
-    assert note =~ "could not remove the base worktree _build/debt_ceiling/worktrees/#{base}: "
+    assert note =~ "could not remove the base worktree _build/debt_ceiling/worktrees/#{base}-"
   end
 
   test "a project in a subdirectory runs its base side in its own directory of the checkout",
@@ -364,8 +449,8 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert files(led.new) == ["lib/c.ex"]
     assert files(led.resolved) == ["lib/a.ex"]
 
-    assert Enum.sort(stub_roots(:led)) ==
-             Enum.sort([project, Path.join([worktrees(project), base, "sub"])])
+    assert [^project, checkout] = Enum.sort_by(stub_roots(:led), &(&1 != project))
+    assert checkout?(checkout, project, base, "sub")
 
     assert File.ls!(worktrees(project)) == []
   end

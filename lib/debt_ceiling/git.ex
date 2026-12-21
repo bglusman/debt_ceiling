@@ -123,19 +123,57 @@ defmodule DebtCeiling.Git do
   @spec prefix(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
   def prefix(root), do: run_msg(root, ["rev-parse", "--show-prefix"])
 
-  @doc "Forgets worktrees whose directories are gone (`git worktree prune`)."
-  @spec worktree_prune(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def worktree_prune(root), do: run_msg(root, ["worktree", "prune"])
+  @doc """
+  The repository's common git directory (shared by all its worktrees), as an absolute path.
+  """
+  @spec common_dir(Path.t()) :: {:ok, Path.t()} | {:error, String.t()}
+  def common_dir(root) do
+    with {:ok, dir} <- run_msg(root, ["rev-parse", "--git-common-dir"]),
+         do: {:ok, Path.expand(dir, root)}
+  end
+
+  @doc """
+  The paths of the repository's registered worktrees, the main one first, as git records them (with
+  symbolic links resolved).
+  """
+  @spec worktree_list(Path.t()) :: {:ok, [Path.t()]} | {:error, String.t()}
+  def worktree_list(root) do
+    with {:ok, out} <- run_msg(root, ["worktree", "list", "--porcelain"]) do
+      {:ok, for("worktree " <> path <- String.split(out, "\n"), do: path)}
+    end
+  end
+
+  @doc """
+  `git status --porcelain --untracked-files=no` in `root`: empty when no tracked file differs from HEAD.
+  """
+  @spec status(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def status(root), do: run_msg(root, ["status", "--porcelain", "--untracked-files=no"])
 
   # `git worktree add` and `remove` run the user's hooks (post-checkout); these must not, so hooks are
   # turned off for these two commands only.
   @no_hooks ["-c", "core.hooksPath=/dev/null"]
 
-  @doc "Checks out `sha` with a detached HEAD in a new worktree at `path`. Runs no hooks."
+  # A checkout runs the smudge filters, and Git LFS's downloads objects; the package makes no network
+  # calls, so `worktree add` turns the LFS filter off (the checkout holds LFS pointer files).
+  @no_lfs [
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.required=false"
+  ]
+
+  @doc """
+  Checks out `sha` with a detached HEAD in a new worktree at `path`. Runs no hooks and no Git LFS
+  filter (LFS files stay pointer files).
+  """
   @spec worktree_add(Path.t(), Path.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def worktree_add(root, path, sha) do
     with :ok <- check_ref(sha) do
-      run_msg(root, @no_hooks ++ ["worktree", "add", "--detach", path, sha])
+      run_msg(root, @no_hooks ++ @no_lfs ++ ["worktree", "add", "--detach", path, sha],
+        env: [{"GIT_LFS_SKIP_SMUDGE", "1"}]
+      )
     end
   end
 
@@ -147,9 +185,9 @@ defmodule DebtCeiling.Git do
   defp check_ref("-" <> _ = ref), do: {:error, "Invalid git ref #{inspect(ref)}."}
   defp check_ref(_), do: :ok
 
-  # Trimmed output, with failures turned into messages.
-  defp run_msg(root, args) do
-    case run(root, args) do
+  # Trimmed output, with failures turned into messages. `env:` adds environment variables.
+  defp run_msg(root, args, opts \\ []) do
+    case run(root, args, opts) do
       {:ok, out} -> {:ok, out}
       {:error, other} -> {:error, message(args, other)}
     end
@@ -164,8 +202,8 @@ defmodule DebtCeiling.Git do
     end
   end
 
-  defp run(root, args) do
-    case exec(root, args, stderr_to_stdout: true) do
+  defp run(root, args, opts \\ []) do
+    case exec(root, args, [stderr_to_stdout: true] ++ opts) do
       {:ok, {out, 0}} -> {:ok, String.trim(out)}
       {:ok, {out, status}} -> {:error, {status, String.trim(out)}}
       {:error, reason} -> {:error, reason}
@@ -190,7 +228,10 @@ defmodule DebtCeiling.Git do
     System.cmd("sh", ["-c", ~s(exec "$@" 2>/dev/null), "sh", git | args], env: @cleared_env)
   end
 
-  defp cmd(git, args, opts), do: System.cmd(git, args, [env: @cleared_env] ++ opts)
+  defp cmd(git, args, opts) do
+    {env, opts} = Keyword.pop(opts, :env, [])
+    System.cmd(git, args, [env: @cleared_env ++ env] ++ opts)
+  end
 
   defp message(_args, :no_git), do: "git is not installed or not on the PATH."
   defp message(args, {:exception, text}), do: "git #{Enum.join(args, " ")} could not run: #{text}"

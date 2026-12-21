@@ -47,6 +47,11 @@ defmodule DebtCeiling.Rule do
     |> Base.encode16(case: :lower)
   end
 
+  @doc false
+  # `term` with every compiled Regex replaced by what defines it, so that it hashes the same each load.
+  @spec stable_term(term()) :: term()
+  def stable_term(term), do: normalize(term)
+
   # A compiled Regex holds a reference on newer OTP versions, so it is replaced by what defines it.
   defp normalize(%Regex{} = regex), do: {:regex, Regex.source(regex), Regex.opts(regex)}
   defp normalize(%_{} = struct), do: struct
