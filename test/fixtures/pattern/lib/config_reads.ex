@@ -13,4 +13,5 @@ defmodule Fixture.ConfigReads do
   def captured, do: &Application.get_env/2
   def fetch(key, b \\ nil), do: {Application.fetch_env(:app, key), b}
   def other, do: System.get_env("HOME")
+  def captured_import, do: &get_env/2
 end

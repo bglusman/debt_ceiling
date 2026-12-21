@@ -8,14 +8,16 @@ defmodule DebtCeiling.AST.Scope do
     * `aliases` - a map from the short alias atom (`Inner`) to the module it names
     * `imports` - a list of `{module, filter}`, newest first, where `filter` is `:all`,
       `{:only, [{name, arity}]}` or `{:except, [{name, arity}]}`; `Kernel` is imported to begin with
-    * `scope` - `{module, function, arity}` inside `def`, `defp`, `defmacro` or `defmacrop` (default
-      arguments counted in the arity), `{module, :body}` elsewhere in a module, `nil` outside any module
+    * `scope` - `{module, function, arity}` inside a definition (`def`, `defp`, `defmacro`,
+      `defmacrop`, `defdelegate`, `defguard`, `defguardp`; default arguments counted in the arity),
+      `{module, :body}` elsewhere in a module, `nil` outside any module
 
   `alias`, `import` and `require` take effect for the expressions after them in the same block and
   for anything nested inside those; a nested module's or a function's own directives do not leak out.
   A nested `defmodule Inner` also aliases `Inner` in the enclosing module, as Elixir does.
   The walk does not descend into the arguments of `alias` (names, not code) or into a `defmodule`'s
-  name.
+  name. A definition's head (`f(x)` in `def f(x)`, with or without `when`) is not given to `fun`, since
+  it defines rather than calls `f`; its arguments (defaults included) and guards are.
   """
 
   @type filter :: :all | {:only, [{atom(), arity()}]} | {:except, [{atom(), arity()}]}
@@ -26,7 +28,7 @@ defmodule DebtCeiling.AST.Scope do
           scope: DebtCeiling.Finding.scope()
         }
 
-  @defs [:def, :defp, :defmacro, :defmacrop]
+  @defs [:def, :defp, :defmacro, :defmacrop, :defdelegate, :defguard, :defguardp]
 
   @doc """
   Prewalks `quoted`, calling `fun.(node, env, acc)` on every node and returning the final `acc`.
@@ -81,9 +83,11 @@ defmodule DebtCeiling.AST.Scope do
     {env, acc}
   end
 
-  defp visit({kind, _, [head | _] = args} = node, env, acc, fun) when kind in @defs do
+  defp visit({kind, _, [head | rest]} = node, env, acc, fun) when kind in @defs do
     acc = fun.(node, env, acc)
-    {_inner, acc} = visit_all(args, %{env | scope: def_scope(head, env)}, acc, fun)
+    inner = %{env | scope: def_scope(head, env)}
+    {_inner, acc} = visit_head(head, inner, acc, fun)
+    {_inner, acc} = visit_all(rest, inner, acc, fun)
     {env, acc}
   end
 
@@ -126,6 +130,16 @@ defmodule DebtCeiling.AST.Scope do
     acc = Enum.reduce(nodes, acc, fn node, acc -> elem(visit(node, env, acc, fun), 1) end)
     {env, acc}
   end
+
+  defp visit_head({:when, _, [head | guards]}, env, acc, fun) do
+    {_env, acc} = visit_head(head, env, acc, fun)
+    visit_all(guards, env, acc, fun)
+  end
+
+  defp visit_head({name, _, args}, env, acc, fun) when is_atom(name),
+    do: if(is_list(args), do: visit_all(args, env, acc, fun), else: {env, acc})
+
+  defp visit_head(head, env, acc, fun), do: visit(head, env, acc, fun)
 
   # Mirrors Kernel.defmodule/2: a nested `defmodule A.B` defines `Outer.A.B` and aliases `A`.
   defp define_module({:__aliases__, _, [head | rest]}, %{module: outer} = env)

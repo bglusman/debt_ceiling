@@ -12,26 +12,26 @@ defmodule DebtCeiling.Sources.Pattern do
       not count.
     * `{:module, Module}` - each reference to the module (aliases expanded), including `import`, `use`
       and typespecs, but not the `alias` line itself.
-    * `{:struct, Module}` - `%Module{}` construction, match or update.
+    * `{:struct, Module}` - `%Module{}` construction, match or update. Structs inside typespecs do
+      not count: a type is not a runtime use.
     * `{:attribute, :name}` - each `@name`, set or read.
     * `{:match, quoted}` - a structural match of the quoted pattern: metadata is ignored, `_` and any
       variable match any subtree, and aliases in the source are expanded while aliases in the pattern
       are taken as written (full names).
 
   `allowed_in:` lists files (exact paths or globs) where nothing is counted. `exempt_marker:` is a
-  comment text: an occurrence is not counted when a comment on its line or the line directly above
-  contains it. Only `.ex` and `.exs` files are read.
+  comment text: a comment containing it after code on a line exempts that line only; a comment
+  containing it alone on its line exempts the next line. Only `.ex` and `.exs` files are read.
   """
 
   @behaviour DebtCeiling.Source
 
   alias DebtCeiling.{Context, Files, Finding}
   alias DebtCeiling.AST.Scope
+  alias DebtCeiling.Sources.Pattern.Options
 
   @typespecs [:spec, :type, :typep, :opaque, :callback, :macrocallback]
   @special_forms Kernel.SpecialForms.__info__(:macros) |> Keyword.keys() |> Enum.uniq()
-  @forms "{:call, Module, :fun | [:fun] | :any}, {:call, Module, :fun | [:fun] | :any, arity}, " <>
-           "{:module, Module}, {:struct, Module}, {:attribute, :name} or {:match, quoted}"
 
   @impl true
   def id, do: :pattern
@@ -43,15 +43,7 @@ defmodule DebtCeiling.Sources.Pattern do
   def option_keys, do: [:pattern, :allowed_in, :exempt_marker]
 
   @impl true
-  def validate_opts(opts) do
-    with {:ok, pattern} <- fetch_pattern(opts),
-         :ok <- check_pattern(pattern),
-         :ok <- check_allowed_in(Keyword.get(opts, :allowed_in, [])),
-         :ok <- check_string(opts, :exempt_marker),
-         :ok <- check_string(opts, :message) do
-      {:ok, opts}
-    end
-  end
+  defdelegate validate_opts(opts), to: Options, as: :validate
 
   @impl true
   def findings(%Context{} = ctx, opts) do
@@ -62,7 +54,7 @@ defmodule DebtCeiling.Sources.Pattern do
         rule: ctx.rule.name,
         pattern: opts[:pattern],
         marker: opts[:exempt_marker],
-        message: opts[:message] || describe(opts[:pattern])
+        message: opts[:message] || Options.describe(opts[:pattern])
       }
 
       ctx.files
@@ -140,10 +132,11 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp exempt_lines(_comments, nil), do: MapSet.new()
 
+  # A trailing comment (code before it on its line) has previous_eol_count 0.
   defp exempt_lines(comments, marker) do
-    for %{line: line, text: text} <- comments,
+    for %{line: line, text: text} = comment <- comments,
         String.contains?(text, marker),
-        exempt <- [line, line + 1],
+        exempt <- if(comment.previous_eol_count == 0, do: [line], else: [line, line + 1]),
         into: MapSet.new(),
         do: exempt
   end
@@ -151,25 +144,28 @@ defmodule DebtCeiling.Sources.Pattern do
   defp line({_form, meta, _args}) when is_list(meta), do: meta[:line]
   defp line(_node), do: nil
 
-  # For call patterns: pipes become ordinary calls, captures carry their arity, and typespecs are
-  # dropped, since `String.t()` in a spec is not a call.
-  defp prepare(ast, pattern) when elem(pattern, 0) == :call do
-    Macro.prewalk(ast, fn
-      {:|>, _, [left, {call, meta, args}]} when is_list(args) and call != :__aliases__ ->
-        {call, meta, [left | args]}
-
-      {:&, _, [{:/, _, [{call, meta, []}, arity]}]} when is_integer(arity) ->
-        {call, [capture_arity: arity] ++ meta, []}
-
-      {:@, meta, [{kind, kind_meta, args}]} when kind in @typespecs and is_list(args) ->
-        {:@, meta, [{kind, kind_meta, nil}]}
-
-      node ->
-        node
-    end)
-  end
+  # Typespecs are dropped for call and struct patterns (`String.t()` in a spec is not a call, nor
+  # `%M{}` in a type a use). For call patterns, pipes become ordinary calls and captures carry their
+  # arity.
+  defp prepare(ast, pattern) when elem(pattern, 0) in [:call, :struct],
+    do: Macro.prewalk(ast, &normalize(&1, pattern))
 
   defp prepare(ast, _pattern), do: ast
+
+  defp normalize({:@, meta, [{kind, kind_meta, args}]}, _pattern)
+       when kind in @typespecs and is_list(args),
+       do: {:@, meta, [{kind, kind_meta, nil}]}
+
+  defp normalize({:|>, _, [left, {call, meta, args}]}, {:call, _, _, _})
+       when is_list(args) and call != :__aliases__,
+       do: {call, meta, [left | args]}
+
+  defp normalize({:&, _, [{:/, _, [{call, meta, args}, arity]}]}, {:call, _, _, _})
+       when is_integer(arity) and (args == [] or is_atom(args)),
+       do: {call, [capture_arity: arity] ++ meta, []}
+
+  defp normalize(node, {:call, mod, names}), do: normalize(node, {:call, mod, names, nil})
+  defp normalize(node, _pattern), do: node
 
   defp matches?({:call, mod, names}, node, env), do: matches?({:call, mod, names, nil}, node, env)
 
@@ -240,68 +236,4 @@ defmodule DebtCeiling.Sources.Pattern do
   end
 
   defp same?(literal, node, _env), do: literal === node
-
-  defp describe({:call, mod, names}), do: describe({:call, mod, names, nil})
-
-  defp describe({:call, mod, names, arity}) do
-    suffix = if arity, do: "/#{arity}", else: ""
-    names = if names == :any, do: ["*"], else: List.wrap(names)
-    "call to " <> Enum.map_join(names, ", ", &"#{inspect(mod)}.#{&1}#{suffix}")
-  end
-
-  defp describe({:module, mod}), do: "reference to #{inspect(mod)}"
-  defp describe({:struct, mod}), do: "use of %#{inspect(mod)}{}"
-  defp describe({:attribute, name}), do: "use of @#{name}"
-  defp describe({:match, quoted}), do: "match of #{Macro.to_string(quoted)}"
-
-  defp fetch_pattern(opts) do
-    case Keyword.fetch(opts, :pattern) do
-      {:ok, pattern} -> {:ok, pattern}
-      :error -> {:error, "pattern is required, one of #{@forms}"}
-    end
-  end
-
-  defp check_pattern(pattern) do
-    if valid_pattern?(pattern),
-      do: :ok,
-      else: {:error, "pattern #{inspect(pattern)} is not valid; expected #{@forms}"}
-  end
-
-  defp valid_pattern?({:call, mod, names}), do: atom_name?(mod) and names?(names)
-
-  defp valid_pattern?({:call, mod, names, arity}),
-    do: atom_name?(mod) and names?(names) and is_integer(arity) and arity >= 0
-
-  defp valid_pattern?({kind, name}) when kind in [:module, :struct, :attribute],
-    do: atom_name?(name)
-
-  defp valid_pattern?({:match, quoted}), do: Macro.validate(quoted) == :ok
-  defp valid_pattern?(_other), do: false
-
-  # An atom that can name a module, function or attribute: not nil or a boolean.
-  defp atom_name?(atom), do: is_atom(atom) and atom not in [nil, true, false]
-
-  defp names?([_ | _] = names), do: Enum.all?(names, &atom_name?/1)
-  defp names?(name), do: atom_name?(name)
-
-  defp check_allowed_in(globs) do
-    if is_list(globs) and Enum.all?(globs, &is_binary/1) do
-      Enum.find_value(globs, :ok, fn glob ->
-        case Files.validate_glob(glob) do
-          :ok -> nil
-          {:error, message} -> {:error, "allowed_in: #{message}"}
-        end
-      end)
-    else
-      {:error, "allowed_in must be a list of strings, got: #{inspect(globs)}"}
-    end
-  end
-
-  defp check_string(opts, key) do
-    case Keyword.fetch(opts, key) do
-      :error -> :ok
-      {:ok, value} when is_binary(value) and value != "" -> :ok
-      {:ok, value} -> {:error, "#{key} must be a non-empty string, got: #{inspect(value)}"}
-    end
-  end
 end

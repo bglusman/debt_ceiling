@@ -40,7 +40,7 @@ defmodule DebtCeiling.Sources.PatternTest do
   end
 
   describe "calls" do
-    test "counts a call made directly, through an alias, an import, a pipe and a capture" do
+    test "counts a call made directly, through an alias, an import, a pipe and captures" do
       mod = Fixture.ConfigReads
 
       assert found("lib/config_reads.ex", @get_env) == [
@@ -50,18 +50,19 @@ defmodule DebtCeiling.Sources.PatternTest do
                {10, {mod, :imported, 1}},
                {11, {mod, :three, 1}},
                {12, {mod, :piped, 1}},
-               {13, {mod, :captured, 0}}
+               {13, {mod, :captured, 0}},
+               {16, {mod, :captured_import, 0}}
              ]
     end
 
     test "the arity form counts only that arity, piped and captured calls included" do
       assert lines("lib/config_reads.ex", {:call, Application, :get_env, 2}) ==
-               [5, 8, 9, 10, 12, 13]
+               [5, 8, 9, 10, 12, 13, 16]
     end
 
     test "a list of names, and :any, which ignores typespecs and imports without only:" do
       both = {:call, Application, [:get_env, :fetch_env]}
-      assert lines("lib/config_reads.ex", both) == [5, 8, 9, 10, 11, 12, 13, 14]
+      assert lines("lib/config_reads.ex", both) == [5, 8, 9, 10, 11, 12, 13, 14, 16]
       any = {:call, Application, :any}
       assert lines("lib/config_reads.ex", any) == [5, 8, 9, 11, 12, 13, 14]
       assert lines("lib/imports.ex", any) == [5]
@@ -77,6 +78,19 @@ defmodule DebtCeiling.Sources.PatternTest do
     test "imports honour only:, except: and lexical scope" do
       assert lines("lib/imports.ex", @get_env) == [12, 18]
       assert lines("lib/imports.ex", {:call, Application, [:get_env, :fetch_env]}) == [5, 12, 18]
+    end
+
+    test "a definition's head is not a call, but its defaults and guards are walked" do
+      mod = Fixture.Definitions
+      file = "lib/definitions.ex"
+
+      assert lines(file, {:call, Kernel, :send}) == []
+      assert lines(file, {:call, Kernel, :spawn}) == []
+      assert lines(file, {:call, Kernel, :is_small}) == []
+      assert found(file, {:call, Kernel, :is_pid}) == [{2, {mod, :send, 2}}]
+      assert found(file, {:call, Kernel, :is_integer}) == [{4, {mod, :is_small, 1}}]
+      assert found(file, @get_env) == [{5, {mod, :defaults, 1}}]
+      assert found(file, {:call, Kernel, :inspect}) == [{6, {mod, :kernel_default, 1}}]
     end
 
     test "an Erlang module call" do
@@ -119,7 +133,7 @@ defmodule DebtCeiling.Sources.PatternTest do
   end
 
   describe "structs, attributes and match" do
-    test "a struct counts construction, match and update, not M.new()" do
+    test "a struct counts construction, match and update, not M.new() or typespecs" do
       assert lines("lib/structs.ex", {:struct, Fixture.User}) == [4, 5, 7]
     end
 
@@ -154,16 +168,18 @@ defmodule DebtCeiling.Sources.PatternTest do
     end
 
     @tag :tmp_dir
-    test "a marker in the occurrence's own trailing comment exempts", %{tmp_dir: dir} do
+    test "a trailing marker exempts only its own line; a standalone one the next", %{tmp_dir: dir} do
       File.write!(Path.join(dir, "a.ex"), """
       Application.get_env(:app, :a) # seam: allowed
-
-      Application.get_env(:app, :b) # other
+      Application.get_env(:app, :b)
+      # seam: standalone
+      Application.get_env(:app, :c)
+      Application.get_env(:app, :d) # other
       """)
 
       opts = [pattern: @get_env, exempt_marker: "# seam:"]
-      assert {:ok, [finding]} = run(["a.ex"], opts, dir)
-      assert finding.line == 3
+      assert {:ok, findings} = run(["a.ex"], opts, dir)
+      assert Enum.map(findings, & &1.line) == [2, 5]
     end
   end
 
@@ -210,7 +226,7 @@ defmodule DebtCeiling.Sources.PatternTest do
   describe "bad source files" do
     @describetag :tmp_dir
 
-    test "a syntax error names the file and line", %{tmp_dir: dir} do
+    test "an unclosed parenthesis reports the line of the token that breaks it", %{tmp_dir: dir} do
       File.mkdir_p!(Path.join(dir, "lib"))
 
       File.write!(
@@ -218,8 +234,16 @@ defmodule DebtCeiling.Sources.PatternTest do
         "defmodule Bad do\n  def f do\n    x = (1 +\n  end\nend\n"
       )
 
-      assert {:error, msg} = run(["lib/bad.ex"], [pattern: @get_env], dir)
-      assert msg =~ ~r/^lib\/bad\.ex:\d+: \S/
+      assert run(["lib/bad.ex"], [pattern: @get_env], dir) ==
+               {:error, "lib/bad.ex:4: unexpected reserved word: end"}
+    end
+
+    test "a missing terminator reports the line where the file ends", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "open.ex"), "defmodule Open do
+")
+
+      assert run(["open.ex"], [pattern: @get_env], dir) ==
+               {:error, "open.ex:2: missing terminator: end"}
     end
 
     test "a mismatched delimiter reports the line of the bad token", %{tmp_dir: dir} do
@@ -278,6 +302,9 @@ defmodule DebtCeiling.Sources.PatternTest do
             {:struct, true},
             {:attribute, "doc"},
             {:match, {:bad, :meta, []}},
+            {:match, 1},
+            {:match, quote(do: {_, _})},
+            {:match, quote(do: x)},
             {:bogus, Application}
           ] do
         assert {:error, msg} = Pattern.validate_opts(pattern: bad)
