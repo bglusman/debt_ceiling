@@ -124,6 +124,13 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert File.exists?(Path.join(repo, ".debt_ceiling/config_reads.txt"))
     end
 
+    test "--rule without a value is an error", %{repo: repo} do
+      config(repo)
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling", ["--rule"])
+      assert message =~ "invalid switch --rule"
+      assert message =~ "valid switches: --check, --base, --rule, --today"
+    end
+
     test "an unknown rule is an error and exit 1", %{repo: repo} do
       config(repo)
       assert {{:exit, 1}, lines} = run("debt_ceiling", ["--rule", "nope"])
@@ -202,6 +209,37 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert baseline(repo, "config_reads") =~ "lib/a.ex\t3"
     end
 
+    test "--base writes a rise and reports it, exiting 1 for a hard rule", %{repo: repo} do
+      config(repo)
+      source(repo, 1, 0)
+      assert {:ok, _} = run("debt_ceiling", [])
+      GitRepo.commit(repo, "seed")
+      GitRepo.branch(repo, "feature")
+      source(repo, 3, 0)
+
+      assert {{:exit, 1}, lines} =
+               run("debt_ceiling.update", ["--rule", "config_reads", "--base", "main"])
+
+      out = text(lines)
+      assert out =~ "FAIL config_reads"
+      assert out =~ "rose from 1 to 3"
+      assert out =~ "Updated .debt_ceiling/config_reads.txt (1 -> 3). Commit this change."
+      assert baseline(repo, "config_reads") =~ "lib/a.ex\t3"
+    end
+
+    test "--rule without a value is an error", %{repo: repo} do
+      config(repo)
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.update", ["--rule"])
+      assert message =~ "invalid switch --rule"
+    end
+
+    test "an unknown rule is an error", %{repo: repo} do
+      config(repo)
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.update", ["--rule", "nope"])
+      assert message =~ "unknown rule :nope"
+      assert message =~ "configured rules: :config_reads, :todo"
+    end
+
     test "without a config exits 1", %{repo: _repo} do
       assert {{:exit, 1}, [error: @no_config]} = run("debt_ceiling.update", [])
     end
@@ -209,7 +247,7 @@ defmodule Mix.Tasks.DebtCeilingTest do
     test "rejects switches it does not take", %{repo: repo} do
       config(repo)
       assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.update", ["--check"])
-      assert message =~ "valid switches: --rule"
+      assert message =~ "valid switches: --rule, --base"
     end
   end
 

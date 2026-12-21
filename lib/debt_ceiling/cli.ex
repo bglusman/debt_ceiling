@@ -1,0 +1,139 @@
+defmodule DebtCeiling.CLI do
+  @moduledoc false
+  # Shared plumbing for the Mix tasks: option parsing, the project root, output and exit status.
+  # All output goes through `Mix.shell/0`; every error ends the task with `exit({:shutdown, 1})`.
+
+  alias DebtCeiling.{Config, Format, Report, Runner}
+
+  @doc "The project root: the current directory."
+  @spec root() :: String.t()
+  def root, do: File.cwd!()
+
+  @doc "Parses `args` against `switches` (strict); a stray argument is an error."
+  @spec parse!([String.t()], keyword()) :: {keyword(), []}
+  def parse!(args, switches) do
+    case parse_with_args!(args, switches) do
+      {opts, []} ->
+        {opts, []}
+
+      {_opts, [arg | _]} ->
+        fail!("unexpected argument #{inspect(arg)}; #{valid_switches(switches)}")
+    end
+  end
+
+  @doc "Like `parse!/2`, but returns the positional arguments."
+  @spec parse_with_args!([String.t()], keyword()) :: {keyword(), [String.t()]}
+  def parse_with_args!(args, switches) do
+    case OptionParser.parse(args, strict: switches) do
+      {opts, positional, []} ->
+        {opts, positional}
+
+      {_opts, _args, invalid} ->
+        names = Enum.map_join(invalid, ", ", fn {name, _} -> name end)
+        fail!("invalid switch #{names}; #{valid_switches(switches)}")
+    end
+  end
+
+  @doc """
+  The rule names given with `--rule`, resolved against the configured rules by string comparison (no
+  atom is made from input); `nil` when there are none.
+  """
+  @spec rules(keyword()) :: [atom()] | nil
+  def rules(opts) do
+    case Keyword.get_values(opts, :rule) do
+      [] -> nil
+      names -> resolve_rules(names)
+    end
+  end
+
+  defp resolve_rules(names) do
+    config = load_config!()
+    known = Map.new(config.rules, &{Atom.to_string(&1.name), &1.name})
+
+    case Enum.uniq(names) -- Map.keys(known) do
+      [] ->
+        Enum.map(names, &Map.fetch!(known, &1))
+
+      unknown ->
+        fail!(
+          "unknown rule #{Enum.map_join(unknown, ", ", &":#{&1}")}; configured rules: " <>
+            if(known == %{},
+              do: "(none)",
+              else: known |> Map.keys() |> Enum.sort() |> Enum.map_join(", ", &":#{&1}")
+            )
+        )
+    end
+  end
+
+  @doc "Loads the config, ending the task with the no-config message when there is none."
+  @spec load_config!() :: Config.t()
+  def load_config! do
+    case Config.load(root()) do
+      {:ok, config} -> config
+      {:error, :not_found} -> fail!(Runner.no_config_message())
+      {:error, message} -> fail!(message)
+    end
+  end
+
+  @doc "The `--today` date, `nil` when not given."
+  @spec today!(keyword()) :: Date.t() | nil
+  def today!(opts) do
+    case opts[:today] do
+      nil ->
+        nil
+
+      text ->
+        case Date.from_iso8601(text) do
+          {:ok, date} -> date
+          {:error, _} -> fail!("--today must be a date like 2026-01-31, got: #{inspect(text)}")
+        end
+    end
+  end
+
+  @doc "Runs the rules at the project root; an error ends the task."
+  @spec run_report!(keyword()) :: Report.t()
+  def run_report!(run_opts) do
+    case Runner.run(root(), run_opts) do
+      {:ok, %Report{} = report} -> report
+      {:error, message} -> fail!(message)
+    end
+  end
+
+  @doc "Prints the terminal report."
+  @spec print_report(Report.t()) :: :ok
+  def print_report(%Report{} = report),
+    do: Mix.shell().info(IO.iodata_to_binary(Format.Terminal.render(report)))
+
+  @doc "Prints a line for each baseline the run wrote."
+  @spec print_written(Report.t()) :: :ok
+  def print_written(%Report{written: written}) do
+    for {rule, old, new} <- written do
+      Mix.shell().info(
+        "Updated .debt_ceiling/#{rule}.txt (#{old || "none"} -> #{new}). Commit this change."
+      )
+    end
+
+    :ok
+  end
+
+  @doc "Returns on exit status 0; exits `{:shutdown, 1}` otherwise."
+  @spec finish(Report.t()) :: :ok
+  def finish(%Report{} = report) do
+    case Report.exit_status(report) do
+      0 -> :ok
+      1 -> exit({:shutdown, 1})
+    end
+  end
+
+  @doc "Prints `message` as an error and exits `{:shutdown, 1}`."
+  @spec fail!(String.t()) :: no_return()
+  def fail!(message) do
+    Mix.shell().error(message)
+    exit({:shutdown, 1})
+  end
+
+  defp valid_switches(switches),
+    do: "valid switches: " <> Enum.map_join(Keyword.keys(switches), ", ", &switch_name/1)
+
+  defp switch_name(name), do: "--" <> String.replace(to_string(name), "_", "-")
+end

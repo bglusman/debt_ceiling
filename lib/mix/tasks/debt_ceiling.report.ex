@@ -17,22 +17,21 @@ defmodule Mix.Tasks.DebtCeiling.Report do
 
   use Mix.Task
 
-  alias DebtCeiling.Format
-  alias Mix.Tasks.DebtCeiling, as: Task
+  alias DebtCeiling.{CLI, Format}
 
   @impl Mix.Task
   def run(args) do
     Mix.Task.run("loadpaths")
-    {opts, []} = Task.parse!(args, format: :string, base: :string, out: :string)
+    {opts, []} = CLI.parse!(args, format: :string, base: :string, out: :string)
     format = format!(opts)
 
     if format == "json" and is_nil(opts[:out]),
-      do: Task.fail!("--format json needs --out PATH")
+      do: CLI.fail!("--format json needs --out PATH")
 
-    report = Task.run_report!(mode: :check, base: opts[:base])
+    report = CLI.run_report!(mode: :check, base: opts[:base])
 
     case opts[:out] do
-      nil -> Mix.shell().info(IO.iodata_to_binary(Format.Terminal.render(report)))
+      nil -> CLI.print_report(report)
       out -> write!(out, render(format, report))
     end
   end
@@ -40,7 +39,7 @@ defmodule Mix.Tasks.DebtCeiling.Report do
   defp format!(opts) do
     case Keyword.get(opts, :format, "terminal") do
       format when format in ["terminal", "json"] -> format
-      other -> Task.fail!("--format must be terminal or json, got: #{inspect(other)}")
+      other -> CLI.fail!("--format must be terminal or json, got: #{inspect(other)}")
     end
   end
 
@@ -57,7 +56,7 @@ defmodule Mix.Tasks.DebtCeiling.Report do
       Mix.shell().info("Wrote #{out}")
     else
       {:error, reason} ->
-        Task.fail!("could not write #{out}: #{:file.format_error(reason)}")
+        CLI.fail!("could not write #{out}: #{:file.format_error(reason)}")
     end
   end
 end

@@ -5,11 +5,13 @@ defmodule Mix.Tasks.DebtCeiling.Update do
   Rewrites ceiling baselines to the current counts, including a rise (for a reviewed rule, or a hard
   one the owner has agreed to raise). Replaces a baseline that holds merge conflict markers.
 
-      mix debt_ceiling.update [--rule NAME]...
+      mix debt_ceiling.update [--rule NAME]... [--base REF]
 
   Switches:
 
     * `--rule NAME` - update only this rule; may be given more than once.
+    * `--base REF` - compare with the base side of git ref `REF`; a rise the update wrote is reported
+      (and fails a hard rule).
 
   Prints each file written as `Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.`
   Exit status: 0, or 1 on a failure or a usage error.
@@ -17,15 +19,16 @@ defmodule Mix.Tasks.DebtCeiling.Update do
 
   use Mix.Task
 
-  alias Mix.Tasks.DebtCeiling, as: Task
+  alias DebtCeiling.CLI
 
   @impl Mix.Task
   def run(args) do
     Mix.Task.run("loadpaths")
-    {opts, []} = Task.parse!(args, rule: [:string, :keep])
+    {opts, []} = CLI.parse!(args, rule: [:string, :keep], base: :string)
 
-    report = Task.run_report!(mode: :update, rules: Task.rules(opts))
-    Task.print_written(report)
-    Task.finish(report)
+    report = CLI.run_report!(mode: :update, base: opts[:base], rules: CLI.rules(opts))
+    CLI.print_report(report)
+    CLI.print_written(report)
+    CLI.finish(report)
   end
 end
