@@ -4,7 +4,13 @@ defmodule DebtCeiling.Format.JSON do
 
   Output is deterministic: objects are written with keys in alphabetical order. A finding's `data` is
   converted so that JSON can hold it: keys and atoms become strings, and values JSON cannot encode
-  (tuples, structs, PIDs, references, functions) are rendered with `inspect/1`, at any depth.
+  (tuples, structs, PIDs, references, functions) are rendered with `inspect/1`, at any depth. An atom
+  key whose name is also a string key of the same map is written `":name"`, so both are kept.
+
+  A ledger finding's `state` is `"new"` when its fingerprint is among the outcome's new findings,
+  `"existing"` otherwise, and `"resolved"` for the base findings HEAD no longer has. A `rose` entry is
+  `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose against the
+  base branch, otherwise the committed row.
   """
 
   alias DebtCeiling.{Finding, Outcome, Report}
@@ -38,8 +44,14 @@ defmodule DebtCeiling.Format.JSON do
 
   defp base(nil), do: nil
 
-  defp base(base),
-    do: %{"commit" => base.commit, "mode" => to_string(base.mode), "behind" => base.behind?}
+  defp base(base) do
+    %{
+      "ref" => text(base.ref),
+      "commit" => base.commit,
+      "mode" => to_string(base.mode),
+      "behind" => base.behind?
+    }
+  end
 
   defp outcome(%Outcome{} = o) do
     %{
@@ -51,8 +63,8 @@ defmodule DebtCeiling.Format.JSON do
       "baseline_total" => o.baseline_total,
       "base_total" => o.base_total,
       "rose" =>
-        Enum.map(o.rose, fn {key, committed, counted} ->
-          %{"key" => Enum.map(key, &text/1), "committed" => committed, "counted" => counted}
+        Enum.map(o.rose, fn {key, before, counted} ->
+          %{"key" => Enum.map(key, &text/1), "before" => before, "counted" => counted}
         end),
       "violation" => o.violation,
       "error" => text(o.error),
@@ -62,8 +74,13 @@ defmodule DebtCeiling.Format.JSON do
   end
 
   defp findings(%Outcome{policy: :ledger} = o) do
+    new = MapSet.new(o.new, & &1.fingerprint)
+
     current =
-      Enum.map(o.findings, &finding(&1, if(&1 in o.new, do: "new", else: "existing")))
+      Enum.map(
+        o.findings,
+        &finding(&1, if(MapSet.member?(new, &1.fingerprint), do: "new", else: "existing"))
+      )
 
     current ++ Enum.map(o.resolved, &finding(&1, "resolved"))
   end
@@ -101,17 +118,24 @@ defmodule DebtCeiling.Format.JSON do
   defp json_value(value) when is_atom(value), do: Atom.to_string(value)
   defp json_value(%_{} = struct), do: inspect(struct)
 
-  defp json_value(map) when is_map(map),
-    do: Map.new(map, fn {k, v} -> {key(k), json_value(v)} end)
+  defp json_value(map) when is_map(map) do
+    strings = for {k, _} <- map, is_binary(k), into: MapSet.new(), do: text(k)
+    Map.new(map, fn {k, v} -> {key(k, strings), json_value(v)} end)
+  end
 
   defp json_value(list) when is_list(list),
     do: if(List.improper?(list), do: inspect(list), else: Enum.map(list, &json_value/1))
 
   defp json_value(other), do: inspect(other)
 
-  defp key(k) when is_binary(k), do: text(k)
-  defp key(k) when is_atom(k), do: Atom.to_string(k)
-  defp key(k), do: inspect(k)
+  defp key(k, _strings) when is_binary(k), do: text(k)
+
+  defp key(k, strings) when is_atom(k) do
+    name = Atom.to_string(k)
+    if MapSet.member?(strings, name), do: ":" <> name, else: name
+  end
+
+  defp key(k, _strings), do: inspect(k)
 
   # Writes maps with their keys in alphabetical order; everything else as the default encoder does.
   defp encode_sorted(map, encoder) when is_map(map) and not is_struct(map) do

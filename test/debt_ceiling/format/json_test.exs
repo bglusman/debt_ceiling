@@ -20,7 +20,7 @@ defmodule DebtCeiling.Format.JSONTest do
       )
 
     ledger_old = finding("lib/o.ex", scope: {Foo, :body})
-    kept = finding("lib/k.ex", [])
+    kept = finding("lib/k.ex", fingerprint: "fp-k")
 
     report = %Report{
       root: "/p",
@@ -64,7 +64,13 @@ defmodule DebtCeiling.Format.JSONTest do
     d = decode(report)
     assert d["schema"] == 1
     assert d["mode"] == "check"
-    assert d["base"] == %{"commit" => "abc", "mode" => "merge_base", "behind" => true}
+
+    assert d["base"] == %{
+             "ref" => "origin/main",
+             "commit" => "abc",
+             "mode" => "merge_base",
+             "behind" => true
+           }
 
     assert d["lifecycle"] == %{
              "new_rules" => ["n"],
@@ -108,11 +114,44 @@ defmodule DebtCeiling.Format.JSONTest do
     assert n["data"]["nested"]["pid"] =~ "#PID<"
     assert Enum.find(ledger["findings"], &(&1["file"] == "lib/o.ex"))["scope"] == "Foo (body)"
 
-    assert ceiling["rose"] == [%{"key" => ["lib/a.ex"], "committed" => 1, "counted" => 3}]
+    assert ceiling["rose"] == [%{"key" => ["lib/a.ex"], "before" => 1, "counted" => 3}]
     assert ceiling["error"] == "bad"
     assert ceiling["base_total"] == 2
     assert hd(ceiling["findings"])["state"] == nil
     assert hd(ceiling["findings"])["scope"] == nil
+  end
+
+  test "an atom key and a string key of the same name are both kept" do
+    f = finding("lib/n.ex", data: %{:a => 1, "a" => 2, :b => 3, nested: %{"x" => 1, x: 2}})
+    o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+
+    assert hd(rule["findings"])["data"] == %{
+             "a" => 2,
+             ":a" => 1,
+             "b" => 3,
+             "nested" => %{"x" => 1, ":x" => 2}
+           }
+  end
+
+  test "a ledger finding is new when its fingerprint is among the new ones" do
+    new = finding("lib/n.ex", fingerprint: "fp-new")
+    same_fp = finding("lib/m.ex", fingerprint: "fp-new")
+    old = finding("lib/k.ex", fingerprint: "fp-old")
+
+    o = %Outcome{
+      rule: :r,
+      policy: :ledger,
+      tier: :advisory,
+      status: :pass,
+      findings: [old, new, same_fp],
+      new: [new]
+    }
+
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+
+    assert Map.new(rule["findings"], &{&1["file"], &1["state"]}) ==
+             %{"lib/k.ex" => "existing", "lib/n.ex" => "new", "lib/m.ex" => "new"}
   end
 
   test "nil base and a bare report" do

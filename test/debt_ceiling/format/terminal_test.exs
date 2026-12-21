@@ -45,6 +45,7 @@ defmodule DebtCeiling.Format.TerminalTest do
         policy: :ledger,
         tier: :reviewed,
         status: :review,
+        violation: true,
         new: [finding(:rev, "lib/n.ex", "added thing")],
         resolved: [finding(:rev, "lib/r.ex", "gone thing")]
       },
@@ -56,7 +57,8 @@ defmodule DebtCeiling.Format.TerminalTest do
         total: 5,
         baseline_total: 3,
         base_total: 2,
-        rose: [{["lib/a.ex"], 1, 3}]
+        rose: [{["lib/a.ex"], 1, 3}],
+        violation: true
       }
     ]
 
@@ -155,6 +157,38 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "rose from 3 to 4"
   end
 
+  test "a failure that is not a violation omits the message and risen keys" do
+    failures = [
+      %Outcome{rule: :debt, policy: :ceiling, tier: :hard, status: :fail, error: "source broke"},
+      %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        total: 2,
+        baseline_total: 3,
+        rose: [{["x"], 0, 1}],
+        notes: ["uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt"]
+      },
+      %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        total: 2,
+        notes: ["no committed baseline: run mix debt_ceiling and commit .debt_ceiling/debt.txt"]
+      },
+      %Outcome{rule: :rev, policy: :ledger, tier: :reviewed, status: :review, error: "bad"}
+    ]
+
+    for o <- failures do
+      out = text(report(outcomes: [o]))
+      refute out =~ "Do not add debt."
+      refute out =~ "Review these."
+      refute out =~ "x: 0 -> 1"
+    end
+  end
+
   test "errors keep their text, on one line" do
     o = %Outcome{
       rule: :debt,
@@ -222,7 +256,8 @@ defmodule DebtCeiling.Format.TerminalTest do
       baseline_total: 1,
       rose: [{["a\nb\e[31m"], 0, 1}],
       notes: ["n\nm\e[0m"],
-      error: "e\nf\e[1m"
+      error: "e\nf\e[1m",
+      violation: true
     }
 
     out = text(report(outcomes: [o]))

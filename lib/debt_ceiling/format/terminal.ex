@@ -3,7 +3,8 @@ defmodule DebtCeiling.Format.Terminal do
   Renders a `DebtCeiling.Report` for a terminal.
 
   Order: report notes and the rule lifecycle, then outcomes by status (`:fail`, `:review`, `:pass`) and
-  rule name. The baselines the run wrote are not rendered here (the Mix task prints them); the JSON
+  rule name. A violation (a rise, or new ledger findings) shows the keys that rose and the rule's
+  message. The baselines the run wrote are not rendered here (the Mix task prints them); the JSON
   report carries them. Output never depends on the terminal width.
   """
 
@@ -52,8 +53,10 @@ defmodule DebtCeiling.Format.Terminal do
     |> Enum.flat_map(&outcome(&1, rules, ansi?))
   end
 
+  # The risen keys and the rule's message belong to a violation (a rise, new ledger findings), not
+  # to a rule that could not be evaluated or a --check failure about the committed file.
   defp outcome(%Outcome{} = o, rules, ansi?) do
-    violation? = o.status in [:fail, :review] or o.violation
+    violation? = o.violation
 
     [header(o, ansi?)] ++
       if(o.error, do: ["  error: #{oneline(o.error)}"], else: []) ++
