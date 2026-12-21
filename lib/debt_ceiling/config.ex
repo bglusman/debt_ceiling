@@ -3,7 +3,11 @@ defmodule DebtCeiling.Config do
   Loads and validates `.debt_ceiling.exs`.
 
   A rule from a pack can be overridden by giving a rule of the same name, or disabled by setting it to
-  `false` (`rules: [some_rule: false]`).
+  `false` (`rules: [some_rule: false]`). A name may appear once in `rules:`, and is made of ASCII
+  letters, digits, `_`, `.` and `-`, not starting with `.` or `-` (it names the baseline file).
+
+  Ledger rules also take `scope:` (`:all`, the default, or `:changed`) and `count_changed:` (a
+  boolean), whatever their source; other policies refuse them.
   """
 
   alias DebtCeiling.{Files, Packs, Rule}
@@ -12,6 +16,11 @@ defmodule DebtCeiling.Config do
   @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
+  # Options a policy reads from the rule, accepted whatever the source declares.
+  @policy_keys %{ceiling: [], ledger: [:scope, :count_changed], signal: []}
+  @all_policy_keys @policy_keys |> Map.values() |> Enum.concat()
+  # A rule name becomes a file name under `.debt_ceiling/` and a git pathspec.
+  @rule_name ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/
   @tiers [:hard, :reviewed, :advisory]
 
   defstruct [
@@ -184,13 +193,21 @@ defmodule DebtCeiling.Config do
   defp rule_specs(keyword, packs) do
     with {:ok, pack_rules} <- pack_rules(packs),
          user = Keyword.get(keyword, :rules, []),
-         :ok <- check_keyword(user, "rules") do
+         :ok <- check_keyword(user, "rules"),
+         :ok <- check_unique(user) do
       merged =
         Enum.reduce(user, pack_rules, fn {name, spec}, acc ->
           List.keystore(acc, name, 0, {name, spec})
         end)
 
       {:ok, Enum.reject(merged, fn {_name, spec} -> spec == false end)}
+    end
+  end
+
+  defp check_unique(rules) do
+    case Keyword.keys(rules) -- Enum.uniq(Keyword.keys(rules)) do
+      [] -> :ok
+      [name | _] -> {:error, "rule #{inspect(name)} is defined more than once in rules"}
     end
   end
 
@@ -230,17 +247,22 @@ defmodule DebtCeiling.Config do
       if Keyword.keyword?(spec),
         do: Keyword.drop(spec, [:source, :policy, :tier, :paths, :exclude])
 
-    with :ok <- check_keyword(spec, what),
+    with :ok <- check_name(name),
+         :ok <- check_keyword(spec, what),
          {:ok, source} <- resolve_source(name, spec),
-         known = @rule_keys ++ source_option_keys(source),
-         :ok <- check_keys(spec, known, what),
+         source_keys = source_option_keys(source),
          {:ok, policy} <- policy(name, source, spec),
+         :ok <- check_rule_keys(spec, name, policy, source_keys),
          {:ok, tier} <- tier(name, policy, spec),
          {:ok, paths} <- optional_string_list(name, spec, :paths, nil),
          {:ok, exclude} <- optional_string_list(name, spec, :exclude, []),
          :ok <- validate_globs(exclude, what),
-         {:ok, opts} <-
-           validate_opts(name, source, raw_opts) do
+         # Policy options the source does not declare are the policy's alone: checked here, kept out
+         # of the source's validate_opts/1 and added back to the rule's opts for the policy to read.
+         {policy_opts, source_opts} =
+           Keyword.split(raw_opts, @policy_keys[policy] -- source_keys),
+         :ok <- validate_policy_opts(name, policy_opts),
+         {:ok, opts} <- validate_opts(name, source, source_opts) do
       {:ok,
        Rule.new(
          name: name,
@@ -249,10 +271,52 @@ defmodule DebtCeiling.Config do
          tier: tier,
          paths: paths,
          exclude: exclude,
-         opts: opts,
+         opts: opts ++ policy_opts,
          digest_opts: raw_opts
        )}
     end
+  end
+
+  defp check_name(name) do
+    if Regex.match?(@rule_name, Atom.to_string(name)),
+      do: :ok,
+      else:
+        {:error,
+         "rule #{inspect(name)}: a rule name is made of ASCII letters, digits, _, . and -, " <>
+           "and does not start with . or -"}
+  end
+
+  # Unknown keys are an error naming the known ones; a policy option on another policy's rule says so.
+  defp check_rule_keys(spec, name, policy, source_keys) do
+    known = @rule_keys ++ source_keys ++ @policy_keys[policy]
+
+    case Enum.find(Keyword.keys(spec) -- known, &(&1 in @all_policy_keys)) do
+      nil ->
+        check_keys(spec, known, "rule #{inspect(name)}")
+
+      key ->
+        owner = Enum.find_value(@policy_keys, fn {p, keys} -> if key in keys, do: p end)
+
+        {:error,
+         "rule #{inspect(name)}: #{key} applies to #{owner} rules only; " <>
+           "this rule's policy is #{inspect(policy)}"}
+    end
+  end
+
+  defp validate_policy_opts(name, opts) do
+    Enum.find_value(opts, :ok, fn
+      {:scope, scope} when scope in [:all, :changed] ->
+        nil
+
+      {:scope, other} ->
+        {:error, "rule #{inspect(name)}: scope must be :all or :changed, got: #{inspect(other)}"}
+
+      {:count_changed, flag} when is_boolean(flag) ->
+        nil
+
+      {:count_changed, other} ->
+        {:error, "rule #{inspect(name)}: count_changed must be a boolean, got: #{inspect(other)}"}
+    end)
   end
 
   defp resolve_source(name, spec) do

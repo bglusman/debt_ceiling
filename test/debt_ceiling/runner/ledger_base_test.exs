@@ -90,8 +90,6 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     @impl true
     def default_policy, do: :ledger
     @impl true
-    def option_keys, do: [:scope]
-    @impl true
     def version, do: 2
     @impl true
     defdelegate findings(ctx, opts), to: StubSource

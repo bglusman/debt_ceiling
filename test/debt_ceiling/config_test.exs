@@ -231,4 +231,83 @@ defmodule DebtCeiling.ConfigTest do
     assert {:error, msg} = Config.from_keyword([exclude: ["lib/[z-a].ex"]], dir)
     assert msg =~ "lib/[z-a].ex"
   end
+
+  describe "rule names" do
+    test "a name that could leave .debt_ceiling/ or is not a plain file name is an error", %{
+      tmp_dir: dir
+    } do
+      for name <- [:"../../escaped", :"a/b", :"a\\b", :".hidden", :., :.., :"", :"a b", :"-x", :é] do
+        assert {:error, msg} = Config.from_keyword([rules: [{name, [source: TestSource]}]], dir),
+               "expected #{inspect(name)} to be refused"
+
+        assert msg =~ "rule #{inspect(name)}"
+        assert msg =~ "letters, digits"
+      end
+    end
+
+    test "plain names are accepted", %{tmp_dir: dir} do
+      for name <- [:a, :config_reads, :"a.b-c", :_x, :A1, :"1st"] do
+        assert {:ok, %Config{rules: [%Rule{name: ^name}]}} =
+                 Config.from_keyword([rules: [{name, [source: TestSource]}]], dir)
+      end
+    end
+
+    test "a duplicate rule name is an error naming the rule", %{tmp_dir: dir} do
+      rules = [a: [source: TestSource], b: [source: TestSource], a: false]
+      assert {:error, msg} = Config.from_keyword([rules: rules], dir)
+      assert msg =~ "rule :a is defined more than once"
+    end
+  end
+
+  describe "policy options" do
+    test "a ledger rule takes scope: and count_changed: without the source declaring them", %{
+      tmp_dir: dir
+    } do
+      spec = [source: TestLedgerSource, scope: :changed, count_changed: true]
+      assert {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+      assert r.opts[:scope] == :changed
+      assert r.opts[:count_changed] == true
+
+      spec = [source: TestLedgerSource, scope: :all]
+
+      assert {:ok, %Config{rules: [%Rule{opts: [scope: :all]}]}} =
+               Config.from_keyword([rules: [r: spec]], dir)
+    end
+
+    test "the digest follows the policy options", %{tmp_dir: dir} do
+      {:ok, %Config{rules: [all]}} =
+        Config.from_keyword([rules: [r: [source: TestLedgerSource, scope: :all]]], dir)
+
+      {:ok, %Config{rules: [changed]}} =
+        Config.from_keyword([rules: [r: [source: TestLedgerSource, scope: :changed]]], dir)
+
+      refute all.digest == changed.digest
+    end
+
+    test "a bad scope: or count_changed: value is an error naming the rule", %{tmp_dir: dir} do
+      assert {:error, msg} =
+               Config.from_keyword([rules: [r: [source: TestLedgerSource, scope: :some]]], dir)
+
+      assert msg == "rule :r: scope must be :all or :changed, got: :some"
+
+      assert {:error, msg} =
+               Config.from_keyword(
+                 [rules: [r: [source: TestLedgerSource, count_changed: "yes"]]],
+                 dir
+               )
+
+      assert msg == ~s(rule :r: count_changed must be a boolean, got: "yes")
+    end
+
+    test "a ledger option on another policy's rule is an error saying so", %{tmp_dir: dir} do
+      assert {:error, msg} =
+               Config.from_keyword([rules: [r: [source: TestSource, scope: :changed]]], dir)
+
+      assert msg == "rule :r: scope applies to ledger rules only; this rule's policy is :ceiling"
+
+      spec = [source: TestLedgerSource, policy: :signal, count_changed: true]
+      assert {:error, msg} = Config.from_keyword([rules: [r: spec]], dir)
+      assert msg =~ "count_changed applies to ledger rules only"
+    end
+  end
 end

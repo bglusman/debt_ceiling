@@ -1133,6 +1133,19 @@ defmodule DebtCeiling.RunnerTest do
       end
     end
 
+    test "a rule name that leaves .debt_ceiling/ is refused before anything is written", %{
+      repo: repo
+    } do
+      project = Path.join(repo, "a/b")
+      File.mkdir_p!(project)
+      config(project, "../../escaped": [])
+      stub(project, %{"../../escaped": %{"lib/a.ex" => 1}})
+
+      assert {:error, message} = Runner.run(project, mode: :local)
+      assert message =~ ~s(rule :"../../escaped")
+      assert Path.wildcard(Path.join(repo, "**/escaped.txt"), match_dot: true) == []
+    end
+
     test "no config is the install message", %{repo: repo} do
       assert Runner.run(repo, []) ==
                {:error,
