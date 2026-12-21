@@ -37,6 +37,33 @@ defmodule DebtCeiling.Sources.PatternTest do
       assert Pattern.default_policy() == :ceiling
       assert Pattern.option_keys() == [:pattern, :allowed_in, :exempt_marker]
     end
+
+    test "explain/1 says what the rule counts, where it is allowed and what exempts it" do
+      opts = [
+        pattern: {:call, Application, [:get_env, :fetch_env]},
+        allowed_in: ["lib/my_app/config.ex", "test/**"],
+        exempt_marker: "# seam:"
+      ]
+
+      assert Pattern.explain(opts) ==
+               """
+               Counts each call to Application.get_env, Application.fetch_env in .ex and .exs \
+               files, read as Elixir AST (aliases and imports resolved; nothing is compiled).
+               Not counted in: lib/my_app/config.ex, test/**
+               Exempt: a line whose trailing comment contains "# seam:", or the line after a \
+               comment line that contains it.\
+               """
+    end
+
+    test "explain/1 without allowed_in or exempt_marker says so" do
+      assert Pattern.explain(pattern: {:struct, URI}) ==
+               """
+               Counts each use of %URI{} in .ex and .exs files, read as Elixir AST (aliases and \
+               imports resolved; nothing is compiled).
+               Not counted in: (no files)
+               Exempt: nothing (no exempt_marker)\
+               """
+    end
   end
 
   describe "calls" do

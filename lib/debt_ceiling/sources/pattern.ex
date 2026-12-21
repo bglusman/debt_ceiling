@@ -46,6 +46,36 @@ defmodule DebtCeiling.Sources.Pattern do
   defdelegate validate_opts(opts), to: Options, as: :validate
 
   @impl true
+  def explain(opts) do
+    exempt =
+      case opts[:exempt_marker] do
+        nil ->
+          "nothing (no exempt_marker)"
+
+        marker ->
+          "a line whose trailing comment contains #{inspect(marker)}, or the line after a " <>
+            "comment line that contains it."
+      end
+
+    Enum.join(
+      [
+        "Counts each #{Options.describe(opts[:pattern])} in .ex and .exs files, read as Elixir " <>
+          "AST (aliases and imports resolved; nothing is compiled).",
+        "Not counted in: #{allowed_in(opts)}",
+        "Exempt: #{exempt}"
+      ],
+      "\n"
+    )
+  end
+
+  defp allowed_in(opts) do
+    case Keyword.get(opts, :allowed_in, []) do
+      [] -> "(no files)"
+      globs -> Enum.join(globs, ", ")
+    end
+  end
+
+  @impl true
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts) do
       allowed? = Files.glob_matcher(Keyword.get(opts, :allowed_in, []))

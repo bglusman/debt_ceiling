@@ -363,6 +363,13 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert out =~ "paths:"
     end
 
+    test "explains a built-in pattern rule: what it counts", %{repo: repo} do
+      config(repo)
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["config_reads"])
+      assert text(lines) =~ "Counts each call to Application.get_env"
+    end
+
     test "includes the source's explain text when it defines one", %{repo: repo} do
       GitRepo.write(
         repo,

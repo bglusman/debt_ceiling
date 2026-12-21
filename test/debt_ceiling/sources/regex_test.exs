@@ -42,6 +42,37 @@ defmodule DebtCeiling.Sources.RegexTest do
     assert Source.option_keys() == [:regex, :glob, :allowed_in, :exempt_marker]
   end
 
+  test "explain/1 names the regex, the files read, where it is allowed and the marker" do
+    {:ok, opts} =
+      Source.validate_opts(
+        regex: "ecom_api\\.",
+        glob: "**/*.sql",
+        allowed_in: ["priv/legacy/**"],
+        exempt_marker: "-- seam:"
+      )
+
+    assert Source.explain(opts) ==
+             """
+             Counts each match of ~r/ecom_api\\./u in files matching **/*.sql under the rule's \
+             paths (one finding per match, at the line where it starts).
+             Not counted in: priv/legacy/**
+             Exempt: a match on a line that contains "-- seam:", or on the line after one.\
+             """
+
+    assert Source.explain(regex: ~r/TODO/) =~
+             "Counts each match of ~r/TODO/ in files matching **/* "
+
+    assert Source.explain(regex: ~r/TODO/) =~ "Not counted in: (no files)\n"
+    assert Source.explain(regex: ~r/TODO/) =~ "Exempt: nothing (no exempt_marker)"
+    assert Source.explain(regex: ~r{a/b}i) =~ "Counts each match of ~r/a\\/b/i in"
+  end
+
+  test "the default message shows a string regex as a sigil", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}])
+    assert {:ok, [finding]} = run(dir, regex: "TO+DO")
+    assert finding.message == "match of regex ~r/TO+DO/u"
+  end
+
   test "one finding per match with its line, in every file under the paths", %{tmp_dir: dir} do
     write(dir, [
       {"lib/a.ex", "ok\nTODO one TODO two\nok\nTODO three\n"},

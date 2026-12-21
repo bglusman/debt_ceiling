@@ -53,6 +53,32 @@ defmodule DebtCeiling.Sources.Regex do
   end
 
   @impl true
+  def explain(opts) do
+    exempt =
+      case opts[:exempt_marker] do
+        nil -> "nothing (no exempt_marker)"
+        marker -> "a match on a line that contains #{inspect(marker)}, or on the line after one."
+      end
+
+    allowed =
+      case Keyword.get(opts, :allowed_in, []) do
+        [] -> "(no files)"
+        globs -> Enum.join(globs, ", ")
+      end
+
+    Enum.join(
+      [
+        "Counts each match of #{describe(opts[:regex])} in files matching " <>
+          "#{Keyword.get(opts, :glob, @default_glob)} under the rule's paths (one finding per " <>
+          "match, at the line where it starts).",
+        "Not counted in: #{allowed}",
+        "Exempt: #{exempt}"
+      ],
+      "\n"
+    )
+  end
+
+  @impl true
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts) do
       allowed? = Files.glob_matcher(Keyword.get(opts, :allowed_in, []))
@@ -63,7 +89,7 @@ defmodule DebtCeiling.Sources.Regex do
         regex: regex,
         unicode?: :unicode in Regex.opts(regex),
         marker: opts[:exempt_marker],
-        message: opts[:message] || "match of regex #{inspect(regex)}"
+        message: opts[:message] || "match of regex #{describe(regex)}"
       }
 
       ctx.config
@@ -83,6 +109,40 @@ defmodule DebtCeiling.Sources.Regex do
           error
       end
     end
+  end
+
+  @flags %{
+    caseless: "i",
+    dotall: "s",
+    multiline: "m",
+    extended: "x",
+    ungreedy: "U",
+    firstline: "f"
+  }
+
+  # The regex as a sigil (`~r/.../u`), whichever Elixir version compiled it; `inspect/1` shows a
+  # string-compiled regex as a `Regex.compile!/2` call on newer versions.
+  defp describe(%Regex{} = regex) do
+    flags =
+      case Regex.opts(regex) do
+        flags when is_binary(flags) -> {:ok, flags}
+        opts -> sigil_flags(opts)
+      end
+
+    case flags do
+      {:ok, flags} -> "~r/#{String.replace(Regex.source(regex), "/", "\\/")}/#{flags}"
+      :error -> inspect(regex)
+    end
+  end
+
+  defp describe(other), do: inspect(other)
+
+  defp sigil_flags(opts) do
+    {unicode, rest} = Enum.split_with(opts, &(&1 in [:unicode, :ucp]))
+
+    if Enum.all?(rest, &is_map_key(@flags, &1)),
+      do: {:ok, if(unicode == [], do: "", else: "u") <> Enum.map_join(rest, &@flags[&1])},
+      else: :error
   end
 
   defp file_findings(root, file, run) do
