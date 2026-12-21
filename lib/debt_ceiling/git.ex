@@ -9,10 +9,20 @@ defmodule DebtCeiling.Git do
 
   @spec rev_parse(Path.t(), String.t()) :: {:ok, sha} | {:error, String.t()}
   def rev_parse(root, ref) do
+    case resolve_ref(root, ref) do
+      {:error, :unknown_ref} -> {:error, "Unknown git ref #{inspect(ref)}."}
+      other -> other
+    end
+  end
+
+  @doc false
+  # Like `rev_parse/2`, but an unknown ref is the distinguishable `:unknown_ref`.
+  @spec resolve_ref(Path.t(), String.t()) :: {:ok, sha} | {:error, :unknown_ref | String.t()}
+  def resolve_ref(root, ref) do
     with :ok <- check_ref(ref) do
       case run(root, ["rev-parse", "--verify", "--quiet", ref <> "^{commit}"]) do
         {:ok, sha} -> {:ok, sha}
-        {:error, {1, _}} -> {:error, "Unknown git ref #{inspect(ref)}."}
+        {:error, {1, _}} -> {:error, :unknown_ref}
         {:error, other} -> {:error, message(["rev-parse", ref], other)}
       end
     end
@@ -38,10 +48,10 @@ defmodule DebtCeiling.Git do
   def show(root, sha, rel_path) do
     with :ok <- check_ref(sha),
          {:ok, listing} <- run_msg(root, ["ls-tree", sha, "--", rel_path]) do
-      if listing == "" do
-        :missing
-      else
-        raw(root, ["cat-file", "blob", "#{sha}:#{rel_path}"])
+      case String.split(listing, " ", parts: 3) do
+        [""] -> :missing
+        [_mode, "blob" | _] -> raw(root, ["cat-file", "blob", "#{sha}:#{rel_path}"])
+        _ -> {:error, "#{rel_path} at #{sha} is not a file"}
       end
     end
   end
@@ -51,8 +61,8 @@ defmodule DebtCeiling.Git do
   def changed_files(root, from_sha, to_ref) do
     with :ok <- check_ref(from_sha),
          :ok <- check_ref(to_ref),
-         {:ok, out} <- run_msg(root, ["diff", "--name-only", "-M", from_sha, to_ref]) do
-      {:ok, String.split(out, "\n", trim: true)}
+         {:ok, out} <- raw(root, ["diff", "--name-only", "-z", "-M", from_sha, to_ref]) do
+      {:ok, String.split(out, "\0", trim: true)}
     end
   end
 
@@ -87,9 +97,9 @@ defmodule DebtCeiling.Git do
 
   # Untrimmed stdout, for file content.
   defp raw(root, args) do
-    case exec(root, args, []) do
+    case exec(root, args, quiet: true) do
       {:ok, {out, 0}} -> {:ok, out}
-      {:ok, {out, status}} -> {:error, message(args, {status, out})}
+      {:ok, {_, _}} -> run_msg(root, args)
       {:error, reason} -> {:error, message(args, reason)}
     end
   end
@@ -103,16 +113,25 @@ defmodule DebtCeiling.Git do
   end
 
   defp exec(root, args, opts) do
-    case System.find_executable("git") do
+    # The process-local :debt_ceiling_git key lets tests point at another binary.
+    case System.find_executable(Process.get(:debt_ceiling_git, "git")) do
       nil ->
         {:error, :no_git}
 
       git ->
-        {:ok, System.cmd(git, ["-C", root | args], [env: @cleared_env] ++ opts)}
+        {:ok, cmd(git, ["-C", root | args], opts)}
     end
   rescue
     error in [ErlangError, ArgumentError] -> {:error, {:exception, Exception.message(error)}}
   end
+
+  # `quiet: true` keeps stdout clean and discards stderr (the caller reruns
+  # through `run/2` to get git's text when the command fails).
+  defp cmd(git, args, quiet: true) do
+    System.cmd("sh", ["-c", ~s(exec "$@" 2>/dev/null), "sh", git | args], env: @cleared_env)
+  end
+
+  defp cmd(git, args, opts), do: System.cmd(git, args, [env: @cleared_env] ++ opts)
 
   defp message(_args, :no_git), do: "git is not installed or not on the PATH."
   defp message(args, {:exception, text}), do: "git #{Enum.join(args, " ")} could not run: #{text}"

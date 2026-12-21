@@ -13,9 +13,9 @@ defmodule DebtCeiling.BaseSide do
 
   @spec resolve(Path.t(), String.t()) :: {:ok, t} | {:error, String.t()}
   def resolve(root, ref) do
-    case Git.rev_parse(root, ref) do
+    case Git.resolve_ref(root, ref) do
       {:ok, ref_sha} -> resolve_from(root, ref, ref_sha)
-      {:error, "Unknown git ref" <> _} -> {:error, no_base(ref)}
+      {:error, :unknown_ref} -> {:error, no_base(ref)}
       {:error, _} = error -> error
     end
   end

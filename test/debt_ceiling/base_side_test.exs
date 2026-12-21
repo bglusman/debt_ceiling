@@ -102,7 +102,81 @@ defmodule DebtCeiling.BaseSideTest do
     end
   end
 
+  describe "resolve/2 edge cases" do
+    test "an option-like ref passes the invalid-ref error through", %{repo: repo} do
+      assert {:error, msg} = BaseSide.resolve(repo, "--help")
+      assert msg =~ "Invalid git ref"
+    end
+
+    test "an octopus-merge HEAD is branch mode", %{repo: repo, base: base} do
+      for name <- ["b1", "b2"] do
+        GitRepo.checkout(repo, "main")
+        GitRepo.branch(repo, name)
+        GitRepo.write(repo, "#{name}.txt", name)
+        GitRepo.commit(repo, name)
+      end
+
+      GitRepo.checkout(repo, "main")
+      GitRepo.branch(repo, "octo")
+      GitRepo.git(repo, ["merge", "-q", "--no-ff", "-m", "octopus", "b1", "b2"])
+      {:ok, head} = Git.rev_parse(repo, "HEAD")
+      assert {:ok, [_, _, _]} = Git.parents(repo, head)
+
+      assert {:ok, %{commit: ^base, mode: :merge_base, behind?: false}} =
+               BaseSide.resolve(repo, "main")
+    end
+  end
+
   describe "Git" do
+    test "a missing git binary is reported", %{repo: repo} do
+      Process.put(:debt_ceiling_git, "debt_ceiling_no_such_git_binary")
+      on_exit(fn -> Process.delete(:debt_ceiling_git) end)
+      assert {:error, "git is not installed or not on the PATH."} = Git.rev_parse(repo, "main")
+
+      assert {:error, "git is not installed or not on the PATH."} =
+               Git.show(repo, "main", "a.txt")
+    end
+
+    test "changed_files returns non-ASCII and space-padded names unquoted", %{
+      repo: repo,
+      base: base
+    } do
+      GitRepo.write(repo, "café.ex", String.duplicate("accent line\n", 20))
+      GitRepo.write(repo, " lead.ex", String.duplicate("space line\n", 20))
+      from = GitRepo.commit(repo, "add odd names")
+
+      GitRepo.write(repo, "café.ex", String.duplicate("accent line\n", 20) <> "more\n")
+      GitRepo.write(repo, " lead.ex", String.duplicate("space line\n", 20) <> "more\n")
+      GitRepo.commit(repo, "edit odd names")
+      assert {:ok, files} = Git.changed_files(repo, from, "HEAD")
+      assert Enum.sort(files) == [" lead.ex", "café.ex"]
+
+      GitRepo.git(repo, ["mv", "café.ex", "résumé.ex"])
+      GitRepo.git(repo, ["mv", " lead.ex", " trail .ex"])
+      GitRepo.commit(repo, "rename odd names")
+      assert {:ok, renamed} = Git.changed_files(repo, from, "HEAD")
+      assert Enum.sort(renamed) == [" trail .ex", "résumé.ex"]
+      assert {:ok, [_ | _]} = Git.changed_files(repo, base, "HEAD")
+    end
+
+    test "show on a directory is an error naming the path", %{repo: repo, base: base} do
+      GitRepo.write(repo, "dir/x.txt", "x\n")
+      sha = GitRepo.commit(repo, "dir")
+      assert {:error, msg} = Git.show(repo, sha, "dir")
+      assert msg == "dir at #{sha} is not a file"
+      assert {:ok, "x\n"} = Git.show(repo, sha, "dir/x.txt")
+      assert :missing = Git.show(repo, base, "dir")
+    end
+
+    test "show on a submodule entry is an error", %{repo: repo} do
+      sha = GitRepo.git(repo, ["rev-parse", "HEAD"])
+      GitRepo.git(repo, ["update-index", "--add", "--cacheinfo", "160000,#{sha},vendor"])
+      GitRepo.git(repo, ["commit", "-q", "-m", "gitlink"])
+      head = GitRepo.git(repo, ["rev-parse", "HEAD"])
+      assert {:error, msg} = Git.show(repo, head, "vendor")
+      assert msg =~ "is not a file"
+    end
+
     test "rev_parse resolves a ref and rejects an unknown or option-like one", %{
       repo: repo,
       base: base
