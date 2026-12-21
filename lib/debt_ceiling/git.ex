@@ -1,0 +1,122 @@
+defmodule DebtCeiling.Git do
+  @moduledoc false
+  # Thin wrappers over the git CLI. Every function returns `{:error, message}`
+  # (naming the command and git's output) instead of raising when git fails.
+
+  @type sha :: String.t()
+
+  @cleared_env [{"GIT_DIR", nil}, {"GIT_WORK_TREE", nil}, {"GIT_INDEX_FILE", nil}]
+
+  @spec rev_parse(Path.t(), String.t()) :: {:ok, sha} | {:error, String.t()}
+  def rev_parse(root, ref) do
+    with :ok <- check_ref(ref) do
+      case run(root, ["rev-parse", "--verify", "--quiet", ref <> "^{commit}"]) do
+        {:ok, sha} -> {:ok, sha}
+        {:error, {1, _}} -> {:error, "Unknown git ref #{inspect(ref)}."}
+        {:error, other} -> {:error, message(["rev-parse", ref], other)}
+      end
+    end
+  end
+
+  @spec parents(Path.t(), String.t()) :: {:ok, [sha]} | {:error, String.t()}
+  def parents(root, sha) do
+    with :ok <- check_ref(sha),
+         {:ok, out} <- run_msg(root, ["rev-list", "--parents", "-n", "1", sha]) do
+      {:ok, out |> String.split() |> Enum.drop(1)}
+    end
+  end
+
+  @spec merge_base(Path.t(), String.t(), String.t()) :: {:ok, sha} | {:error, String.t()}
+  def merge_base(root, a, b) do
+    with :ok <- check_ref(a), :ok <- check_ref(b) do
+      run_msg(root, ["merge-base", a, b])
+    end
+  end
+
+  @spec show(Path.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | :missing | {:error, String.t()}
+  def show(root, sha, rel_path) do
+    with :ok <- check_ref(sha),
+         {:ok, listing} <- run_msg(root, ["ls-tree", sha, "--", rel_path]) do
+      if listing == "" do
+        :missing
+      else
+        raw(root, ["cat-file", "blob", "#{sha}:#{rel_path}"])
+      end
+    end
+  end
+
+  @spec changed_files(Path.t(), String.t(), String.t()) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  def changed_files(root, from_sha, to_ref) do
+    with :ok <- check_ref(from_sha),
+         :ok <- check_ref(to_ref),
+         {:ok, out} <- run_msg(root, ["diff", "--name-only", "-M", from_sha, to_ref]) do
+      {:ok, String.split(out, "\n", trim: true)}
+    end
+  end
+
+  @spec ancestor?(Path.t(), String.t(), String.t()) :: {:ok, boolean} | {:error, String.t()}
+  def ancestor?(root, a, b) do
+    with :ok <- check_ref(a), :ok <- check_ref(b) do
+      case run(root, ["merge-base", "--is-ancestor", a, b]) do
+        {:ok, _} -> {:ok, true}
+        {:error, {1, _}} -> {:ok, false}
+        {:error, other} -> {:error, message(["merge-base", "--is-ancestor", a, b], other)}
+      end
+    end
+  end
+
+  @spec tree(Path.t(), String.t()) :: {:ok, sha} | {:error, String.t()}
+  def tree(root, sha) do
+    with :ok <- check_ref(sha) do
+      run_msg(root, ["rev-parse", "--verify", "--quiet", sha <> "^{tree}"])
+    end
+  end
+
+  defp check_ref("-" <> _ = ref), do: {:error, "Invalid git ref #{inspect(ref)}."}
+  defp check_ref(_), do: :ok
+
+  # Trimmed output, with failures turned into messages.
+  defp run_msg(root, args) do
+    case run(root, args) do
+      {:ok, out} -> {:ok, out}
+      {:error, other} -> {:error, message(args, other)}
+    end
+  end
+
+  # Untrimmed stdout, for file content.
+  defp raw(root, args) do
+    case exec(root, args, []) do
+      {:ok, {out, 0}} -> {:ok, out}
+      {:ok, {out, status}} -> {:error, message(args, {status, out})}
+      {:error, reason} -> {:error, message(args, reason)}
+    end
+  end
+
+  defp run(root, args) do
+    case exec(root, args, stderr_to_stdout: true) do
+      {:ok, {out, 0}} -> {:ok, String.trim(out)}
+      {:ok, {out, status}} -> {:error, {status, String.trim(out)}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp exec(root, args, opts) do
+    case System.find_executable("git") do
+      nil ->
+        {:error, :no_git}
+
+      git ->
+        {:ok, System.cmd(git, ["-C", root | args], [env: @cleared_env] ++ opts)}
+    end
+  rescue
+    error in [ErlangError, ArgumentError] -> {:error, {:exception, Exception.message(error)}}
+  end
+
+  defp message(_args, :no_git), do: "git is not installed or not on the PATH."
+  defp message(args, {:exception, text}), do: "git #{Enum.join(args, " ")} could not run: #{text}"
+
+  defp message(args, {status, out}),
+    do: "git #{Enum.join(args, " ")} failed (exit #{status}): #{out}"
+end
