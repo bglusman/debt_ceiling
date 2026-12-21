@@ -98,6 +98,22 @@ defmodule DebtCeiling.Git do
     end
   end
 
+  @doc """
+  The files that differ between `from_sha` and the working tree (staged or not, renames followed),
+  plus untracked files git does not ignore, sorted and relative to `root`.
+  """
+  @spec working_tree_changes(Path.t(), String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def working_tree_changes(root, from_sha) do
+    with :ok <- check_ref(from_sha),
+         {:ok, diff} <- raw(root, ["diff", "--name-only", "--relative", "-z", "-M", from_sha]),
+         {:ok, untracked} <- raw(root, ["ls-files", "--others", "--exclude-standard", "-z"]) do
+      {:ok,
+       (String.split(diff, "\0", trim: true) ++ String.split(untracked, "\0", trim: true))
+       |> Enum.uniq()
+       |> Enum.sort()}
+    end
+  end
+
   @spec ancestor?(Path.t(), String.t(), String.t()) :: {:ok, boolean} | {:error, String.t()}
   def ancestor?(root, a, b) do
     with :ok <- check_ref(a), :ok <- check_ref(b) do

@@ -1120,6 +1120,42 @@ defmodule DebtCeiling.RunnerTest do
       assert %Outcome{findings: []} = outcome(run!(repo, []), :led)
     end
 
+    test "locally the changed files include uncommitted and untracked files", %{repo: repo} do
+      config(repo, led: [policy: :ledger])
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{led: :changed_files}))
+      GitRepo.write(repo, ".gitignore", "/ignored/\n")
+      GitRepo.write(repo, "lib/edited.ex", "a\n")
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      GitRepo.write(repo, "lib/committed.ex", "b\n")
+      GitRepo.commit(repo, "feature")
+      GitRepo.write(repo, "lib/edited.ex", "edited\n")
+      GitRepo.write(repo, "lib/untracked.ex", "c\n")
+      GitRepo.write(repo, "ignored/x.ex", "d\n")
+
+      files =
+        run!(repo, base: "main") |> outcome(:led) |> Map.fetch!(:findings) |> Enum.map(& &1.file)
+
+      assert Enum.sort(files) == ["lib/committed.ex", "lib/edited.ex", "lib/untracked.ex"]
+    end
+
+    test "on a merge ref the changed files are the PR's commits only", %{repo: repo} do
+      config(repo, led: [policy: :ledger])
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{led: :changed_files}))
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      GitRepo.write(repo, "lib/committed.ex", "b\n")
+      GitRepo.commit(repo, "feature")
+      GitRepo.git(repo, ["checkout", "-q", "-b", "merge", "main"])
+      GitRepo.merge_no_ff(repo, "feature")
+      GitRepo.write(repo, "lib/untracked.ex", "c\n")
+
+      report = run!(repo, base: "main")
+
+      assert report.base.mode == :merge_ref
+      assert %Outcome{findings: [%{file: "lib/committed.ex"}]} = outcome(report, :led)
+    end
+
     test "an unknown base ref is an error", %{repo: repo} do
       config(repo, debt: [])
       GitRepo.commit(repo, "main")

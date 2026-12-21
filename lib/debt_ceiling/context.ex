@@ -2,8 +2,10 @@ defmodule DebtCeiling.Context do
   @moduledoc """
   What a source is given to find debt: the project, the rule being run and the files in scope.
 
-  `files` are relative to `root` with `/` separators. `changed_files` is `nil` when the whole project is
-  in scope and a list when only changed files matter. `cache_dir` is under `_build/debt_ceiling/`.
+  `files` are relative to `root` with `/` separators. `changed_files` is `nil` without a base, and with
+  `--base` the files changed since the base side: on a merge ref (CI) the PR's commits, and locally the
+  working tree's changes since the merge base, uncommitted and untracked files included. `cache_dir`
+  is under `_build/debt_ceiling/`.
   """
 
   alias DebtCeiling.{Config, Rule}

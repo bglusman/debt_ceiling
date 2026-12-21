@@ -35,7 +35,7 @@ defmodule DebtCeiling.Runner.Base do
 
   def prepare(root, ref) do
     with {:ok, side} <- BaseSide.resolve(root, ref) do
-      {changed_files, changed_notes} = changed_files(root, side.commit)
+      {changed_files, changed_notes} = changed_files(root, side)
       {config, config_notes} = BaseConfig.read(root, side.commit)
 
       behind_notes =
@@ -118,8 +118,16 @@ defmodule DebtCeiling.Runner.Base do
   defp absent_on_base?(%__MODULE__{config: %{rules: rules}}, rule),
     do: not List.keymember?(rules, rule.name, 0)
 
-  defp changed_files(root, commit) do
-    case Git.changed_files(root, commit, "HEAD") do
+  # In CI (a merge ref) the PR's changes are its commits. Locally HEAD is read from the working tree, so
+  # uncommitted and untracked files count as changed too.
+  defp changed_files(root, %{mode: :merge_ref, commit: commit}),
+    do: changed_files_result(Git.changed_files(root, commit, "HEAD"))
+
+  defp changed_files(root, %{commit: commit}),
+    do: changed_files_result(Git.working_tree_changes(root, commit))
+
+  defp changed_files_result(result) do
+    case result do
       {:ok, files} -> {files, []}
       {:error, message} -> {nil, ["could not list the files changed since the base: #{message}"]}
     end
