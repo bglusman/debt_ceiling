@@ -186,6 +186,30 @@ defmodule DebtCeiling.BaselineTest do
     assert Baseline.read(root, :r) == :missing
   end
 
+  test "a write deletes this rule's temp files older than 60 seconds", %{tmp_dir: root} do
+    dir = Path.join(root, ".debt_ceiling")
+    File.mkdir_p!(dir)
+    old = System.os_time(:second) - 61
+
+    files = %{
+      ".r.txt.123.tmp" => old,
+      ".r.txt.456.tmp" => System.os_time(:second),
+      ".r.txt.txt.1.tmp" => old,
+      ".other.txt.7.tmp" => old,
+      ".r.txt.x.tmp" => old
+    }
+
+    for {name, mtime} <- files do
+      File.write!(Path.join(dir, name), "x")
+      File.touch!(Path.join(dir, name), mtime)
+    end
+
+    assert Baseline.write(root, baseline(%{["a"] => 1})) == :ok
+
+    assert dir |> File.ls!() |> Enum.sort() ==
+             [".other.txt.7.tmp", ".r.txt.456.tmp", ".r.txt.txt.1.tmp", ".r.txt.x.tmp", "r.txt"]
+  end
+
   test "a successful write leaves no temp file behind", %{tmp_dir: root} do
     assert Baseline.write(root, baseline(%{["a"] => 1})) == :ok
     assert Baseline.write(root, baseline(%{["a"] => 2})) == :ok

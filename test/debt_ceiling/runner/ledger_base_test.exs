@@ -231,6 +231,27 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert files(second.resolved) == ["lib/a.ex"]
   end
 
+  test "a cache write deletes cache files older than 30 days and keeps newer ones", %{repo: repo} do
+    config(repo, led: [tier: :hard])
+    two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})
+    dir = Path.join(repo, "_build/debt_ceiling/cache")
+    File.mkdir_p!(dir)
+    now = System.os_time(:second)
+
+    for {name, age_days} <- [{"old.etf", 31}, {".old.etf.1.tmp", 31}, {"recent.etf", 29}] do
+      File.write!(Path.join(dir, name), "x")
+      File.touch!(Path.join(dir, name), now - age_days * 86_400)
+    end
+
+    run!(repo, base: "main")
+
+    names = dir |> File.ls!() |> Enum.sort()
+    refute "old.etf" in names
+    refute ".old.etf.1.tmp" in names
+    assert "recent.etf" in names
+    assert length(cache_files(repo)) == 2
+  end
+
   test "an unreadable cache file is ignored and rewritten", %{repo: repo} do
     config(repo, led: [tier: :hard])
     two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})

@@ -195,10 +195,31 @@ defmodule DebtCeiling.Baseline do
     file = path(root, rule)
 
     with :ok <- validate(baseline),
-         :ok <- mkdir(Path.dirname(file)),
-         :ok <- write_atomically(file, format(baseline)) do
-      :ok
+         :ok <- mkdir(Path.dirname(file)) do
+      remove_stale_temps(file)
+      write_atomically(file, format(baseline))
     end
+  end
+
+  # A crash between the temporary write and the rename leaves `.<rule>.txt.<n>.tmp` behind; one older
+  # than a minute belongs to no running write, so the next write of the rule deletes it.
+  @stale_temp_seconds 60
+
+  defp remove_stale_temps(file) do
+    dir = Path.dirname(file)
+    temp = ~r/\A\.#{Regex.escape(Path.basename(file))}\.[0-9]+\.tmp\z/
+    cutoff = System.os_time(:second) - @stale_temp_seconds
+
+    with {:ok, names} <- File.ls(dir) do
+      for name <- names, Regex.match?(temp, name), path = Path.join(dir, name) do
+        case File.stat(path, time: :posix) do
+          {:ok, %File.Stat{type: :regular, mtime: mtime}} when mtime < cutoff -> File.rm(path)
+          _ -> :ok
+        end
+      end
+    end
+
+    :ok
   end
 
   defp mkdir(dir) do

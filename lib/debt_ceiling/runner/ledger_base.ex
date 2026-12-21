@@ -12,7 +12,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
   # is not in the key: ledger findings must not depend on it (see `DebtCeiling.Source`). One checkout
   # serves every rule that misses the cache, and none is made when every rule hits. Findings are cached
   # only when the checkout is unchanged after the sources ran; otherwise they are used for this run and
-  # a note says they were not cached.
+  # a note says they were not cached. Each cache write deletes cache files older than 30 days.
 
   alias DebtCeiling.{Config, Context, Finding, Git, Rule, Worktree}
   alias DebtCeiling.Runner.Base, as: RunnerBase
@@ -62,6 +62,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
 
     if cache? do
       for {name, {:ok, findings}} <- computed, do: write_cache(paths[name], findings)
+      prune_cache(context.cache_dir)
     end
 
     {Map.merge(cached, computed), notes}
@@ -179,6 +180,25 @@ defmodule DebtCeiling.Runner.LedgerBase do
       |> Base.encode16(case: :lower)
 
     "#{tree}-#{version}-#{digest}.etf"
+  end
+
+  @cache_max_age_seconds 30 * 86_400
+
+  # Cache files (and temporary files a crashed write left) older than 30 days are deleted, so the cache
+  # does not grow without bound as base trees change. Failures are ignored, like a failed cache write.
+  defp prune_cache(dir) do
+    cutoff = System.os_time(:second) - @cache_max_age_seconds
+
+    with {:ok, names} <- File.ls(dir) do
+      for name <- names, Path.extname(name) in [".etf", ".tmp"], path = Path.join(dir, name) do
+        case File.stat(path, time: :posix) do
+          {:ok, %File.Stat{type: :regular, mtime: mtime}} when mtime < cutoff -> File.rm(path)
+          _ -> :ok
+        end
+      end
+    end
+
+    :ok
   end
 
   # A cache file that is missing, unreadable or not a list of findings is a miss (and is rewritten).
