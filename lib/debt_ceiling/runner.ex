@@ -48,6 +48,10 @@ defmodule DebtCeiling.Runner do
           today: Date.t()
         ]
 
+  @doc false
+  @spec no_config_message() :: String.t()
+  def no_config_message, do: @no_config
+
   @spec run(String.t(), opts()) :: {:ok, Report.t()} | {:error, String.t()}
   def run(root, opts \\ []) do
     root = Path.expand(root)
