@@ -115,6 +115,13 @@ defmodule DebtCeiling.Policy.CeilingTest do
     assert out.notes == ["no baseline yet", "rose from 1 to 2 against the base branch"]
   end
 
+  test "a missing committed baseline with a missing base is no violation" do
+    out = Ceiling.evaluate(rule(), findings(%{"a" => 2}), :missing, :missing)
+    assert out.status == :pass
+    assert out.baseline_total == nil and out.base_total == nil
+    assert out.notes == ["no baseline yet", "new rule: 2"]
+  end
+
   test "no findings and an empty baseline pass" do
     out = Ceiling.evaluate(rule(), [], baseline(%{}), nil)
     assert out.status == :pass and out.total == 0 and out.baseline_total == 0
