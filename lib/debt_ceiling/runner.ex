@@ -6,8 +6,9 @@ defmodule DebtCeiling.Runner do
 
     * `:local` - writes a ceiling rule's baseline when its rows differ from the counts and the counted
       total is not above the committed one (a missing file is written). Never raises a total.
-    * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall: the
-      rule fails with a note. Stale rows with an equal total pass.
+    * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall, and
+      a ceiling rule with no committed baseline would let a later branch seed a higher one: either fails
+      the rule with a note, whatever the tier. Stale rows with an equal total pass.
     * `:update` - writes every ceiling rule's counts, rises included, replacing a file with merge
       conflict markers or one that does not parse. The written baseline is what the rule is judged
       against, so only the base side can report the rise.
@@ -19,7 +20,7 @@ defmodule DebtCeiling.Runner do
 
   With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
   base side's baseline files whatever state its config is in), and the report lists new, removed and
-  changed rules. A base baseline git cannot read is a violation at the rule's tier, like a failing
+  changed rules, and rules the base config has but whose base baseline is missing. A base baseline git cannot read is a violation at the rule's tier, like a failing
   source.
 
   With `base:`, ledger rules compare HEAD's findings with the base side's, found by running the same

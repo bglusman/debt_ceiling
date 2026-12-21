@@ -93,19 +93,24 @@ defmodule DebtCeiling.Runner.Ceiling do
     end
   end
 
+  # The one place that decides a `--check` failure about the committed file, whatever the tier: an
+  # uncommitted fall, or no committed baseline (which would let the next branch seed a higher one).
   defp check(rule, findings, committed, base_total) do
     outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
 
     case committed do
       %Baseline{} = old ->
         if Baseline.total(old) > outcome.total,
-          do: %{outcome | status: :fail, notes: outcome.notes ++ [fall_message(rule.name)]},
+          do: check_failure(outcome, fall_message(rule.name)),
           else: outcome
 
       :missing ->
-        outcome
+        check_failure(outcome, no_baseline_message(rule.name))
     end
   end
+
+  defp check_failure(outcome, note),
+    do: %{outcome | status: :fail, notes: outcome.notes ++ [note]}
 
   # The counts become the committed baseline, so only the base side can still see a rise.
   defp update(rule, findings, committed, base_total, root) do
@@ -163,4 +168,7 @@ defmodule DebtCeiling.Runner.Ceiling do
 
   defp fall_message(name),
     do: "uncommitted fall: run mix debt_ceiling and commit #{rel_path(name)}"
+
+  defp no_baseline_message(name),
+    do: "no committed baseline: run mix debt_ceiling and commit #{rel_path(name)}"
 end

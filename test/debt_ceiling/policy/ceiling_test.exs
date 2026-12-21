@@ -101,6 +101,33 @@ defmodule DebtCeiling.Policy.CeilingTest do
     assert out.notes == ["new rule: 2"]
   end
 
+  test "a base baseline names the keys that rose against it, before the committed rows" do
+    committed = baseline(%{"a" => 2, "b" => 1})
+    base = baseline(%{"a" => 2})
+    out = Ceiling.evaluate(rule(), findings(%{"a" => 2, "b" => 1}), committed, base)
+
+    assert %Outcome{status: :fail, violation: true, base_total: 2, baseline_total: 3} = out
+    assert out.rose == [{["b"], 0, 1}]
+    assert out.notes == ["rose from 2 to 3 against the base branch"]
+  end
+
+  test "without a rise against the base, rose compares with the committed rows" do
+    committed = baseline(%{"a" => 1})
+    base = baseline(%{"a" => 5})
+    out = Ceiling.evaluate(rule(), findings(%{"a" => 2}), committed, base)
+
+    assert out.rose == [{["a"], 1, 2}]
+    assert out.base_total == 5
+  end
+
+  test "a base config without a base baseline gives its own note and no violation" do
+    out =
+      Ceiling.evaluate(rule(), findings(%{"a" => 2}), baseline(%{"a" => 2}), :missing_baseline)
+
+    assert %Outcome{status: :pass, violation: false, base_total: nil} = out
+    assert out.notes == ["the base branch configures this rule but has no baseline for it: 2"]
+  end
+
   test "a missing committed baseline is no violation and notes it" do
     out = Ceiling.evaluate(rule(), findings(%{"a" => 2}), :missing, nil)
     assert out.status == :pass

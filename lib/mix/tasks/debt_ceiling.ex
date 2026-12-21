@@ -12,7 +12,8 @@ defmodule Mix.Tasks.DebtCeiling do
 
   Switches:
 
-    * `--check` - CI mode: writes nothing, and fails when a committed total is above the counted total.
+    * `--check` - CI mode: writes nothing, and fails when a committed total is above the counted total
+      or a ceiling rule has no committed baseline.
     * `--base REF` - compare with the base side of git ref `REF`.
     * `--rule NAME` - run only this rule; may be given more than once.
     * `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC).

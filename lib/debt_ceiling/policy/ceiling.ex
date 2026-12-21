@@ -10,27 +10,31 @@ defmodule DebtCeiling.Policy.Ceiling do
   alias DebtCeiling.Policy.Tier
 
   @doc """
-  Judges `findings` against the committed baseline and the base branch's total.
+  Judges `findings` against the committed baseline and the base branch's baseline.
 
-  `committed` is `:missing` when the working tree has no baseline file. `base_total` is an integer, `:missing`
-  when the base branch has no baseline for the rule (a new rule), or `nil` when no base was consulted.
-  A violation is `:fail` for a hard rule, `:review` for a reviewed rule and `:pass` with a note for an
-  advisory rule.
+  `committed` is `:missing` when the working tree has no baseline file. `base` is the base branch's
+  `t:DebtCeiling.Baseline.t/0` (or its total as an integer), `:missing` when the base branch does not
+  have the rule (a new rule), `:missing_baseline` when the base branch configures the rule but has no
+  baseline for it, or `nil` when no base was consulted. A violation is `:fail` for a hard rule,
+  `:review` for a reviewed rule and `:pass` with a note for an advisory rule.
+
+  `rose` names the keys whose count exceeds the base branch's row when the total rose against the base
+  branch (and its rows are known), and otherwise the keys whose count exceeds the committed row.
   """
   @spec evaluate(
           Rule.t(),
           [Finding.t()],
           Baseline.t() | :missing,
-          non_neg_integer() | :missing | nil
+          Baseline.t() | non_neg_integer() | :missing | :missing_baseline | nil
         ) :: Outcome.t()
-  def evaluate(%Rule{} = rule, findings, committed, base_total) do
+  def evaluate(%Rule{} = rule, findings, committed, base) do
     counted = Baseline.from_findings(rule.name, findings)
     total = Baseline.total(counted)
 
-    {committed_total, rose, committed_notes, committed_violation?} =
+    {committed_total, committed_rose, committed_notes, committed_violation?} =
       judge_committed(committed, counted, total)
 
-    {base, base_notes, base_violation?} = judge_base(base_total, total)
+    {base_total, base_rose, base_notes, base_violation?} = judge_base(base, counted, total)
 
     %Outcome{
       rule: rule.name,
@@ -39,8 +43,8 @@ defmodule DebtCeiling.Policy.Ceiling do
       status: Tier.status(rule.tier, committed_violation? or base_violation?),
       total: total,
       baseline_total: committed_total,
-      base_total: base,
-      rose: rose,
+      base_total: base_total,
+      rose: if(base_violation? and base_rose != nil, do: base_rose, else: committed_rose),
       violation: committed_violation? or base_violation?,
       findings: findings,
       notes: committed_notes ++ base_notes
@@ -49,14 +53,9 @@ defmodule DebtCeiling.Policy.Ceiling do
 
   defp judge_committed(:missing, _counted, _total), do: {nil, [], ["no baseline yet"], false}
 
-  defp judge_committed(%Baseline{rows: rows} = committed, %Baseline{rows: counts}, total) do
+  defp judge_committed(%Baseline{} = committed, counted, total) do
     committed_total = Baseline.total(committed)
-
-    rose =
-      counts
-      |> Enum.filter(fn {key, count} -> count > Map.get(rows, key, 0) end)
-      |> Enum.map(fn {key, count} -> {key, Map.get(rows, key, 0), count} end)
-      |> Enum.sort()
+    rose = rose(committed, counted)
 
     if total > committed_total do
       {committed_total, rose,
@@ -66,11 +65,30 @@ defmodule DebtCeiling.Policy.Ceiling do
     end
   end
 
-  defp judge_base(nil, _total), do: {nil, [], false}
-  defp judge_base(:missing, total), do: {nil, ["new rule: #{total}"], false}
+  defp judge_base(nil, _counted, _total), do: {nil, nil, [], false}
+  defp judge_base(:missing, _counted, total), do: {nil, nil, ["new rule: #{total}"], false}
 
-  defp judge_base(base, total) when is_integer(base) and total > base,
-    do: {base, ["rose from #{base} to #{total} against the base branch"], true}
+  defp judge_base(:missing_baseline, _counted, total),
+    do:
+      {nil, nil, ["the base branch configures this rule but has no baseline for it: #{total}"],
+       false}
 
-  defp judge_base(base, _total) when is_integer(base), do: {base, [], false}
+  defp judge_base(%Baseline{} = base, counted, total),
+    do: judge_base_total(Baseline.total(base), rose(base, counted), total)
+
+  defp judge_base(base, _counted, total) when is_integer(base),
+    do: judge_base_total(base, nil, total)
+
+  defp judge_base_total(base, rose, total) when total > base,
+    do: {base, rose, ["rose from #{base} to #{total} against the base branch"], true}
+
+  defp judge_base_total(base, rose, _total), do: {base, rose, [], false}
+
+  # `{key, before, counted}` for each key counted above its row in `before`, sorted.
+  defp rose(%Baseline{rows: rows}, %Baseline{rows: counts}) do
+    counts
+    |> Enum.filter(fn {key, count} -> count > Map.get(rows, key, 0) end)
+    |> Enum.map(fn {key, count} -> {key, Map.get(rows, key, 0), count} end)
+    |> Enum.sort()
+  end
 end

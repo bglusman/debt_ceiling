@@ -7,6 +7,7 @@ defmodule DebtCeiling.RunnerTest do
   alias DebtCeiling.Test.{GitRepo, StubSource}
 
   @conflict ".debt_ceiling/debt.txt has merge conflict markers; run mix debt_ceiling.update"
+  @no_base_baseline "the base branch configures this rule but has no baseline for it: "
 
   defmodule Probe do
     @moduledoc false
@@ -14,6 +15,7 @@ defmodule DebtCeiling.RunnerTest do
   end
 
   @fall "uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
+  @no_baseline "no committed baseline: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
 
   setup do
     repo = GitRepo.new()
@@ -198,15 +200,19 @@ defmodule DebtCeiling.RunnerTest do
       assert Report.exit_status(report) == 0
     end
 
-    test "does not seed a missing baseline", %{repo: repo} do
-      config(repo, debt: [])
-      stub(repo, %{debt: %{"lib/a.ex" => 1}})
+    test "does not seed a missing baseline, and fails it whatever the tier", %{repo: repo} do
+      for tier <- [:hard, :reviewed, :advisory] do
+        config(repo, debt: [tier: tier])
+        stub(repo, %{debt: %{"lib/a.ex" => 1}})
 
-      report = run!(repo, mode: :check)
+        report = run!(repo, mode: :check)
 
-      assert report.written == []
-      refute File.exists?(Path.join(repo, ".debt_ceiling/debt.txt"))
-      assert Report.exit_status(report) == 0
+        assert report.written == []
+        refute File.exists?(Path.join(repo, ".debt_ceiling/debt.txt"))
+        assert %Outcome{status: :fail, violation: false, notes: notes} = outcome(report, :debt)
+        assert @no_baseline in notes
+        assert Report.exit_status(report) == 1
+      end
     end
 
     test "a rise fails", %{repo: repo} do
@@ -257,7 +263,9 @@ defmodule DebtCeiling.RunnerTest do
       report = run!(repo, mode: :update, base: "main")
 
       assert report.written == [{:debt, 2, 3}]
-      assert %Outcome{status: :fail, base_total: 2} = outcome(report, :debt)
+
+      assert %Outcome{status: :fail, base_total: 2, rose: [{["lib/a.ex"], 2, 3}]} =
+               outcome(report, :debt)
     end
 
     test "a reviewed rule's written rise is :review against the base", %{repo: repo} do
@@ -498,7 +506,8 @@ defmodule DebtCeiling.RunnerTest do
       assert report.lifecycle == %{
                new_rules: [:fresh],
                removed_rules: [:removed],
-               changed_rules: [:changed]
+               changed_rules: [:changed],
+               missing_base_baselines: []
              }
 
       assert %Outcome{status: :pass, base_total: nil, notes: ["new rule: 4"]} =
@@ -511,7 +520,9 @@ defmodule DebtCeiling.RunnerTest do
       assert commit == GitRepo.git(repo, ["rev-parse", "main"])
     end
 
-    test "a rule in the base config without a base baseline is new", %{repo: repo} do
+    test "a rule in the base config without a base baseline is listed apart from new rules", %{
+      repo: repo
+    } do
       config(repo, debt: [])
       stub(repo, %{debt: %{"lib/a.ex" => 2}})
       GitRepo.commit(repo, "main")
@@ -521,8 +532,29 @@ defmodule DebtCeiling.RunnerTest do
 
       report = run!(repo, mode: :check, base: "main")
 
-      assert report.lifecycle.new_rules == [:debt]
-      assert %Outcome{status: :pass, notes: ["new rule: 2"]} = outcome(report, :debt)
+      assert report.lifecycle.new_rules == []
+      assert report.lifecycle.missing_base_baselines == [:debt]
+
+      assert %Outcome{status: :pass, notes: [@no_base_baseline <> "2"]} =
+               outcome(report, :debt)
+    end
+
+    test "deleting a baseline fails the PR, so the next PR cannot raise the ceiling (C1)", %{
+      repo: repo
+    } do
+      config(repo, debt: [])
+      baseline(repo, :debt, %{"lib/a.ex" => 2})
+      stub(repo, %{debt: %{"lib/a.ex" => 2}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "delete")
+      File.rm!(Path.join(repo, ".debt_ceiling/debt.txt"))
+      GitRepo.commit(repo, "delete the baseline")
+
+      report = run!(repo, mode: :check, base: "main")
+
+      assert %Outcome{status: :fail, base_total: 2, notes: notes} = outcome(report, :debt)
+      assert @no_baseline in notes
+      assert Report.exit_status(report) == 1
     end
 
     test "after main lowered its ceiling, a merge ref shows no false rise", %{repo: repo} do
@@ -577,7 +609,13 @@ defmodule DebtCeiling.RunnerTest do
 
       report = run!(repo, mode: :check, base: "main")
 
-      assert report.lifecycle == %{new_rules: [:debt], removed_rules: [], changed_rules: []}
+      assert report.lifecycle == %{
+               new_rules: [:debt],
+               removed_rules: [],
+               changed_rules: [],
+               missing_base_baselines: []
+             }
+
       assert [note] = report.notes
 
       assert note =~
@@ -605,7 +643,12 @@ defmodule DebtCeiling.RunnerTest do
                  ".debt_ceiling.exs (base) failed to load: broken config; rule changes cannot be listed"
              ]
 
-      assert report.lifecycle == %{new_rules: [], removed_rules: [], changed_rules: []}
+      assert report.lifecycle == %{
+               new_rules: [],
+               removed_rules: [],
+               changed_rules: [],
+               missing_base_baselines: []
+             }
 
       assert %Outcome{status: :fail, base_total: 1, total: 5, notes: notes} =
                outcome(report, :debt)
@@ -636,7 +679,8 @@ defmodule DebtCeiling.RunnerTest do
       report = run!(repo, mode: :check, base: "main")
 
       # :other has no base baseline; :debt has one, but the base config disables the rule.
-      assert report.lifecycle.new_rules == [:other, :debt]
+      assert report.lifecycle.new_rules == [:debt]
+      assert report.lifecycle.missing_base_baselines == [:other]
 
       assert %Outcome{status: :pass, base_total: nil, notes: ["new rule: 3"]} =
                outcome(report, :debt)
@@ -768,7 +812,13 @@ defmodule DebtCeiling.RunnerTest do
                    "rule changes cannot be listed"
                ]
 
-        assert report.lifecycle == %{new_rules: [], removed_rules: [], changed_rules: []}
+        assert report.lifecycle == %{
+                 new_rules: [],
+                 removed_rules: [],
+                 changed_rules: [],
+                 missing_base_baselines: []
+               }
+
         assert %Outcome{status: :fail, base_total: 1} = outcome(report, :debt)
       end
     end
@@ -926,7 +976,8 @@ defmodule DebtCeiling.RunnerTest do
       assert report.lifecycle == %{
                new_rules: [],
                removed_rules: [:plugin],
-               changed_rules: [:replaced]
+               changed_rules: [:replaced],
+               missing_base_baselines: []
              }
 
       assert %Outcome{base_total: 1} = outcome(report, :debt)
@@ -1002,7 +1053,14 @@ defmodule DebtCeiling.RunnerTest do
       report = run!(repo, [])
 
       assert report.base == nil
-      assert report.lifecycle == %{new_rules: [], removed_rules: [], changed_rules: []}
+
+      assert report.lifecycle == %{
+               new_rules: [],
+               removed_rules: [],
+               changed_rules: [],
+               missing_base_baselines: []
+             }
+
       assert report.notes == []
     end
   end
@@ -1109,11 +1167,9 @@ defmodule DebtCeiling.RunnerTest do
       assert Report.exit_status(report(:local, [ceiling(:pass, 1, 1), ceiling(:fail, 2, 1)])) == 1
     end
 
-    test "is 1 under check when a committed total is above the counted one" do
-      assert Report.exit_status(report(:check, [ceiling(:pass, 1, 2)])) == 1
-      assert Report.exit_status(report(:local, [ceiling(:pass, 1, 2)])) == 0
-      assert Report.exit_status(report(:check, [ceiling(:pass, 2, 2)])) == 0
-      assert Report.exit_status(report(:check, [ceiling(:pass, 2, nil)])) == 0
+    test "reads only the statuses: the runner decides an uncommitted fall is a :fail" do
+      assert Report.exit_status(report(:check, [ceiling(:pass, 1, 2)])) == 0
+      assert Report.exit_status(report(:check, [ceiling(:fail, 1, 2)])) == 1
     end
   end
 end

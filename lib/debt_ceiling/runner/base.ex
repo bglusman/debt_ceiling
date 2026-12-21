@@ -24,9 +24,11 @@ defmodule DebtCeiling.Runner.Base do
           notes: [String.t()]
         }
 
-  # A ceiling rule's base total: a count, `:missing` for a new rule, or `{:error, message}` when the base
+  # A ceiling rule's base side: the base baseline; `:missing` for a new rule (absent from the base
+  # config, or no base baseline when the base config cannot be read); `:missing_baseline` when the base
+  # config has the rule but the base side has no baseline for it; or `{:error, message}` when the base
   # baseline cannot be read or parsed (a violation at the rule's tier).
-  @type total :: non_neg_integer() | :missing | {:error, String.t()}
+  @type total :: Baseline.t() | :missing | :missing_baseline | {:error, String.t()}
 
   @spec prepare(String.t(), String.t() | nil) :: {:ok, t() | nil} | {:error, String.t()}
   def prepare(_root, nil), do: {:ok, nil}
@@ -77,17 +79,19 @@ defmodule DebtCeiling.Runner.Base do
   @spec lifecycle(t() | nil, Config.t(), [Rule.t()], map()) :: %{
           new_rules: [atom()],
           removed_rules: [atom()],
-          changed_rules: [atom()]
+          changed_rules: [atom()],
+          missing_base_baselines: [atom()]
         }
   def lifecycle(nil, _config, _rules, _totals),
-    do: %{new_rules: [], removed_rules: [], changed_rules: []}
+    do: %{new_rules: [], removed_rules: [], changed_rules: [], missing_base_baselines: []}
 
   def lifecycle(%__MODULE__{} = base, %Config{} = config, rules, totals) do
     new = for r <- rules, absent_on_base?(base, r) or totals[r.name] == :missing, do: r.name
+    missing = for r <- rules, totals[r.name] == :missing_baseline, do: r.name
 
     case base.config do
       :unknown ->
-        %{new_rules: new, removed_rules: [], changed_rules: []}
+        %{new_rules: new, removed_rules: [], changed_rules: [], missing_base_baselines: missing}
 
       %{rules: base_rules} = base_config ->
         head_names = MapSet.new(config.rules, & &1.name)
@@ -95,6 +99,7 @@ defmodule DebtCeiling.Runner.Base do
 
         %{
           new_rules: new,
+          missing_base_baselines: missing,
           removed_rules:
             for({name, _} <- base_rules, not MapSet.member?(head_names, name), do: name),
           changed_rules:
@@ -130,11 +135,11 @@ defmodule DebtCeiling.Runner.Base do
 
     case Git.show(root, base.commit, rel) do
       :missing ->
-        :missing
+        if base.config == :unknown, do: :missing, else: :missing_baseline
 
       {:ok, text} ->
         case Baseline.parse(text, rule.name) do
-          {:ok, baseline} -> Baseline.total(baseline)
+          {:ok, baseline} -> baseline
           {:error, :conflict} -> {:error, unreadable <> "it has merge conflict markers"}
           {:error, message} -> {:error, unreadable <> message}
         end

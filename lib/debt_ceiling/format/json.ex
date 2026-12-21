@@ -20,8 +20,7 @@ defmodule DebtCeiling.Format.JSON do
       "schema" => 1,
       "mode" => to_string(r.mode),
       "base" => base(r.base),
-      "lifecycle" =>
-        Map.new(r.lifecycle, fn {k, names} -> {to_string(k), Enum.map(names, &to_string/1)} end),
+      "lifecycle" => lifecycle(r.lifecycle),
       "written" =>
         Enum.map(r.written, fn {rule, old, new} ->
           %{"rule" => to_string(rule), "old" => old, "new" => new}
@@ -29,6 +28,12 @@ defmodule DebtCeiling.Format.JSON do
       "notes" => r.notes,
       "rules" => Enum.map(r.outcomes, &outcome/1)
     }
+  end
+
+  defp lifecycle(lifecycle) do
+    Map.new([:new_rules, :removed_rules, :changed_rules, :missing_base_baselines], fn key ->
+      {to_string(key), lifecycle |> Map.get(key, []) |> Enum.map(&to_string/1)}
+    end)
   end
 
   defp base(nil), do: nil

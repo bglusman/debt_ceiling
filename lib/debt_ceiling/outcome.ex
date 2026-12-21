@@ -6,7 +6,10 @@ defmodule DebtCeiling.Outcome do
   exit non-zero); `violation` says the policy found debt beyond its limit, whatever status the tier makes
   of it (an advisory rule's violation is still a `:pass`); `error` says the rule could not be evaluated
   (a source error, or a baseline that is unreadable or in conflict). An evaluation failure never sets
-  `violation`. `rose` lists `{key, committed, counted}` for each key whose count exceeds its committed row.
+  `violation`, and neither does a `--check` failure that is about the committed file rather than the
+  debt (an uncommitted fall, or no committed baseline). `rose` lists `{key, before, counted}` for each
+  key whose count exceeds its row before: the base branch's row when the total rose against the base
+  branch, otherwise the committed row.
   """
 
   alias DebtCeiling.Finding

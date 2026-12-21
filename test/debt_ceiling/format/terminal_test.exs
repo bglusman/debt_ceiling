@@ -68,7 +68,12 @@ defmodule DebtCeiling.Format.TerminalTest do
           mode: :local,
           outcomes: outcomes,
           rules: rules,
-          lifecycle: %{new_rules: [:fresh], removed_rules: [:old], changed_rules: [:chg]}
+          lifecycle: %{
+            new_rules: [:fresh],
+            removed_rules: [:old],
+            changed_rules: [:chg],
+            missing_base_baselines: [:lost]
+          }
         ],
         extra
       )
@@ -86,8 +91,15 @@ defmodule DebtCeiling.Format.TerminalTest do
           do: :binary.match(out, s) |> elem(0)
 
     assert positions == Enum.sort(positions)
-    assert out =~ "old"
-    assert out =~ "chg"
+    assert out =~ "Removed rules: old\n"
+    assert out =~ "Changed rules: chg\n"
+    assert out =~ "Rules with no baseline on the base branch: lost\n"
+  end
+
+  test "a lifecycle without missing base baselines renders without that line" do
+    out = text(report(lifecycle: %{new_rules: [:fresh], removed_rules: [], changed_rules: []}))
+    assert out =~ "New rules: fresh\n"
+    refute out =~ "no baseline on the base branch"
   end
 
   test "a failing ceiling shows counts, risen keys and the message" do

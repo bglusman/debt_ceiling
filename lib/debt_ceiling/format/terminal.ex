@@ -31,12 +31,16 @@ defmodule DebtCeiling.Format.Terminal do
     end
   end
 
-  defp lifecycle(%{new_rules: new, removed_rules: removed, changed_rules: changed}) do
-    for {label, names} <- [
-          {"New rules", new},
-          {"Removed rules", removed},
-          {"Changed rules", changed}
-        ],
+  @lifecycle_labels [
+    new_rules: "New rules",
+    removed_rules: "Removed rules",
+    changed_rules: "Changed rules",
+    missing_base_baselines: "Rules with no baseline on the base branch"
+  ]
+
+  defp lifecycle(lifecycle) do
+    for {key, label} <- @lifecycle_labels,
+        names = Map.get(lifecycle, key, []),
         names != [] do
       "#{label}: #{Enum.map_join(names, ", ", &to_string/1)}"
     end

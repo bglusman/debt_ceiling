@@ -27,7 +27,12 @@ defmodule DebtCeiling.Format.JSONTest do
       mode: :check,
       base: %{ref: "origin/main", commit: "abc", mode: :merge_base, behind?: true},
       written: [{:debt, 5, 3}, {:other, nil, 0}],
-      lifecycle: %{new_rules: [:n], removed_rules: [], changed_rules: [:c]},
+      lifecycle: %{
+        new_rules: [:n],
+        removed_rules: [],
+        changed_rules: [:c],
+        missing_base_baselines: [:m]
+      },
       notes: ["hi"],
       outcomes: [
         %Outcome{
@@ -64,7 +69,8 @@ defmodule DebtCeiling.Format.JSONTest do
     assert d["lifecycle"] == %{
              "new_rules" => ["n"],
              "removed_rules" => [],
-             "changed_rules" => ["c"]
+             "changed_rules" => ["c"],
+             "missing_base_baselines" => ["m"]
            }
 
     assert d["written"] == [
