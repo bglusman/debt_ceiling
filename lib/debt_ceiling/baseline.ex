@@ -1,0 +1,208 @@
+defmodule DebtCeiling.Baseline do
+  @moduledoc """
+  The committed per-rule baseline file, `.debt_ceiling/<rule>.txt`.
+
+  The file is built to merge cleanly: a static two-line header (`# rule:` and `# version:`), then one
+  sorted line per key, the key columns and the count separated by tabs. The total is the sum of the rows
+  and is computed on read, so there is no total line for two branches to conflict on. A rule at zero debt
+  keeps a header-only file.
+  """
+
+  alias DebtCeiling.Finding
+
+  @enforce_keys [:rule]
+  defstruct [:rule, rows: %{}]
+
+  @type t :: %__MODULE__{rule: atom(), rows: %{[String.t()] => pos_integer()}}
+
+  @version 1
+  @conflict_markers ["<<<<<<<", "=======", ">>>>>>>"]
+
+  @doc "The sum of every row's count."
+  @spec total(t()) :: non_neg_integer()
+  def total(%__MODULE__{rows: rows}), do: rows |> Map.values() |> Enum.sum()
+
+  @doc "The baseline file's path under `root`."
+  @spec path(String.t(), atom()) :: String.t()
+  def path(root, rule), do: Path.join([root, ".debt_ceiling", "#{rule}.txt"])
+
+  @doc "Counts findings by their `key`."
+  @spec from_findings(atom(), [Finding.t()]) :: t()
+  def from_findings(rule, findings) do
+    %__MODULE__{rule: rule, rows: Enum.frequencies_by(findings, & &1.key)}
+  end
+
+  @doc """
+  The file's text: header, then rows sorted by key. Rows with a zero count are omitted.
+
+  Call `validate/1` first: a key the format cannot carry produces a file `parse/2` rejects or misreads.
+  """
+  @spec format(t()) :: String.t()
+  def format(%__MODULE__{rule: rule, rows: rows}) do
+    body =
+      rows
+      |> Enum.reject(fn {_key, count} -> count == 0 end)
+      |> Enum.sort()
+      |> Enum.map(fn {key, count} -> Enum.join(key ++ [count], "\t") <> "\n" end)
+
+    IO.iodata_to_binary(["# rule: #{rule}\n# version: #{@version}\n", body])
+  end
+
+  @doc """
+  Checks that every row can be written and read back.
+
+  A key column may not contain a tab, newline or carriage return; a key may not be empty, and its first
+  column may not start with `#` (a comment) or a merge-conflict marker.
+  """
+  @spec validate(t()) :: :ok | {:error, String.t()}
+  def validate(%__MODULE__{rule: rule, rows: rows}) do
+    rows
+    |> Enum.reject(fn {_key, count} -> count == 0 end)
+    |> Enum.sort()
+    |> Enum.find_value(:ok, fn {key, _count} ->
+      case key_problem(key) do
+        nil -> nil
+        problem -> {:error, "baseline for rule #{rule}: key #{inspect(key)} #{problem}"}
+      end
+    end)
+  end
+
+  defp key_problem([]), do: "is empty"
+
+  defp key_problem([first | _] = key) do
+    cond do
+      Enum.any?(key, &String.contains?(&1, ["\t", "\n", "\r"])) ->
+        "contains a tab or line break, which the baseline format cannot hold"
+
+      String.starts_with?(first, "#") ->
+        "starts with #, which the baseline format reads as a comment"
+
+      String.starts_with?(first, @conflict_markers) ->
+        "starts with a merge-conflict marker, which the baseline format reserves"
+
+      true ->
+        nil
+    end
+  end
+
+  @doc """
+  Parses a baseline file's text for `rule`.
+
+  Blank lines, a missing trailing newline, CRLF line ends and `#` comment lines are accepted. Returns
+  `{:error, :conflict}` when any line starts with a merge-conflict marker, and `{:error, message}` for a
+  header naming another rule, an unsupported version, a malformed or zero count, or a duplicate key.
+  """
+  @spec parse(String.t(), atom()) :: {:ok, t()} | {:error, :conflict} | {:error, String.t()}
+  def parse(text, rule) do
+    lines =
+      text
+      |> String.split("\n")
+      |> Enum.map(&String.trim_trailing(&1, "\r"))
+      |> Enum.with_index(1)
+
+    if Enum.any?(lines, fn {line, _} -> String.starts_with?(line, @conflict_markers) end) do
+      {:error, :conflict}
+    else
+      parse_lines(lines, rule)
+    end
+  end
+
+  defp parse_lines(lines, rule) do
+    result =
+      Enum.reduce_while(lines, {:ok, %{}}, fn {line, number}, {:ok, rows} ->
+        case parse_line(line, rule, rows) do
+          {:ok, rows} -> {:cont, {:ok, rows}}
+          {:error, message} -> {:halt, {:error, "line #{number}: #{message}"}}
+        end
+      end)
+
+    case result do
+      {:ok, rows} -> {:ok, %__MODULE__{rule: rule, rows: rows}}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp parse_line("", _rule, rows), do: {:ok, rows}
+
+  defp parse_line("# rule: " <> name, rule, rows) do
+    if name == to_string(rule),
+      do: {:ok, rows},
+      else: {:error, "header names rule #{inspect(name)}, expected #{inspect(to_string(rule))}"}
+  end
+
+  defp parse_line("# version: " <> version, _rule, rows) do
+    if version == Integer.to_string(@version),
+      do: {:ok, rows},
+      else: {:error, "unsupported version #{inspect(version)}, expected #{@version}"}
+  end
+
+  defp parse_line("#" <> _comment, _rule, rows), do: {:ok, rows}
+
+  defp parse_line(line, _rule, rows) do
+    with {:ok, key, count} <- split_row(line) do
+      if Map.has_key?(rows, key),
+        do: {:error, "duplicate key #{inspect(key)}"},
+        else: {:ok, Map.put(rows, key, count)}
+    end
+  end
+
+  defp split_row(line) do
+    case String.split(line, "\t") do
+      [_count_only] ->
+        {:error, "expected key columns and a count separated by tabs, got #{inspect(line)}"}
+
+      columns ->
+        {key, [count]} = Enum.split(columns, -1)
+
+        if count =~ ~r/\A[1-9][0-9]*\z/,
+          do: {:ok, key, String.to_integer(count)},
+          else: {:error, "count must be a positive integer, got #{inspect(count)}"}
+    end
+  end
+
+  @doc "Reads and parses a rule's baseline; `:missing` when the file does not exist."
+  @spec read(String.t(), atom()) :: {:ok, t()} | :missing | {:error, :conflict | String.t()}
+  def read(root, rule) do
+    file = path(root, rule)
+
+    case File.read(file) do
+      {:ok, text} ->
+        case parse(text, rule) do
+          {:error, message} when is_binary(message) -> {:error, "#{file}: #{message}"}
+          other -> other
+        end
+
+      {:error, :enoent} ->
+        :missing
+
+      {:error, reason} ->
+        {:error, "cannot read #{file}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  @doc "Writes the baseline, creating `.debt_ceiling/`. Refuses a baseline `validate/1` rejects."
+  @spec write(String.t(), t()) :: :ok | {:error, String.t()}
+  def write(root, %__MODULE__{rule: rule} = baseline) do
+    file = path(root, rule)
+
+    with :ok <- validate(baseline),
+         :ok <- mkdir(Path.dirname(file)),
+         :ok <- write_file(file, format(baseline)) do
+      :ok
+    end
+  end
+
+  defp mkdir(dir) do
+    case File.mkdir_p(dir) do
+      :ok -> :ok
+      {:error, reason} -> {:error, "cannot create #{dir}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp write_file(file, text) do
+    case File.write(file, text) do
+      :ok -> :ok
+      {:error, reason} -> {:error, "cannot write #{file}: #{:file.format_error(reason)}"}
+    end
+  end
+end
