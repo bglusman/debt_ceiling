@@ -1,0 +1,47 @@
+defmodule DebtCeiling.MixProject do
+  use Mix.Project
+
+  @version "0.1.0"
+  @source_url "https://github.com/bglusman/debt_ceiling"
+
+  def project do
+    [
+      app: :debt_ceiling,
+      version: @version,
+      elixir: "~> 1.18",
+      start_permanent: Mix.env() == :prod,
+      deps: deps(),
+      description: "A ratchet for technical debt: debt may fall but never rise.",
+      package: package(),
+      docs: docs(),
+      source_url: @source_url
+    ]
+  end
+
+  def application do
+    [extra_applications: [:crypto]]
+  end
+
+  defp deps do
+    [
+      {:stream_data, "~> 1.1", only: :test},
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+    ]
+  end
+
+  defp package do
+    [
+      licenses: ["MIT"],
+      links: %{"GitHub" => @source_url},
+      files: ~w(lib mix.exs README.md LICENSE)
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md"],
+      source_ref: "v#{@version}"
+    ]
+  end
+end
