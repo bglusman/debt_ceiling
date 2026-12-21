@@ -70,4 +70,60 @@ defmodule DebtCeiling.FilesTest do
   test "a missing configured path yields []", %{tmp_dir: dir} do
     assert Files.for_rule(config(dir, paths: ["nope"]), rule([])) == []
   end
+
+  test "a single-star glob exclude stays within one directory", %{tmp_dir: dir} do
+    for f <- ["lib/a.ex", "lib/x/b.ex", "lib/c.ex"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["lib"], exclude: ["lib/*.ex"]), rule([])) ==
+             ["lib/x/b.ex"]
+  end
+
+  test "glob excludes support ?, braces and character classes", %{tmp_dir: dir} do
+    for f <- ["lib/a1.ex", "lib/a22.ex", "lib/b.ex", "lib/c.ex", "lib/d.ex"], do: touch(dir, f)
+
+    cfg = config(dir, paths: ["lib"], exclude: ["lib/a?.ex", "lib/{b,c}.ex", "lib/[d].ex"])
+    assert Files.for_rule(cfg, rule([])) == ["lib/a22.ex"]
+  end
+
+  test "a glob exclude does not walk outside the selected files", %{tmp_dir: dir} do
+    for f <- ["lib/a.ex", "deps/x/y_test.ex"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["lib"], exclude: ["**/*_test.ex"]), rule([])) ==
+             ["lib/a.ex"]
+  end
+
+  test "paths and excludes are normalized", %{tmp_dir: dir} do
+    for f <- ["lib/a.ex", "lib/gen/b.ex", "lib/x/c.ex"], do: touch(dir, f)
+
+    cfg = config(dir, paths: ["./lib/"], exclude: ["./lib//gen/", "lib/x/./"])
+    assert Files.for_rule(cfg, rule([])) == ["lib/a.ex"]
+
+    assert Files.for_rule(config(dir, paths: ["./lib"]), rule(paths: ["lib//x"])) == [
+             "lib/x/c.ex"
+           ]
+  end
+
+  test "a rule with paths: [] selects nothing", %{tmp_dir: dir} do
+    touch(dir, "lib/a.ex")
+    assert Files.for_rule(config(dir, paths: ["lib"]), rule(paths: [])) == []
+  end
+
+  test "a configured path that is a file is selected when it matches the glob", %{tmp_dir: dir} do
+    for f <- ["lib/a.ex", "lib/b.md"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["lib/a.ex", "lib/b.md"]), rule([])) == ["lib/a.ex"]
+  end
+
+  test "dotfiles are skipped", %{tmp_dir: dir} do
+    for f <- ["lib/.hidden.ex", "lib/a.ex", "lib/.dir/b.ex"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["lib"]), rule([])) == ["lib/a.ex"]
+    assert Files.for_rule(config(dir, paths: ["lib/.hidden.ex"]), rule([])) == []
+  end
+
+  test "\".\" selects from the project root", %{tmp_dir: dir} do
+    for f <- ["a.ex", "lib/b.ex"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["."]), rule([])) == ["a.ex", "lib/b.ex"]
+  end
 end
