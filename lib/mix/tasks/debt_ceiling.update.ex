@@ -26,7 +26,7 @@ defmodule Mix.Tasks.DebtCeiling.Update do
     Mix.Task.run("loadpaths")
     {opts, []} = CLI.parse!(args, rule: [:string, :keep], base: :string)
 
-    report = CLI.run_report!(mode: :update, base: opts[:base], rules: CLI.rules(opts))
+    report = CLI.run_report!([mode: :update, base: opts[:base]] ++ CLI.rule_opts(opts))
     CLI.print_report(report)
     CLI.print_written(report)
     CLI.finish(report)

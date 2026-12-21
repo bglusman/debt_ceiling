@@ -35,13 +35,14 @@ defmodule DebtCeiling.CLI do
   end
 
   @doc """
-  The rule names given with `--rule`, resolved against the configured rules by string comparison (no
-  atom is made from input); `nil` when there are none.
+  The runner options for the rules given with `--rule`: `[]` when there are none, otherwise the
+  names resolved against the configured rules by string comparison (no atom is made from input) and
+  the config they were resolved in, so the run does not load it again.
   """
-  @spec rules(keyword()) :: [atom()] | nil
-  def rules(opts) do
+  @spec rule_opts(keyword()) :: keyword()
+  def rule_opts(opts) do
     case Keyword.get_values(opts, :rule) do
-      [] -> nil
+      [] -> []
       names -> resolve_rules(names)
     end
   end
@@ -52,7 +53,7 @@ defmodule DebtCeiling.CLI do
 
     case Enum.uniq(names) -- Map.keys(known) do
       [] ->
-        Enum.map(names, &Map.fetch!(known, &1))
+        [rules: Enum.map(names, &Map.fetch!(known, &1)), config: config]
 
       unknown ->
         fail!(

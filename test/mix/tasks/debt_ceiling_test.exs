@@ -115,6 +115,24 @@ defmodule Mix.Tasks.DebtCeilingTest do
       refute File.exists?(Path.join(repo, ".debt_ceiling/config_reads.txt"))
     end
 
+    test "--rule loads the config once", %{repo: repo} do
+      rules = [todo: [source: DebtCeiling.Sources.Regex, regex: ~r/TODO/, glob: "**/*.ex"]]
+
+      GitRepo.write(
+        repo,
+        ".debt_ceiling.exs",
+        "send(self(), :config_evaluated)\n" <> inspect([rules: rules], limit: :infinity)
+      )
+
+      source(repo, 0, 1)
+
+      for task <- ["debt_ceiling", "debt_ceiling.update"] do
+        assert {:ok, _} = run(task, ["--rule", "todo"])
+        assert_received :config_evaluated
+        refute_received :config_evaluated
+      end
+    end
+
     test "--rule given twice runs both", %{repo: repo} do
       config(repo)
       source(repo, 1, 1)

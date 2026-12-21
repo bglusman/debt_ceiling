@@ -30,7 +30,8 @@ defmodule DebtCeiling.Runner do
   sources that need compiled code (`needs: :compiled`) are refused, with or without a base.
 
   Options: `mode:` (default `:local`), `base:` (a git ref), `rules:` (names to run; writes apply only to
-  them) and `today:` (default `Date.utc_today/0`).
+  them), `today:` (default `Date.utc_today/0`) and `config:` (a `DebtCeiling.Config` already loaded
+  from `root`, used instead of reading `.debt_ceiling.exs` again).
   """
 
   alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
@@ -39,14 +40,15 @@ defmodule DebtCeiling.Runner do
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
 
   @modes [:local, :check, :update]
-  @option_keys [:mode, :base, :rules, :today]
+  @option_keys [:mode, :base, :rules, :today, :config]
   @no_config "No .debt_ceiling.exs found. Run mix igniter.install debt_ceiling, or create one (see the README)."
 
   @type opts :: [
           mode: :local | :check | :update,
           base: String.t() | nil,
           rules: [atom()] | nil,
-          today: Date.t()
+          today: Date.t(),
+          config: Config.t() | nil
         ]
 
   @doc false
@@ -58,7 +60,7 @@ defmodule DebtCeiling.Runner do
     root = Path.expand(root)
 
     with :ok <- validate_opts(opts),
-         {:ok, config} <- load_config(root),
+         {:ok, config} <- load_config(root, opts[:config]),
          {:ok, rules} <- select_rules(config, opts[:rules]),
          {:ok, base} <- Base.prepare(root, opts[:base]) do
       base_totals = Base.ceiling_totals(base, root, rules)
@@ -129,12 +131,17 @@ defmodule DebtCeiling.Runner do
       not (is_nil(opts[:today]) or is_struct(opts[:today], Date)) ->
         {:error, "today must be a Date, got: #{inspect(opts[:today])}"}
 
+      not (is_nil(opts[:config]) or is_struct(opts[:config], Config)) ->
+        {:error, "config must be a DebtCeiling.Config, got: #{inspect(opts[:config])}"}
+
       true ->
         :ok
     end
   end
 
-  defp load_config(root) do
+  defp load_config(_root, %Config{} = config), do: {:ok, config}
+
+  defp load_config(root, nil) do
     case Config.load(root) do
       {:ok, config} -> {:ok, config}
       {:error, :not_found} -> {:error, @no_config}

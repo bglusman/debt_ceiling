@@ -32,14 +32,12 @@ defmodule Mix.Tasks.DebtCeiling do
     Mix.Task.run("loadpaths")
     {opts, []} = CLI.parse!(args, @switches)
 
-    run_opts = [
-      mode: if(opts[:check], do: :check, else: :local),
-      base: opts[:base],
-      rules: CLI.rules(opts),
-      today: CLI.today!(opts)
-    ]
+    rule_opts = CLI.rule_opts(opts)
+    mode = if opts[:check], do: :check, else: :local
 
-    report = CLI.run_report!(run_opts)
+    report =
+      CLI.run_report!([mode: mode, base: opts[:base], today: CLI.today!(opts)] ++ rule_opts)
+
     CLI.print_report(report)
     CLI.print_written(report)
     CLI.finish(report)

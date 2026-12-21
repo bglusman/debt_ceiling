@@ -1263,6 +1263,18 @@ defmodule DebtCeiling.RunnerTest do
       assert Path.wildcard(Path.join(repo, "**/escaped.txt"), match_dot: true) == []
     end
 
+    test "config: runs an already-loaded config instead of loading the file", %{repo: repo} do
+      config(repo, debt: [])
+      baseline(repo, :debt, %{})
+      {:ok, loaded} = DebtCeiling.Config.load(repo)
+      GitRepo.write(repo, ".debt_ceiling.exs", "raise \"not read\"")
+
+      assert %Outcome{status: :pass} = outcome(run!(repo, mode: :check, config: loaded), :debt)
+
+      assert {:error, "config must be a DebtCeiling.Config, got: [rules: []]"} =
+               Runner.run(repo, config: [rules: []])
+    end
+
     test "no config is the install message", %{repo: repo} do
       assert Runner.run(repo, []) ==
                {:error,
