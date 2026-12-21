@@ -17,8 +17,10 @@ defmodule DebtCeiling.Runner do
   message in the outcome's `error`; it is never counted as zero findings, and no baseline is written for
   it.
 
-  With `base:`, ceiling rules are also judged against the base side's committed totals, and the report
-  lists new, removed and changed rules.
+  With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
+  base side's baseline files whatever state its config is in), and the report lists new, removed and
+  changed rules. A base baseline git cannot read is a violation at the rule's tier, like a failing
+  source.
 
   Options: `mode:` (default `:local`), `base:` (a git ref), `rules:` (names to run; writes apply only to
   them) and `today:` (default `Date.utc_today/0`).
@@ -41,6 +43,8 @@ defmodule DebtCeiling.Runner do
 
   @spec run(String.t(), opts()) :: {:ok, Report.t()} | {:error, String.t()}
   def run(root, opts \\ []) do
+    root = Path.expand(root)
+
     with :ok <- validate_opts(opts),
          {:ok, config} <- load_config(root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
@@ -112,6 +116,7 @@ defmodule DebtCeiling.Runner do
   end
 
   defp select_rules(config, nil), do: {:ok, config.rules}
+  defp select_rules(_config, []), do: {:error, "rules: [] selects no rules"}
 
   defp select_rules(config, names) do
     known = Enum.map(config.rules, & &1.name)
@@ -130,27 +135,38 @@ defmodule DebtCeiling.Runner do
   # Returns the rule's outcome and the `{rule, old, new}` it wrote, or nil.
   defp run_rule(%Rule{policy: :ceiling} = rule, run) do
     committed = read_committed(run.root, rule.name)
-    base_total = Map.get(run.base_totals, rule.name)
 
-    case {run.mode, committed, findings(rule, run)} do
-      {mode, {:error, :conflict}, _} when mode != :update ->
-        {broken(rule, conflict_message(rule.name)), nil}
+    {base_total, base_error} =
+      case Map.get(run.base_totals, rule.name) do
+        {:error, message} -> {nil, message}
+        total -> {total, nil}
+      end
 
-      {mode, {:error, message}, _} when mode != :update ->
-        {broken(rule, message), nil}
+    {outcome, written} =
+      case {run.mode, committed, findings(rule, run)} do
+        # A broken baseline fails whatever the tier; under update it is replaced only when the
+        # source succeeds, so a failing source leaves it broken.
+        {:update, {:error, _} = broken, {:error, message}} ->
+          {%{base_outcome(rule, :fail, message) | notes: [committed_problem(rule, broken)]}, nil}
 
-      {_mode, committed, {:error, message}} ->
-        {source_failed(rule, message, committed), nil}
+        {mode, {:error, _} = broken, findings} when mode != :update ->
+          {%{base_outcome(rule, :fail, committed_problem(rule, broken)) | notes: also(findings)},
+           nil}
 
-      {:update, committed, {:ok, findings}} ->
-        update(rule, findings, committed, base_total, run.root)
+        {_mode, _committed, {:error, message}} ->
+          {source_failed(rule, message), nil}
 
-      {:local, committed, {:ok, findings}} ->
-        local(rule, findings, unwrap(committed), base_total, run.root)
+        {:update, committed, {:ok, findings}} ->
+          update(rule, findings, committed, base_total, run.root)
 
-      {:check, committed, {:ok, findings}} ->
-        {check(rule, findings, unwrap(committed), base_total), nil}
-    end
+        {:local, committed, {:ok, findings}} ->
+          local(rule, findings, unwrap(committed), base_total, run.root)
+
+        {:check, committed, {:ok, findings}} ->
+          {check(rule, findings, unwrap(committed), base_total), nil}
+      end
+
+    {base_failed(outcome, rule, base_error), written}
   end
 
   defp run_rule(%Rule{policy: :ledger} = rule, run) do
@@ -160,16 +176,38 @@ defmodule DebtCeiling.Runner do
         {Ledger.evaluate(rule, head, base_findings, changed_files), nil}
 
       {:error, message} ->
-        {source_failed(rule, message, nil), nil}
+        {source_failed(rule, message), nil}
     end
   end
 
   defp run_rule(%Rule{policy: :signal} = rule, run) do
     case findings(rule, run) do
       {:ok, findings} -> {Signal.evaluate(rule, findings), nil}
-      {:error, message} -> {source_failed(rule, message, nil), nil}
+      {:error, message} -> {source_failed(rule, message), nil}
     end
   end
+
+  # A base baseline git could not read is treated like a failing source: a violation at the tier.
+  defp base_failed(outcome, _rule, nil), do: outcome
+
+  defp base_failed(%Outcome{} = outcome, rule, message) do
+    status = worst(outcome.status, Tier.status(rule.tier, true))
+
+    if outcome.error,
+      do: %{outcome | status: status, notes: outcome.notes ++ [message]},
+      else: %{outcome | status: status, error: message}
+  end
+
+  defp worst(a, b) do
+    rank = %{pass: 0, review: 1, fail: 2}
+    if rank[a] >= rank[b], do: a, else: b
+  end
+
+  defp committed_problem(rule, {:error, :conflict}), do: conflict_message(rule.name)
+  defp committed_problem(_rule, {:error, message}), do: message
+
+  defp also({:error, message}), do: ["the source also failed: #{message}"]
+  defp also({:ok, _findings}), do: []
 
   # The base side of a ledger rule: `{base_findings, changed_files}`. Without base findings there is
   # nothing to compare, so the ledger reports HEAD alone (Task 12 computes them from a base worktree).
@@ -262,13 +300,16 @@ defmodule DebtCeiling.Runner do
       today: run.today
     }
 
-    rule.source.findings(context, rule.opts) |> check_findings(rule.source)
+    call_source(rule.source, context, rule.opts)
+  end
+
+  defp call_source(source, context, opts) do
+    source.findings(context, opts) |> check_findings(source)
   rescue
-    e -> {:error, "#{inspect(rule.source)}.findings/2 raised: #{Exception.message(e)}"}
+    e -> {:error, "#{inspect(source)}.findings/2 raised: #{Exception.message(e)}"}
   catch
     kind, value ->
-      {:error,
-       "#{inspect(rule.source)}.findings/2 failed: #{Exception.format_banner(kind, value)}"}
+      {:error, "#{inspect(source)}.findings/2 failed: #{Exception.format_banner(kind, value)}"}
   end
 
   defp check_findings({:ok, findings}, source) when is_list(findings) do
@@ -289,14 +330,7 @@ defmodule DebtCeiling.Runner do
     %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
   end
 
-  defp broken(rule, message), do: base_outcome(rule, :fail, message)
-
-  # Under update a conflicted file is only replaced when the source succeeds, so it still fails here.
-  defp source_failed(rule, message, {:error, :conflict}) do
-    %{base_outcome(rule, :fail, message) | notes: [conflict_message(rule.name)]}
-  end
-
-  defp source_failed(rule, message, _committed),
+  defp source_failed(rule, message),
     do: base_outcome(rule, Tier.status(rule.tier, true), message)
 
   defp rel_path(name), do: ".debt_ceiling/#{name}.txt"

@@ -5,6 +5,8 @@ defmodule DebtCeiling.FilesTest do
 
   @moduletag :tmp_dir
 
+  doctest DebtCeiling.Files
+
   defp touch(dir, rel) do
     path = Path.join(dir, rel)
     File.mkdir_p!(Path.dirname(path))

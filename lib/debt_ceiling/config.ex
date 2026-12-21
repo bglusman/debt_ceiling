@@ -75,15 +75,35 @@ defmodule DebtCeiling.Config do
   end
 
   defp eval(path) do
-    case Code.eval_file(path) do
-      {keyword, _binding} when is_list(keyword) ->
-        {:ok, keyword}
-
-      {other, _binding} ->
-        {:error, "#{@file_name} must return a keyword list, got: #{inspect(other)}"}
+    case File.read(path) do
+      {:ok, text} -> eval_string(text, path)
+      {:error, reason} -> {:error, "cannot read #{@file_name}: #{:file.format_error(reason)}"}
     end
-  rescue
-    e -> {:error, "#{@file_name} failed to load: #{Exception.message(e)}"}
+  end
+
+  @doc """
+  Evaluates config text that came from `file` and checks that it returns a list.
+
+  `file` is given to the compiler (for stack traces and diagnostics); errors name its base name. An
+  exception, a throw or an exit in the text is an error, not a crash.
+  """
+  @spec eval_string(String.t(), String.t()) :: {:ok, list()} | {:error, String.t()}
+  def eval_string(text, file) do
+    name = Path.basename(file)
+
+    try do
+      case Code.eval_string(text, [], file: file) do
+        {keyword, _binding} when is_list(keyword) ->
+          {:ok, keyword}
+
+        {other, _binding} ->
+          {:error, "#{name} must return a keyword list, got: #{inspect(other)}"}
+      end
+    rescue
+      e -> {:error, "#{name} failed to load: #{Exception.message(e)}"}
+    catch
+      kind, value -> {:error, "#{name} failed to load: #{Exception.format_banner(kind, value)}"}
+    end
   end
 
   defp check_keyword(value, what) do

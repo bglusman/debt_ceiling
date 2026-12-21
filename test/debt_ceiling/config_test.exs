@@ -161,6 +161,36 @@ defmodule DebtCeiling.ConfigTest do
     assert msg =~ "keyword list"
   end
 
+  describe "eval_string/2" do
+    test "returns the keyword list" do
+      assert Config.eval_string("[paths: [\"src\"]]", "x.exs") == {:ok, [paths: ["src"]]}
+    end
+
+    test "names the file in its errors, by base name" do
+      assert Config.eval_string("42", "/a/b/.debt_ceiling.exs (base)") ==
+               {:error, ".debt_ceiling.exs (base) must return a keyword list, got: 42"}
+
+      assert Config.eval_string(~s|raise "boom"|, "c.exs") ==
+               {:error, "c.exs failed to load: boom"}
+
+      assert {:error, "c.exs failed to load: " <> syntax} = Config.eval_string("[a: ", "c.exs")
+      assert syntax =~ "c.exs"
+    end
+
+    test "a throw or an exit is an error, not a crash" do
+      assert Config.eval_string("throw(:up)", "c.exs") ==
+               {:error, "c.exs failed to load: ** (throw) :up"}
+
+      assert Config.eval_string("exit(:bye)", "c.exs") ==
+               {:error, "c.exs failed to load: ** (exit) :bye"}
+    end
+  end
+
+  test "a config file that throws is an error, not a crash", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), "throw(:up)")
+    assert Config.load(dir) == {:error, ".debt_ceiling.exs failed to load: ** (throw) :up"}
+  end
+
   test "a validate_opts/1 with an unexpected return is an error, not a crash", %{tmp_dir: dir} do
     assert {:error, msg} = Config.from_keyword([rules: [r: [source: TestBadSource]]], dir)
     assert msg =~ "r"

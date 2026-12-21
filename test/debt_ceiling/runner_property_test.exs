@@ -73,30 +73,38 @@ defmodule DebtCeiling.RunnerPropertyTest do
       try do
         set_counts(dir, initial)
 
-        Enum.each(steps, fn
-          {:counts, counts} ->
+        Enum.reduce(steps, initial, fn
+          {:counts, counts}, _counts ->
             set_counts(dir, counts)
+            counts
 
-          {:run, :local} ->
+          {:run, :local}, counts ->
             before = committed_total(dir)
             report = run!(dir, :local)
             after_run = committed_total(dir)
+            counted = counts |> Map.values() |> Enum.sum()
 
             if is_integer(before) and is_integer(after_run),
               do: assert(after_run <= before)
 
-            for {:debt, old, new} <- report.written, is_integer(old), do: assert(new <= old)
+            # A fall (or an equal total, or a missing file) is always written.
+            if before == nil or counted <= before, do: assert(after_run == counted)
 
-          {:run, :check} ->
+            for {:debt, old, new} <- report.written, is_integer(old), do: assert(new <= old)
+            counts
+
+          {:run, :check}, counts ->
             text = File.read(baseline_file(dir))
             run!(dir, :check)
             assert File.read(baseline_file(dir)) == text
+            counts
 
-          {:run, :update} ->
+          {:run, :update}, counts ->
             run!(dir, :update)
             assert Report.exit_status(run!(dir, :check)) == 0
+            counts
 
-          :conflict ->
+          :conflict, counts ->
             File.cp!(Path.join(dir, "stub_findings.exs"), Path.join(clean, "stub_findings.exs"))
             File.rm_rf!(Path.join(clean, ".debt_ceiling"))
 
@@ -115,6 +123,7 @@ defmodule DebtCeiling.RunnerPropertyTest do
             )
 
             assert update_then_check(dir) == expected
+            counts
         end)
       after
         File.rm_rf!(dir)

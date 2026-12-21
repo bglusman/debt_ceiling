@@ -56,7 +56,14 @@ defmodule DebtCeiling.Files do
     end
   end
 
-  defp normalize(entry) do
+  @doc """
+  Normalizes a configured path or exclude entry: `./lib/`, `lib//` and `lib` are all `lib`.
+
+      iex> DebtCeiling.Files.normalize("./lib//x/")
+      "lib/x"
+  """
+  @spec normalize(String.t()) :: String.t()
+  def normalize(entry) do
     case entry |> Path.split() |> Enum.reject(&(&1 in [".", "/"])) do
       [] -> ""
       segments -> Path.join(segments)

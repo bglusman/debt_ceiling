@@ -6,7 +6,8 @@ defmodule DebtCeiling.Test.StubSource do
   keyword lists (`[file: "lib/a.ex"]`, optionally with `key:`, `message:`, `scope:`, `data:`). A missing
   file or rule name means no findings; `{:error, message}` makes the source fail with that message;
   `:changed_files` yields one finding per entry of `ctx.changed_files` (none when it is `nil`), so a test
-  can see what the runner put in the context. Each commit therefore carries its own findings.
+  can see what the runner put in the context; `{:raw, term}` returns `term` itself from `findings/2`, for
+  testing malformed returns. Each commit therefore carries its own findings.
 
   The policy comes from the rule's `policy:` (default `:ceiling`), so one stub serves every policy.
   """
@@ -38,6 +39,9 @@ defmodule DebtCeiling.Test.StubSource do
     case entries do
       {:error, message} ->
         {:error, message}
+
+      {:raw, term} ->
+        term
 
       :changed_files ->
         {:ok, Enum.map(ctx.changed_files || [], &finding(rule.name, file: &1))}
