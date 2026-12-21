@@ -1,7 +1,7 @@
 defmodule DebtCeiling.ConfigTest do
   use ExUnit.Case, async: true
 
-  alias DebtCeiling.{Config, Rule, TestLedgerSource, TestSource}
+  alias DebtCeiling.{Config, Rule, TestBadSource, TestLedgerSource, TestSource}
 
   @moduletag :tmp_dir
 
@@ -60,12 +60,8 @@ defmodule DebtCeiling.ConfigTest do
 
   test "a rule with pattern: and no source resolves to the pattern source", %{tmp_dir: dir} do
     assert {:error, msg} = Config.from_keyword([rules: [r: [pattern: "x"]]], dir)
-
-    if Code.ensure_loaded?(DebtCeiling.Sources.Pattern) do
-      assert msg
-    else
-      assert msg =~ "DebtCeiling.Sources.Pattern"
-    end
+    assert msg =~ "DebtCeiling.Sources.Pattern"
+    assert msg =~ "not available"
   end
 
   test "an unavailable source module is an error naming it", %{tmp_dir: dir} do
@@ -120,5 +116,27 @@ defmodule DebtCeiling.ConfigTest do
     File.write!(Path.join(dir, ".debt_ceiling.exs"), "42")
     assert {:error, msg} = Config.load(dir)
     assert msg =~ "keyword list"
+  end
+
+  test "a validate_opts/1 with an unexpected return is an error, not a crash", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: TestBadSource]]], dir)
+    assert msg =~ "r"
+    assert msg =~ "TestBadSource.validate_opts/1 returned :oops"
+    assert msg =~ "expected {:ok, opts} or {:error, message}"
+  end
+
+  test "a rule set to false is dropped", %{tmp_dir: dir} do
+    rules = [keep: [source: TestSource], gone: false]
+    assert {:ok, %Config{rules: [%Rule{name: :keep}]}} = Config.from_keyword([rules: rules], dir)
+  end
+
+  test "an apps/ dir without apps/*/lib falls back to lib", %{tmp_dir: dir} do
+    File.mkdir_p!(Path.join(dir, "apps/a"))
+    assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
+  end
+
+  test "an unreadable apps/ dir does not raise", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "apps"), "not a directory")
+    assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
   end
 end

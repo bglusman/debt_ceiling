@@ -1,6 +1,9 @@
 defmodule DebtCeiling.Config do
   @moduledoc """
   Loads and validates `.debt_ceiling.exs`.
+
+  A rule from a pack can be overridden by giving a rule of the same name, or disabled by setting it to
+  `false` (`rules: [some_rule: false]`).
   """
 
   alias DebtCeiling.{Packs, Rule}
@@ -101,17 +104,19 @@ defmodule DebtCeiling.Config do
   end
 
   defp default_paths(root) do
-    apps = Path.join(root, "apps")
+    apps =
+      case File.ls(Path.join(root, "apps")) do
+        {:ok, entries} ->
+          entries
+          |> Enum.sort()
+          |> Enum.map(&"apps/#{&1}/lib")
+          |> Enum.filter(&File.dir?(Path.join(root, &1)))
 
-    if File.dir?(apps) do
-      apps
-      |> File.ls!()
-      |> Enum.sort()
-      |> Enum.map(&"apps/#{&1}/lib")
-      |> Enum.filter(&File.dir?(Path.join(root, &1)))
-    else
-      ["lib"]
-    end
+        {:error, _} ->
+          []
+      end
+
+    if apps == [], do: ["lib"], else: apps
   end
 
   defp string_list(keyword, key, default) do
@@ -292,8 +297,16 @@ defmodule DebtCeiling.Config do
   defp validate_opts(name, source, opts) do
     if function_exported?(source, :validate_opts, 1) do
       case source.validate_opts(opts) do
-        {:ok, validated} when is_list(validated) -> {:ok, validated}
-        {:error, message} -> {:error, "rule #{inspect(name)}: #{message}"}
+        {:ok, validated} when is_list(validated) ->
+          {:ok, validated}
+
+        {:error, message} when is_binary(message) ->
+          {:error, "rule #{inspect(name)}: #{message}"}
+
+        other ->
+          {:error,
+           "rule #{inspect(name)}: #{inspect(source)}.validate_opts/1 returned #{inspect(other)}; " <>
+             "expected {:ok, opts} or {:error, message}"}
       end
     else
       {:ok, opts}

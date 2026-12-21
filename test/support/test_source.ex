@@ -31,3 +31,17 @@ defmodule DebtCeiling.TestLedgerSource do
   @impl true
   def default_policy, do: :ledger
 end
+
+defmodule DebtCeiling.TestBadSource do
+  @moduledoc false
+  @behaviour DebtCeiling.Source
+
+  @impl true
+  def id, do: :test_bad_source
+  @impl true
+  def findings(_context, _opts), do: {:ok, []}
+  @impl true
+  def default_policy, do: :ceiling
+  @impl true
+  def validate_opts(_opts), do: :oops
+end
