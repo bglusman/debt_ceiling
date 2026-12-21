@@ -131,6 +131,20 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert message =~ "valid switches: --check, --base, --rule, --today"
     end
 
+    test "--rule with no config prints the no-config message", %{repo: _repo} do
+      assert {{:exit, 1}, [error: @no_config]} = run("debt_ceiling", ["--rule", "config_reads"])
+    end
+
+    test "--rule with a config that raises prints the load error, not unknown rule", %{repo: repo} do
+      GitRepo.write(repo, ".debt_ceiling.exs", "raise \"boom\"\n")
+
+      assert {{:exit, 1}, [{:error, message}]} =
+               run("debt_ceiling", ["--rule", "config_reads"])
+
+      assert message =~ "boom"
+      refute message =~ "unknown rule"
+    end
+
     test "an unknown rule is an error and exit 1", %{repo: repo} do
       config(repo)
       assert {{:exit, 1}, lines} = run("debt_ceiling", ["--rule", "nope"])
