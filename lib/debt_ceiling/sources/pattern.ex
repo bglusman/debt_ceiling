@@ -28,6 +28,7 @@ defmodule DebtCeiling.Sources.Pattern do
 
   alias DebtCeiling.{Context, Files, Finding}
   alias DebtCeiling.AST.Scope
+  alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Sources.Pattern.Options
 
   @typespecs [:spec, :type, :typep, :opaque, :callback, :macrocallback]
@@ -61,18 +62,11 @@ defmodule DebtCeiling.Sources.Pattern do
       [
         "Counts each #{Options.describe(opts[:pattern])} in .ex and .exs files, read as Elixir " <>
           "AST (aliases and imports resolved; nothing is compiled).",
-        "Not counted in: #{allowed_in(opts)}",
+        "Not counted in: #{OptionChecks.describe_allowed_in(opts)}",
         "Exempt: #{exempt}"
       ],
       "\n"
     )
-  end
-
-  defp allowed_in(opts) do
-    case Keyword.get(opts, :allowed_in, []) do
-      [] -> "(no files)"
-      globs -> Enum.join(globs, ", ")
-    end
   end
 
   @impl true

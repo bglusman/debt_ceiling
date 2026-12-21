@@ -3,7 +3,7 @@ defmodule DebtCeiling.CLI do
   # Shared plumbing for the Mix tasks: option parsing, the project root, output and exit status.
   # All output goes through `Mix.shell/0`; every error ends the task with `exit({:shutdown, 1})`.
 
-  alias DebtCeiling.{Config, Format, Report, Runner}
+  alias DebtCeiling.{Baseline, Config, Format, Report, Runner}
 
   @doc "The project root: the current directory."
   @spec root() :: String.t()
@@ -109,7 +109,7 @@ defmodule DebtCeiling.CLI do
   def print_written(%Report{written: written}) do
     for {rule, old, new} <- written do
       Mix.shell().info(
-        "Updated .debt_ceiling/#{rule}.txt (#{old || "none"} -> #{new}). Commit this change."
+        "Updated #{Baseline.relative_path(rule)} (#{old || "none"} -> #{new}). Commit this change."
       )
     end
 

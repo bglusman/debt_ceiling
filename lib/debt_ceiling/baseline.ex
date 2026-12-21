@@ -22,9 +22,15 @@ defmodule DebtCeiling.Baseline do
   @spec total(t()) :: non_neg_integer()
   def total(%__MODULE__{rows: rows}), do: rows |> Map.values() |> Enum.sum()
 
+  @dir ".debt_ceiling"
+
+  @doc "The baseline file's path relative to the project root: `.debt_ceiling/<rule>.txt`."
+  @spec relative_path(atom()) :: String.t()
+  def relative_path(rule), do: "#{@dir}/#{rule}.txt"
+
   @doc "The baseline file's path under `root`."
   @spec path(String.t(), atom()) :: String.t()
-  def path(root, rule), do: Path.join([root, ".debt_ceiling", "#{rule}.txt"])
+  def path(root, rule), do: Path.join(root, relative_path(rule))
 
   @doc "Counts findings by their `key`."
   @spec from_findings(atom(), [Finding.t()]) :: t()
@@ -169,15 +175,18 @@ defmodule DebtCeiling.Baseline do
     end
   end
 
-  @doc "Reads and parses a rule's baseline; `:missing` when the file does not exist."
+  @doc """
+  Reads and parses a rule's baseline under `root`; `:missing` when the file does not exist. Error
+  messages name the file relative to `root`.
+  """
   @spec read(String.t(), atom()) :: {:ok, t()} | :missing | {:error, :conflict | String.t()}
   def read(root, rule) do
-    file = path(root, rule)
+    rel = relative_path(rule)
 
-    case File.read(file) do
+    case File.read(Path.join(root, rel)) do
       {:ok, text} ->
         case parse(text, rule) do
-          {:error, message} when is_binary(message) -> {:error, "#{file}: #{message}"}
+          {:error, message} when is_binary(message) -> {:error, "#{rel}: #{message}"}
           other -> other
         end
 
@@ -185,19 +194,22 @@ defmodule DebtCeiling.Baseline do
         :missing
 
       {:error, reason} ->
-        {:error, "cannot read #{file}: #{:file.format_error(reason)}"}
+        {:error, "cannot read #{rel}: #{:file.format_error(reason)}"}
     end
   end
 
-  @doc "Writes the baseline, creating `.debt_ceiling/`. Refuses a baseline `validate/1` rejects."
+  @doc """
+  Writes the baseline under `root`, creating `.debt_ceiling/`. Refuses a baseline `validate/1`
+  rejects. Error messages name paths relative to `root`.
+  """
   @spec write(String.t(), t()) :: :ok | {:error, String.t()}
   def write(root, %__MODULE__{rule: rule} = baseline) do
     file = path(root, rule)
 
     with :ok <- validate(baseline),
-         :ok <- mkdir(Path.dirname(file)) do
+         :ok <- mkdir(Path.join(root, @dir)) do
       remove_stale_temps(file)
-      write_atomically(file, format(baseline))
+      write_atomically(file, format(baseline), relative_path(rule))
     end
   end
 
@@ -225,12 +237,12 @@ defmodule DebtCeiling.Baseline do
   defp mkdir(dir) do
     case File.mkdir_p(dir) do
       :ok -> :ok
-      {:error, reason} -> {:error, "cannot create #{dir}: #{:file.format_error(reason)}"}
+      {:error, reason} -> {:error, "cannot create #{@dir}: #{:file.format_error(reason)}"}
     end
   end
 
   # Writes beside the target and renames, so a crash never leaves a truncated baseline.
-  defp write_atomically(file, text) do
+  defp write_atomically(file, text, rel) do
     temp =
       Path.join(
         Path.dirname(file),
@@ -243,7 +255,7 @@ defmodule DebtCeiling.Baseline do
     else
       {:error, reason} ->
         File.rm(temp)
-        {:error, "cannot write #{file}: #{:file.format_error(reason)}"}
+        {:error, "cannot write #{rel}: #{:file.format_error(reason)}"}
     end
   end
 end

@@ -20,7 +20,7 @@ defmodule DebtCeiling.Runner.Ceiling do
           Base.total() | nil
         ) :: {Outcome.t(), {atom(), non_neg_integer() | nil, non_neg_integer()} | nil}
   def run(%Rule{policy: :ceiling} = rule, mode, root, findings, base_total) do
-    committed = read_committed(root, rule.name)
+    committed = Baseline.read(root, rule.name)
 
     {base_total, base_error} =
       case base_total do
@@ -133,27 +133,7 @@ defmodule DebtCeiling.Runner.Ceiling do
         {outcome, {counted.rule, old_total, Baseline.total(counted)}}
 
       {:error, message} ->
-        message = String.replace(message, Path.join(root, ".debt_ceiling"), ".debt_ceiling")
         {%{outcome | status: :fail, error: message}, nil}
-    end
-  end
-
-  # Read with paths relative to the root, for messages in the report.
-  defp read_committed(root, name) do
-    rel = rel_path(name)
-
-    case File.read(Path.join(root, rel)) do
-      {:ok, text} ->
-        case Baseline.parse(text, name) do
-          {:error, message} when is_binary(message) -> {:error, "#{rel}: #{message}"}
-          other -> other
-        end
-
-      {:error, :enoent} ->
-        :missing
-
-      {:error, reason} ->
-        {:error, "cannot read #{rel}: #{:file.format_error(reason)}"}
     end
   end
 
@@ -161,14 +141,12 @@ defmodule DebtCeiling.Runner.Ceiling do
     %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
   end
 
-  defp rel_path(name), do: ".debt_ceiling/#{name}.txt"
-
   defp conflict_message(name),
-    do: "#{rel_path(name)} has merge conflict markers; run mix debt_ceiling.update"
+    do: "#{Baseline.relative_path(name)} has merge conflict markers; run mix debt_ceiling.update"
 
   defp fall_message(name),
-    do: "uncommitted fall: run mix debt_ceiling and commit #{rel_path(name)}"
+    do: "uncommitted fall: run mix debt_ceiling and commit #{Baseline.relative_path(name)}"
 
   defp no_baseline_message(name),
-    do: "no committed baseline: run mix debt_ceiling and commit #{rel_path(name)}"
+    do: "no committed baseline: run mix debt_ceiling and commit #{Baseline.relative_path(name)}"
 end

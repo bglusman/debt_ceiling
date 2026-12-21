@@ -136,7 +136,7 @@ defmodule DebtCeiling.Runner.Base do
   # Any base baseline that cannot be read or parsed is an error at the rule's tier, never a skipped
   # comparison: a branch could otherwise hide a rise behind a broken (or newer-format) base file.
   defp base_total(root, base, rule) do
-    rel = ".debt_ceiling/#{rule.name}.txt"
+    rel = Baseline.relative_path(rule.name)
 
     unreadable =
       "the base branch's #{rel} at #{String.slice(base.commit, 0, 12)} could not be read: "

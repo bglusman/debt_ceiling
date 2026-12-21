@@ -5,7 +5,7 @@ defmodule DebtCeiling.Sources.Pattern.Options do
   See `DebtCeiling.Sources.Pattern` for what each pattern form counts.
   """
 
-  alias DebtCeiling.Files
+  alias DebtCeiling.Sources.OptionChecks
 
   @forms "{:call, Module, :fun | [:fun] | :any}, {:call, Module, :fun | [:fun] | :any, arity}, " <>
            "{:module, Module}, {:struct, Module}, {:attribute, :name} or {:match, quoted}, " <>
@@ -19,9 +19,9 @@ defmodule DebtCeiling.Sources.Pattern.Options do
   def validate(opts) do
     with {:ok, pattern} <- fetch_pattern(opts),
          :ok <- check_pattern(pattern),
-         :ok <- check_allowed_in(Keyword.get(opts, :allowed_in, [])),
-         :ok <- check_string(opts, :exempt_marker),
-         :ok <- check_string(opts, :message) do
+         :ok <- OptionChecks.check_allowed_in(opts),
+         :ok <- OptionChecks.check_string(opts, :exempt_marker),
+         :ok <- OptionChecks.check_string(opts, :message) do
       {:ok, opts}
     end
   end
@@ -80,25 +80,4 @@ defmodule DebtCeiling.Sources.Pattern.Options do
 
   defp names?([_ | _] = names), do: Enum.all?(names, &atom_name?/1)
   defp names?(name), do: atom_name?(name)
-
-  defp check_allowed_in(globs) do
-    if is_list(globs) and Enum.all?(globs, &is_binary/1) do
-      Enum.find_value(globs, :ok, fn glob ->
-        case Files.validate_glob(glob) do
-          :ok -> nil
-          {:error, message} -> {:error, "allowed_in: #{message}"}
-        end
-      end)
-    else
-      {:error, "allowed_in must be a list of strings, got: #{inspect(globs)}"}
-    end
-  end
-
-  defp check_string(opts, key) do
-    case Keyword.fetch(opts, key) do
-      :error -> :ok
-      {:ok, value} when is_binary(value) and value != "" -> :ok
-      {:ok, value} -> {:error, "#{key} must be a non-empty string, got: #{inspect(value)}"}
-    end
-  end
 end

@@ -28,6 +28,7 @@ defmodule DebtCeiling.Sources.Regex do
   @behaviour DebtCeiling.Source
 
   alias DebtCeiling.{Context, Files, Finding}
+  alias DebtCeiling.Sources.OptionChecks
 
   @default_glob "**/*"
   @binary_probe 8192
@@ -45,9 +46,9 @@ defmodule DebtCeiling.Sources.Regex do
   def validate_opts(opts) do
     with {:ok, regex} <- fetch_regex(opts),
          :ok <- check_glob(opts),
-         :ok <- check_allowed_in(Keyword.get(opts, :allowed_in, [])),
-         :ok <- check_string(opts, :exempt_marker),
-         :ok <- check_string(opts, :message) do
+         :ok <- OptionChecks.check_allowed_in(opts),
+         :ok <- OptionChecks.check_string(opts, :exempt_marker),
+         :ok <- OptionChecks.check_string(opts, :message) do
       {:ok, Keyword.put(opts, :regex, regex)}
     end
   end
@@ -60,18 +61,12 @@ defmodule DebtCeiling.Sources.Regex do
         marker -> "a match on a line that contains #{inspect(marker)}, or on the line after one."
       end
 
-    allowed =
-      case Keyword.get(opts, :allowed_in, []) do
-        [] -> "(no files)"
-        globs -> Enum.join(globs, ", ")
-      end
-
     Enum.join(
       [
         "Counts each match of #{describe(opts[:regex])} in files matching " <>
           "#{Keyword.get(opts, :glob, @default_glob)} under the rule's paths (one finding per " <>
           "match, at the line where it starts).",
-        "Not counted in: #{allowed}",
+        "Not counted in: #{OptionChecks.describe_allowed_in(opts)}",
         "Exempt: #{exempt}"
       ],
       "\n"
@@ -250,27 +245,6 @@ defmodule DebtCeiling.Sources.Regex do
 
       {:ok, other} ->
         {:error, "glob must be a non-empty string, got: #{inspect(other)}"}
-    end
-  end
-
-  defp check_allowed_in(globs) do
-    if is_list(globs) and Enum.all?(globs, &is_binary/1) do
-      Enum.find_value(globs, :ok, fn glob ->
-        case Files.validate_glob(glob) do
-          :ok -> nil
-          {:error, message} -> {:error, "allowed_in: #{message}"}
-        end
-      end)
-    else
-      {:error, "allowed_in must be a list of strings, got: #{inspect(globs)}"}
-    end
-  end
-
-  defp check_string(opts, key) do
-    case Keyword.fetch(opts, key) do
-      :error -> :ok
-      {:ok, value} when is_binary(value) and value != "" -> :ok
-      {:ok, value} -> {:error, "#{key} must be a non-empty string, got: #{inspect(value)}"}
     end
   end
 end

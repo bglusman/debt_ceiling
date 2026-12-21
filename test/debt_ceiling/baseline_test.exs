@@ -223,12 +223,31 @@ defmodule DebtCeiling.BaselineTest do
     assert File.ls!(Path.join(root, ".debt_ceiling")) == ["r.txt"]
   end
 
-  test "read prefixes a wrong-rule header error with the file path", %{tmp_dir: root} do
+  test "read prefixes a wrong-rule header error with the file path relative to the root", %{
+    tmp_dir: root
+  } do
     File.mkdir_p!(Path.join(root, ".debt_ceiling"))
     File.write!(Baseline.path(root, :r), "# rule: other\n# version: 1\n")
     assert {:error, msg} = Baseline.read(root, :r)
-    assert msg =~ Baseline.path(root, :r)
-    assert msg =~ "line 1"
+    assert msg =~ ".debt_ceiling/r.txt: line 1"
     assert msg =~ "other"
+    refute msg =~ root
+  end
+
+  test "read and write errors name paths relative to the root", %{tmp_dir: root} do
+    File.mkdir_p!(Baseline.path(root, :r))
+    assert {:error, "cannot read .debt_ceiling/r.txt: " <> _} = Baseline.read(root, :r)
+
+    assert {:error, "cannot write .debt_ceiling/r.txt: " <> _} =
+             Baseline.write(root, baseline(%{}))
+
+    File.rm_rf!(Path.join(root, ".debt_ceiling"))
+    File.write!(Path.join(root, ".debt_ceiling"), "a file")
+    assert {:error, "cannot create .debt_ceiling: " <> _} = Baseline.write(root, baseline(%{}))
+  end
+
+  test "relative_path/1 is the baseline's path relative to the root" do
+    assert Baseline.relative_path(:config_reads) == ".debt_ceiling/config_reads.txt"
+    assert Baseline.path("/p", :config_reads) == "/p/.debt_ceiling/config_reads.txt"
   end
 end
