@@ -170,4 +170,41 @@ defmodule DebtCeiling.BaselineTest do
     assert {:error, msg} = Baseline.read(root, :r)
     assert msg =~ "r.txt"
   end
+
+  test "validate rejects counts that are not non-negative integers" do
+    for count <- [-1, 1.5, "3", nil, :a] do
+      assert {:error, msg} = Baseline.validate(baseline(%{["a"] => count}))
+      assert msg =~ "count"
+    end
+
+    assert Baseline.validate(baseline(%{["a"] => 0})) == :ok
+  end
+
+  test "write refuses a bad count and writes nothing", %{tmp_dir: root} do
+    assert {:error, msg} = Baseline.write(root, baseline(%{["a"] => -1}))
+    assert msg =~ "count"
+    assert Baseline.read(root, :r) == :missing
+  end
+
+  test "a successful write leaves no temp file behind", %{tmp_dir: root} do
+    assert Baseline.write(root, baseline(%{["a"] => 1})) == :ok
+    assert Baseline.write(root, baseline(%{["a"] => 2})) == :ok
+    assert File.ls!(Path.join(root, ".debt_ceiling")) == ["r.txt"]
+  end
+
+  test "a failed write removes its temp file and returns an error", %{tmp_dir: root} do
+    File.mkdir_p!(Baseline.path(root, :r))
+    assert {:error, msg} = Baseline.write(root, baseline(%{["a"] => 1}))
+    assert msg =~ "r.txt"
+    assert File.ls!(Path.join(root, ".debt_ceiling")) == ["r.txt"]
+  end
+
+  test "read prefixes a wrong-rule header error with the file path", %{tmp_dir: root} do
+    File.mkdir_p!(Path.join(root, ".debt_ceiling"))
+    File.write!(Baseline.path(root, :r), "# rule: other\n# version: 1\n")
+    assert {:error, msg} = Baseline.read(root, :r)
+    assert msg =~ Baseline.path(root, :r)
+    assert msg =~ "line 1"
+    assert msg =~ "other"
+  end
 end

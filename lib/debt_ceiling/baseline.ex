@@ -51,21 +51,30 @@ defmodule DebtCeiling.Baseline do
   @doc """
   Checks that every row can be written and read back.
 
+  A count must be a non-negative integer (a zero row is dropped by `format/1`).
+
   A key column may not contain a tab, newline or carriage return; a key may not be empty, and its first
   column may not start with `#` (a comment) or a merge-conflict marker.
   """
   @spec validate(t()) :: :ok | {:error, String.t()}
   def validate(%__MODULE__{rule: rule, rows: rows}) do
     rows
-    |> Enum.reject(fn {_key, count} -> count == 0 end)
+    |> Enum.reject(fn {_key, count} -> count === 0 end)
     |> Enum.sort()
-    |> Enum.find_value(:ok, fn {key, _count} ->
-      case key_problem(key) do
+    |> Enum.find_value(:ok, fn {key, count} ->
+      case row_problem(key, count) do
         nil -> nil
-        problem -> {:error, "baseline for rule #{rule}: key #{inspect(key)} #{problem}"}
+        problem -> {:error, "baseline for rule #{rule}: #{problem}"}
       end
     end)
   end
+
+  defp row_problem(key, count) when is_integer(count) and count > 0 do
+    if problem = key_problem(key), do: "key #{inspect(key)} #{problem}"
+  end
+
+  defp row_problem(key, count),
+    do: "key #{inspect(key)} has count #{inspect(count)}, not a non-negative integer"
 
   defp key_problem([]), do: "is empty"
 
@@ -187,7 +196,7 @@ defmodule DebtCeiling.Baseline do
 
     with :ok <- validate(baseline),
          :ok <- mkdir(Path.dirname(file)),
-         :ok <- write_file(file, format(baseline)) do
+         :ok <- write_atomically(file, format(baseline)) do
       :ok
     end
   end
@@ -199,10 +208,21 @@ defmodule DebtCeiling.Baseline do
     end
   end
 
-  defp write_file(file, text) do
-    case File.write(file, text) do
-      :ok -> :ok
-      {:error, reason} -> {:error, "cannot write #{file}: #{:file.format_error(reason)}"}
+  # Writes beside the target and renames, so a crash never leaves a truncated baseline.
+  defp write_atomically(file, text) do
+    temp =
+      Path.join(
+        Path.dirname(file),
+        ".#{Path.basename(file)}.#{System.unique_integer([:positive])}.tmp"
+      )
+
+    with :ok <- File.write(temp, text),
+         :ok <- File.rename(temp, file) do
+      :ok
+    else
+      {:error, reason} ->
+        File.rm(temp)
+        {:error, "cannot write #{file}: #{:file.format_error(reason)}"}
     end
   end
 end
