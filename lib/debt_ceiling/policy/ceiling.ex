@@ -7,6 +7,7 @@ defmodule DebtCeiling.Policy.Ceiling do
   """
 
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
+  alias DebtCeiling.Policy.Tier
 
   @doc """
   Judges `findings` against the committed baseline and the base branch's total.
@@ -35,7 +36,7 @@ defmodule DebtCeiling.Policy.Ceiling do
       rule: rule.name,
       policy: rule.policy,
       tier: rule.tier,
-      status: status(rule.tier, committed_violation? or base_violation?),
+      status: Tier.status(rule.tier, committed_violation? or base_violation?),
       total: total,
       baseline_total: committed_total,
       base_total: base,
@@ -71,9 +72,4 @@ defmodule DebtCeiling.Policy.Ceiling do
     do: {base, ["rose from #{base} to #{total} against the base branch"], true}
 
   defp judge_base(base, _total) when is_integer(base), do: {base, [], false}
-
-  defp status(_tier, false), do: :pass
-  defp status(:hard, true), do: :fail
-  defp status(:reviewed, true), do: :review
-  defp status(:advisory, true), do: :pass
 end
