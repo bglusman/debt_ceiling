@@ -148,9 +148,23 @@ defmodule DebtCeiling.WorktreeTest do
   defp dead_pid do
     {pid, 0} = System.cmd("sh", ["-c", "echo $$"])
     pid = String.trim(pid)
-    {_, status} = System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid])
-    assert status != 0
+    assert {"", 1} = System.cmd("ps", ["-p", pid, "-o", "pid="])
     pid
+  end
+
+  test "keeps an old checkout of a live process that is not ours", %{
+    repo: repo,
+    base: base,
+    dir: dir
+  } do
+    # pid 1 always exists and is never this test's process (`kill -0` would fail on it: not permitted).
+    init = Path.join(dir, "#{base}-1-1")
+    GitRepo.git(repo, ["worktree", "add", "--detach", init, base])
+    make_old(init)
+
+    assert Worktree.with_checkout(repo, base, fn _ -> :ok end) == :ok
+    assert worktrees(repo) == [repo, init]
+    assert File.read!(Path.join(init, "a.txt")) == "base\n"
   end
 
   test "removes an old directory git does not know, but not a young one",

@@ -17,7 +17,7 @@ defmodule DebtCeiling.Worktree do
   #     belong to a `git worktree add` still in progress, which creates the directory before it
   #     registers it.
   #   * A registered worktree whose directory exists is reclaimed when the OS pid in its name is not a
-  #     live process (`kill -0` fails: the run was killed hard) and it is a minute old. Otherwise it
+  #     live process (`ps -p` finds none: the run was killed hard) and it is a minute old. Otherwise it
   #     belongs to a run still going, or to someone else, and is left alone.
 
   alias DebtCeiling.Git
@@ -129,11 +129,20 @@ defmodule DebtCeiling.Worktree do
     end
   end
 
+  # `ps -p` finds a process whoever owns it (`kill -0` fails on another user's). Only a clean "no such
+  # process" (exit 1, no output) counts as dead; a missing `ps` or any other failure counts as alive.
   defp alive?(pid) do
-    {_, status} = System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid])
-    status == 0
+    case System.find_executable("ps") do
+      nil ->
+        true
+
+      ps ->
+        case System.cmd(ps, ["-p", pid, "-o", "pid="], stderr_to_stdout: true) do
+          {"", 1} -> false
+          _ -> true
+        end
+    end
   rescue
-    # Without a shell nothing can be judged dead.
     _ in [ErlangError, ArgumentError] -> true
   end
 
