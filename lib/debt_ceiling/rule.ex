@@ -40,10 +40,24 @@ defmodule DebtCeiling.Rule do
   @doc "The digest of the rule's definition, independent of option key order."
   @spec digest(t()) :: String.t()
   def digest(%__MODULE__{} = r) do
-    term = {r.source, r.policy, r.tier, r.paths, r.exclude, Enum.sort(r.opts)}
+    term = {r.source, r.policy, r.tier, r.paths, r.exclude, normalize(Enum.sort(r.opts))}
 
     :sha256
     |> :crypto.hash(:erlang.term_to_binary(term, [:deterministic]))
     |> Base.encode16(case: :lower)
   end
+
+  # A compiled Regex holds a reference on newer OTP versions, so it is replaced by what defines it.
+  defp normalize(%Regex{} = regex), do: {:regex, Regex.source(regex), Regex.opts(regex)}
+  defp normalize(%_{} = struct), do: struct
+
+  defp normalize(map) when is_map(map),
+    do: Map.new(map, fn {k, v} -> {normalize(k), normalize(v)} end)
+
+  defp normalize(list) when is_list(list), do: Enum.map(list, &normalize/1)
+
+  defp normalize(tuple) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> normalize() |> List.to_tuple()
+
+  defp normalize(other), do: other
 end

@@ -119,6 +119,23 @@ defmodule DebtCeiling.ConfigTest do
     assert digest.("TODO") != digest.("FIXME")
   end
 
+  test "a sigil regex in the config file gives a digest that is stable across loads", %{
+    tmp_dir: dir
+  } do
+    digest = fn sigil ->
+      File.write!(
+        Path.join(dir, ".debt_ceiling.exs"),
+        "[rules: [r: [source: :regex, regex: #{sigil}]]]"
+      )
+
+      assert {:ok, %Config{rules: [%Rule{digest: d}]}} = Config.load(dir)
+      d
+    end
+
+    assert digest.("~r/TODO/i") == digest.("~r/TODO/i")
+    assert digest.("~r/TODO/i") != digest.("~r/TODO/")
+  end
+
   test "digest changes when an option changes and not when key order changes", %{tmp_dir: dir} do
     digest = fn spec ->
       {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
