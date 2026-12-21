@@ -206,6 +206,10 @@ defmodule DebtCeiling.Config do
   defp build_rule(name, spec) do
     what = "rule #{inspect(name)}"
 
+    raw_opts =
+      if Keyword.keyword?(spec),
+        do: Keyword.drop(spec, [:source, :policy, :tier, :paths, :exclude])
+
     with :ok <- check_keyword(spec, what),
          {:ok, source} <- resolve_source(name, spec),
          known = @rule_keys ++ source_option_keys(source),
@@ -216,11 +220,7 @@ defmodule DebtCeiling.Config do
          {:ok, exclude} <- optional_string_list(name, spec, :exclude, []),
          :ok <- validate_globs(exclude, what),
          {:ok, opts} <-
-           validate_opts(
-             name,
-             source,
-             Keyword.drop(spec, [:source, :policy, :tier, :paths, :exclude])
-           ) do
+           validate_opts(name, source, raw_opts) do
       {:ok,
        Rule.new(
          name: name,
@@ -229,7 +229,8 @@ defmodule DebtCeiling.Config do
          tier: tier,
          paths: paths,
          exclude: exclude,
-         opts: opts
+         opts: opts,
+         digest_opts: raw_opts
        )}
     end
   end

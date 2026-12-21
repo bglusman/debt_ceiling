@@ -108,6 +108,17 @@ defmodule DebtCeiling.ConfigTest do
     refute Keyword.has_key?(r.opts, :paths)
   end
 
+  test "a regex rule's digest is stable across loads and follows the regex", %{tmp_dir: dir} do
+    digest = fn regex ->
+      spec = [rules: [r: [source: :regex, regex: regex]]]
+      assert {:ok, %Config{rules: [%Rule{digest: d}]}} = Config.from_keyword(spec, dir)
+      d
+    end
+
+    assert digest.("TODO") == digest.("TODO")
+    assert digest.("TODO") != digest.("FIXME")
+  end
+
   test "digest changes when an option changes and not when key order changes", %{tmp_dir: dir} do
     digest = fn spec ->
       {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)

@@ -5,7 +5,7 @@ defmodule DebtCeiling.Sources.Regex do
   Options:
 
     * `regex:` (required) - a `Regex`, which keeps its own flags, or a string compiled with
-      `[:unicode]`. A string that does not compile is a config error. Either way the compiled regex
+      `[:unicode]`. A string that does not compile, or an empty one (it matches at every offset), is a config error. Either way the compiled regex
       is what the rule keeps.
     * `glob:` - which files to read, under the rule's paths (default `"**/*"`, every file). The
       context's `files` are ignored: they are selected for Elixir source, and this source selects its

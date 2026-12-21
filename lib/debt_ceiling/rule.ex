@@ -23,11 +23,18 @@ defmodule DebtCeiling.Rule do
           digest: String.t()
         }
 
-  @doc "Builds a rule and computes its digest."
+  @doc """
+  Builds a rule and computes its digest.
+
+  `:digest_opts` (not a field of the rule) replaces `opts` in the digest. Config passes the options as
+  the user wrote them, because a source may normalise `opts` into terms that differ between loads
+  (a compiled `Regex` holds a reference on newer OTP versions).
+  """
   @spec new(keyword()) :: t()
   def new(fields) do
+    {digest_opts, fields} = Keyword.pop(fields, :digest_opts)
     rule = struct!(__MODULE__, fields)
-    %{rule | digest: digest(rule)}
+    %{rule | digest: digest(%{rule | opts: digest_opts || rule.opts})}
   end
 
   @doc "The digest of the rule's definition, independent of option key order."

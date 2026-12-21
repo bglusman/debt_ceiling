@@ -192,14 +192,32 @@ defmodule DebtCeiling.Sources.RegexTest do
     end
   end
 
+  test "a zero-length match is one finding per match, on the right line", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "a\n\nb\n"}])
+
+    assert found(dir, regex: ~r/^/m) == [{"lib/a.ex", 1}, {"lib/a.ex", 2}, {"lib/a.ex", 3}]
+  end
+
+  test "CRLF files count lines by LF", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "a\r\nTODO\r\nb\r\nTODO\r\n"}])
+    assert found(dir, regex: ~r/TODO/) == [{"lib/a.ex", 2}, {"lib/a.ex", 4}]
+    assert found(dir, regex: ~r/TODO\r$/m) == [{"lib/a.ex", 2}, {"lib/a.ex", 4}]
+  end
+
   test "a source file that cannot be read is an error naming it", %{tmp_dir: dir} do
     write(dir, [{"lib/a.ex", "TODO\n"}])
-    File.chmod!(Path.join(dir, "lib/a.ex"), 0o000)
-    on_exit(fn -> File.chmod(Path.join(dir, "lib/a.ex"), 0o644) end)
+    path = Path.join(dir, "lib/a.ex")
+    File.chmod!(path, 0o000)
+    on_exit(fn -> File.chmod(path, 0o644) end)
 
-    unless File.read(Path.join(dir, "lib/a.ex")) == {:ok, "TODO\n"} do
-      assert {:error, msg} = run(dir, regex: ~r/TODO/)
-      assert msg =~ "lib/a.ex" and msg =~ "cannot be read"
+    case File.read(path) do
+      {:error, :eacces} ->
+        assert {:error, msg} = run(dir, regex: ~r/TODO/)
+        assert msg =~ "lib/a.ex" and msg =~ "cannot be read"
+
+      {:ok, _} ->
+        # Running as root: chmod does not stop the read, so the file is searched.
+        assert found(dir, regex: ~r/TODO/) == [{"lib/a.ex", 1}]
     end
   end
 end
