@@ -73,7 +73,11 @@ defmodule DebtCeiling.Files do
   # Glob to anchored regex: `**/` any directories (or none), `**` anything, `*` within a segment,
   # `?` one non-slash character, `{a,b}` alternatives, `[...]` a class.
   defp glob_to_regex(glob) do
-    Regex.compile("^" <> to_regex(glob, 0) <> "$")
+    case Regex.compile("^" <> to_regex(glob, 0) <> "$") do
+      {:ok, regex} -> {:ok, regex}
+      {:error, {message, position}} -> {:error, "#{message} at position #{position}"}
+      {:error, other} -> {:error, inspect(other)}
+    end
   rescue
     e in ArgumentError -> {:error, e.message}
   end
@@ -85,7 +89,7 @@ defmodule DebtCeiling.Files do
     end
   end
 
-  @doc "Checks that `glob` is well formed (balanced `{}` and `[]`)."
+  @doc "Checks that `glob` is well formed (balanced `{}` and `[]`, valid classes)."
   @spec validate_glob(String.t()) :: :ok | {:error, String.t()}
   def validate_glob(glob) do
     case glob_to_regex(glob) do

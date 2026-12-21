@@ -151,7 +151,7 @@ defmodule DebtCeiling.FilesTest do
     end
 
     test "rejects unclosed braces and classes, naming the glob" do
-      for g <- ["lib/{a.ex", "lib/[ab.ex"] do
+      for g <- ["lib/{a.ex", "lib/[ab.ex", "lib/[z-a].ex", "lib/[[:foo:]].ex"] do
         assert {:error, msg} = Files.validate_glob(g)
         assert msg =~ g
       end

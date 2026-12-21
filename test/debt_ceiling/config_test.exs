@@ -153,4 +153,9 @@ defmodule DebtCeiling.ConfigTest do
     assert msg =~ "lib/[ab.ex"
     assert msg =~ ":r"
   end
+
+  test "an exclude glob with an invalid character class is a config error", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([exclude: ["lib/[z-a].ex"]], dir)
+    assert msg =~ "lib/[z-a].ex"
+  end
 end
