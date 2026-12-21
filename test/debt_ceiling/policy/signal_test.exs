@@ -44,4 +44,9 @@ defmodule DebtCeiling.Policy.SignalTest do
   test "only literal true counts as a violation" do
     assert Signal.evaluate(rule(:hard), [finding(%{violation: "yes"})]).status == :pass
   end
+
+  test "violation is true when a finding violates, whatever the tier" do
+    assert Signal.evaluate(rule(:advisory), [finding(%{violation: true})]).violation
+    refute Signal.evaluate(rule(:advisory), [finding(%{})]).violation
+  end
 end

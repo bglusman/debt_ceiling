@@ -134,7 +134,8 @@ defmodule DebtCeiling.Format.TerminalTest do
       total: 4,
       baseline_total: 3,
       rose: [{["x"], 0, 1}],
-      notes: ["rose from 3 to 4 against the committed baseline"]
+      notes: ["rose from 3 to 4 against the committed baseline"],
+      violation: true
     }
 
     out = text(report(outcomes: [o]))
@@ -142,7 +143,7 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "rose from 3 to 4"
   end
 
-  test "errors are shown verbatim" do
+  test "errors keep their text, on one line" do
     o = %Outcome{
       rule: :debt,
       policy: :ceiling,
@@ -152,7 +153,7 @@ defmodule DebtCeiling.Format.TerminalTest do
     }
 
     out = text(report(outcomes: [o]))
-    assert out =~ "boom: bad\nsecond line"
+    assert out =~ "boom: bad\\nsecond line"
   end
 
   test "report notes are shown, written lines are not" do
@@ -182,5 +183,40 @@ defmodule DebtCeiling.Format.TerminalTest do
 
   test "an empty report renders" do
     assert text(%Report{root: "/p", mode: :local}) =~ "No rules"
+  end
+
+  test "risen keys show for a violation on an advisory rule, via the violation flag" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :advisory,
+      status: :pass,
+      total: 4,
+      baseline_total: 3,
+      rose: [{["x"], 0, 1}],
+      violation: true
+    }
+
+    assert text(report(outcomes: [o])) =~ "x: 0 -> 1"
+  end
+
+  test "notes, keys and errors are escaped to one line" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      total: 2,
+      baseline_total: 1,
+      rose: [{["a\nb\e[31m"], 0, 1}],
+      notes: ["n\nm\e[0m"],
+      error: "e\nf\e[1m"
+    }
+
+    out = text(report(outcomes: [o]))
+    refute out =~ "\e"
+    assert out =~ "a\\nb\\x1B[31m: 0 -> 1"
+    assert out =~ "note: n\\nm\\x1B[0m"
+    assert out =~ "error: e\\nf\\x1B[1m"
   end
 end

@@ -47,10 +47,11 @@ defmodule DebtCeiling.Format.JSON do
       "base_total" => o.base_total,
       "rose" =>
         Enum.map(o.rose, fn {key, committed, counted} ->
-          %{"key" => key, "committed" => committed, "counted" => counted}
+          %{"key" => Enum.map(key, &text/1), "committed" => committed, "counted" => counted}
         end),
-      "error" => o.error,
-      "notes" => o.notes,
+      "violation" => o.violation,
+      "error" => text(o.error),
+      "notes" => Enum.map(o.notes, &text/1),
       "findings" => findings(o)
     }
   end
@@ -68,23 +69,30 @@ defmodule DebtCeiling.Format.JSON do
     %{
       "rule" => to_string(f.rule),
       "kind" => to_string(f.kind),
-      "file" => f.file,
+      "file" => text(f.file),
       "line" => f.line,
-      "key" => f.key,
+      "key" => Enum.map(f.key, &text/1),
       "scope" => scope(f.scope),
-      "message" => f.message,
+      "message" => text(f.message),
       "fingerprint" => f.fingerprint,
       "data" => json_value(f.data),
       "state" => state
     }
   end
 
+  # A binary that is not valid UTF-8 cannot be encoded, so it is shown with `inspect/1`.
+  defp text(value) when is_binary(value),
+    do: if(String.valid?(value), do: value, else: inspect(value))
+
+  defp text(value), do: value
+
   defp scope(nil), do: nil
   defp scope({module, :body}), do: "#{inspect(module)} (body)"
   defp scope({module, fun, arity}), do: "#{inspect(module)}.#{fun}/#{arity}"
 
   defp json_value(nil), do: nil
-  defp json_value(value) when is_boolean(value) or is_number(value) or is_binary(value), do: value
+  defp json_value(value) when is_boolean(value) or is_number(value), do: value
+  defp json_value(value) when is_binary(value), do: text(value)
   defp json_value(value) when is_atom(value), do: Atom.to_string(value)
   defp json_value(%_{} = struct), do: inspect(struct)
 
@@ -96,7 +104,7 @@ defmodule DebtCeiling.Format.JSON do
 
   defp json_value(other), do: inspect(other)
 
-  defp key(k) when is_binary(k), do: k
+  defp key(k) when is_binary(k), do: text(k)
   defp key(k) when is_atom(k), do: Atom.to_string(k)
   defp key(k), do: inspect(k)
 

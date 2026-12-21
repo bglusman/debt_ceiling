@@ -19,6 +19,7 @@ defmodule DebtCeiling.Policy.Signal do
       policy: rule.policy,
       tier: rule.tier,
       status: Tier.status(rule.tier, violations > 0),
+      violation: violations > 0,
       total: violations,
       findings: findings
     }

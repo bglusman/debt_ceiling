@@ -77,7 +77,7 @@ defmodule DebtCeiling.Format.JSONTest do
     [ledger, ceiling] = d["rules"]
 
     assert Map.keys(ledger) |> Enum.sort() ==
-             ~w(base_total baseline_total error findings name notes policy rose status tier total)
+             ~w(base_total baseline_total error findings name notes policy rose status tier total violation)
 
     assert ledger["name"] == "r"
     assert ledger["policy"] == "ledger"
@@ -122,5 +122,37 @@ defmodule DebtCeiling.Format.JSONTest do
     report = %Report{root: "/p", mode: :local, outcomes: [o]}
     assert Fmt.render(report) == Fmt.render(report)
     assert Fmt.render(report) =~ ~s("data":{"a":2,"b":1,"c":{"y":2,"z":1}})
+  end
+
+  test "non-UTF-8 binaries are rendered with inspect" do
+    f =
+      finding(<<255>>,
+        key: [<<255>>],
+        message: <<255>>,
+        data: %{<<255>> => <<254>>, ok: [<<255>>]}
+      )
+
+    o = %Outcome{
+      rule: :r,
+      policy: :signal,
+      tier: :advisory,
+      status: :pass,
+      findings: [f],
+      violation: true,
+      rose: [{[<<255>>], 0, 1}],
+      notes: [<<255>>],
+      error: <<255>>
+    }
+
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+    [d] = rule["findings"]
+    assert d["file"] == "<<255>>"
+    assert d["key"] == ["<<255>>"]
+    assert d["message"] == "<<255>>"
+    assert d["data"] == %{"<<255>>" => "<<254>>", "ok" => ["<<255>>"]}
+    assert rule["notes"] == ["<<255>>"]
+    assert rule["error"] == "<<255>>"
+    assert hd(rule["rose"])["key"] == ["<<255>>"]
+    assert rule["violation"] == true
   end
 end

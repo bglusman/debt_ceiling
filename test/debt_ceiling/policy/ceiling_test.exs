@@ -132,4 +132,14 @@ defmodule DebtCeiling.Policy.CeilingTest do
     committed = %Baseline{rule: :r, rows: %{["a", "x"] => 1}}
     assert Ceiling.evaluate(rule(), [f, f], committed, nil).rose == [{["a", "x"], 1, 2}]
   end
+
+  test "violation is true for a rise even when the tier makes it a pass" do
+    rising = findings(%{"a" => 3})
+    assert Ceiling.evaluate(rule(:advisory), rising, baseline(%{"a" => 2}), nil).violation
+    assert Ceiling.evaluate(rule(:hard), rising, baseline(%{"a" => 2}), nil).violation
+
+    assert Ceiling.evaluate(rule(:hard), findings(%{"a" => 2}), baseline(%{"a" => 2}), 1).violation
+
+    refute Ceiling.evaluate(rule(), findings(%{"a" => 2}), baseline(%{"a" => 2}), 2).violation
+  end
 end

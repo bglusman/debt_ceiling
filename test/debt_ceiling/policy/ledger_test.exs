@@ -152,4 +152,10 @@ defmodule DebtCeiling.Policy.LedgerTest do
     assert [%{fingerprint: fp}] = out.findings
     assert is_binary(fp)
   end
+
+  test "violation is true when something is new, whatever the tier" do
+    assert Ledger.evaluate(rule([], :advisory), [finding("a")], [], nil).violation
+    refute Ledger.evaluate(rule(), [finding("a")], [finding("a")], nil).violation
+    refute Ledger.evaluate(rule(), [finding("a")], nil, nil).violation
+  end
 end

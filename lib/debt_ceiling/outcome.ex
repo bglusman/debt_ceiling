@@ -2,7 +2,8 @@ defmodule DebtCeiling.Outcome do
   @moduledoc """
   The result of running one rule: a status, the counts behind it and any notes.
 
-  `:fail` is the only status that makes the run exit non-zero. `rose` lists `{key, committed, counted}`
+  `violation` is true when the policy found a violation, whatever status the tier makes of it (an advisory
+  rule's violation is still a `:pass`). `:fail` is the only status that makes the run exit non-zero. `rose` lists `{key, committed, counted}`
   for each key whose count exceeds its committed row.
   """
 
@@ -18,6 +19,7 @@ defmodule DebtCeiling.Outcome do
     :baseline_total,
     :base_total,
     :error,
+    violation: false,
     rose: [],
     findings: [],
     new: [],
@@ -38,6 +40,7 @@ defmodule DebtCeiling.Outcome do
           new: [Finding.t()],
           resolved: [Finding.t()],
           notes: [String.t()],
-          error: String.t() | nil
+          error: String.t() | nil,
+          violation: boolean()
         }
 end

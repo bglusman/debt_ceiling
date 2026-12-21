@@ -49,22 +49,17 @@ defmodule DebtCeiling.Format.Terminal do
   end
 
   defp outcome(%Outcome{} = o, rules, ansi?) do
-    violation? = o.status in [:fail, :review] or rise_note?(o)
+    violation? = o.status in [:fail, :review] or o.violation
 
     [header(o, ansi?)] ++
-      if(o.error, do: ["  error: #{o.error}"], else: []) ++
+      if(o.error, do: ["  error: #{oneline(o.error)}"], else: []) ++
       if(violation?, do: Enum.map(o.rose, &rose/1), else: []) ++
       Enum.map(o.new, &finding("+", &1)) ++
       Enum.map(o.resolved, &finding("-", &1)) ++
       signal_findings(o) ++
-      Enum.map(o.notes, &"  note: #{&1}") ++
+      Enum.map(o.notes, &"  note: #{oneline(&1)}") ++
       message(o, rules, violation?)
   end
-
-  defp rise_note?(%Outcome{status: :pass, notes: notes}),
-    do: Enum.any?(notes, &String.starts_with?(&1, "rose from"))
-
-  defp rise_note?(%Outcome{}), do: false
 
   defp header(%Outcome{} = o, ansi?) do
     {label, color} =
@@ -95,7 +90,7 @@ defmodule DebtCeiling.Format.Terminal do
 
   defp counts(%Outcome{} = o), do: "#{o.total || length(o.findings)} findings"
 
-  defp rose({key, old, new}), do: "  #{Enum.join(key, " ")}: #{old} -> #{new}"
+  defp rose({key, old, new}), do: "  #{oneline(Enum.join(key, " "))}: #{old} -> #{new}"
 
   defp finding(sign, %Finding{} = f) do
     line = if f.line, do: ":#{f.line}", else: ""
@@ -120,9 +115,13 @@ defmodule DebtCeiling.Format.Terminal do
   defp oneline(text) do
     text
     |> String.replace("\n", "\\n")
-    |> String.replace(~r/[\x00-\x1f\x7f]/, fn <<c>> ->
-      "\\x" <> String.pad_leading(Integer.to_string(c, 16), 2, "0")
-    end)
+    # The pattern matches one byte in 0x00-0x1F or 0x7F, so the match is always a single byte.
+    |> String.replace(
+      ~r/[\x00-\x1f\x7f]/,
+      fn <<c>> ->
+        "\\x" <> String.pad_leading(Integer.to_string(c, 16), 2, "0")
+      end
+    )
   end
 
   defp paint(text, color, true),

@@ -41,6 +41,7 @@ defmodule DebtCeiling.Policy.Ceiling do
       baseline_total: committed_total,
       base_total: base,
       rose: rose,
+      violation: committed_violation? or base_violation?,
       findings: findings,
       notes: committed_notes ++ base_notes
     }

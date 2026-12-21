@@ -60,6 +60,8 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp base_failed(%Outcome{} = outcome, rule, message) do
     status = worst(outcome.status, Tier.status(rule.tier, true))
 
+    outcome = %{outcome | violation: true}
+
     if outcome.error,
       do: %{outcome | status: status, notes: outcome.notes ++ [message]},
       else: %{outcome | status: status, error: message}
