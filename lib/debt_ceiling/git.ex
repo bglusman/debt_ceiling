@@ -1,7 +1,15 @@
 defmodule DebtCeiling.Git do
-  @moduledoc false
-  # Thin wrappers over the git CLI. Every function returns `{:error, message}`
-  # (naming the command and git's output) instead of raising when git fails.
+  @moduledoc """
+  Thin wrappers over the git CLI. Every function returns `{:error, message}`
+  (naming the command and git's output) instead of raising when git fails.
+
+  If git is not on the `PATH`, set the executable (a name or a path):
+
+      config :debt_ceiling, git_executable: "/opt/bin/git"
+
+  File reads discard git's stderr through a POSIX `sh`, so a POSIX `sh` is
+  required (Windows is not supported in 0.1).
+  """
 
   @type sha :: String.t()
 
@@ -113,8 +121,7 @@ defmodule DebtCeiling.Git do
   end
 
   defp exec(root, args, opts) do
-    # The process-local :debt_ceiling_git key lets tests point at another binary.
-    case System.find_executable(Process.get(:debt_ceiling_git, "git")) do
+    case System.find_executable(Application.get_env(:debt_ceiling, :git_executable, "git")) do
       nil ->
         {:error, :no_git}
 

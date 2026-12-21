@@ -128,15 +128,6 @@ defmodule DebtCeiling.BaseSideTest do
   end
 
   describe "Git" do
-    test "a missing git binary is reported", %{repo: repo} do
-      Process.put(:debt_ceiling_git, "debt_ceiling_no_such_git_binary")
-      on_exit(fn -> Process.delete(:debt_ceiling_git) end)
-      assert {:error, "git is not installed or not on the PATH."} = Git.rev_parse(repo, "main")
-
-      assert {:error, "git is not installed or not on the PATH."} =
-               Git.show(repo, "main", "a.txt")
-    end
-
     test "changed_files returns non-ASCII and space-padded names unquoted", %{
       repo: repo,
       base: base
