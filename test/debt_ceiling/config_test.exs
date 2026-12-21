@@ -59,9 +59,14 @@ defmodule DebtCeiling.ConfigTest do
   end
 
   test "a rule with pattern: and no source resolves to the pattern source", %{tmp_dir: dir} do
+    spec = [pattern: {:call, Application, :get_env}]
+    assert {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+    assert r.source == DebtCeiling.Sources.Pattern
+    assert r.policy == :ceiling
+    assert r.opts == spec
+
     assert {:error, msg} = Config.from_keyword([rules: [r: [pattern: "x"]]], dir)
-    assert msg =~ "DebtCeiling.Sources.Pattern"
-    assert msg =~ "not available"
+    assert msg =~ "rule :r" and msg =~ ~s("x")
   end
 
   test "an unavailable source module is an error naming it", %{tmp_dir: dir} do

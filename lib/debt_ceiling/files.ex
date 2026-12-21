@@ -98,6 +98,19 @@ defmodule DebtCeiling.Files do
     end
   end
 
+  @doc """
+  A predicate that is true for a project-relative path matching any of `globs`.
+
+  Each glob is normalized like a configured path (`./lib/a.ex` is `lib/a.ex`); one without glob
+  characters matches that exact path. Raises `ArgumentError` for an invalid glob, so check each with
+  `validate_glob/1` first.
+  """
+  @spec glob_matcher([String.t()]) :: (String.t() -> boolean())
+  def glob_matcher(globs) do
+    regexes = Enum.map(globs, &(&1 |> normalize() |> regex!()))
+    fn path -> Enum.any?(regexes, &Regex.match?(&1, path)) end
+  end
+
   defp to_regex("", 0), do: ""
   defp to_regex("", _depth), do: raise(ArgumentError, "unclosed {")
   defp to_regex("**/" <> rest, d), do: "(?:.*/)?" <> to_regex(rest, d)

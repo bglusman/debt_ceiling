@@ -157,4 +157,13 @@ defmodule DebtCeiling.FilesTest do
       end
     end
   end
+
+  test "glob_matcher matches exact paths and globs, normalized" do
+    allowed? = Files.glob_matcher(["./lib/a.ex", "lib/gen/**/*.ex"])
+    assert allowed?.("lib/a.ex")
+    assert allowed?.("lib/gen/x/y.ex")
+    refute allowed?.("lib/a.exs")
+    refute allowed?.("lib/b.ex")
+    refute Files.glob_matcher([]).("lib/a.ex")
+  end
 end
