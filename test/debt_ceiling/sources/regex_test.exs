@@ -1,0 +1,205 @@
+defmodule DebtCeiling.Sources.RegexTest do
+  use ExUnit.Case, async: true
+
+  alias DebtCeiling.{Config, Context, Rule}
+  alias DebtCeiling.Sources.Regex, as: Source
+
+  @moduletag :tmp_dir
+
+  defp write(dir, files) do
+    for {path, content} <- files do
+      full = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(full))
+      File.write!(full, content)
+    end
+  end
+
+  defp run(dir, opts, config \\ []) do
+    config = struct!(Config, [root: dir, paths: ["lib"]] ++ config)
+    rule = Rule.new(name: :todo, source: Source, policy: :ceiling, tier: :hard, opts: opts)
+
+    ctx = %Context{
+      root: dir,
+      config: config,
+      rule: rule,
+      cache_dir: Path.join(dir, "_build/debt_ceiling"),
+      today: ~D[2026-12-21],
+      # Ignored by the source: it selects its own files.
+      files: ["lib/ignored.ex"]
+    }
+
+    Source.findings(ctx, opts)
+  end
+
+  defp found(dir, opts, config \\ []) do
+    assert {:ok, findings} = run(dir, opts, config)
+    Enum.map(findings, &{&1.file, &1.line})
+  end
+
+  test "id, default policy and option keys" do
+    assert Source.id() == :regex
+    assert Source.default_policy() == :ceiling
+    assert Source.option_keys() == [:regex, :glob, :allowed_in, :exempt_marker]
+  end
+
+  test "one finding per match with its line, in every file under the paths", %{tmp_dir: dir} do
+    write(dir, [
+      {"lib/a.ex", "ok\nTODO one TODO two\nok\nTODO three\n"},
+      {"lib/b.txt", "TODO\n"},
+      {"lib/sub/c.md", "x\n\nTODO\n"},
+      {"other/d.ex", "TODO\n"}
+    ])
+
+    assert found(dir, regex: ~r/TODO/) ==
+             [
+               {"lib/a.ex", 2},
+               {"lib/a.ex", 2},
+               {"lib/a.ex", 4},
+               {"lib/b.txt", 1},
+               {"lib/sub/c.md", 3}
+             ]
+  end
+
+  test "a finding carries kind, key, no scope and the default message", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}])
+    assert {:ok, [f]} = run(dir, regex: ~r/TODO/)
+    assert {f.rule, f.kind, f.key, f.scope} == {:todo, :regex, ["lib/a.ex"], nil}
+    assert f.message == "match of regex ~r/TODO/"
+    assert is_binary(f.fingerprint)
+  end
+
+  test "a custom message replaces the default", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}])
+    assert {:ok, [f]} = run(dir, regex: ~r/TODO/, message: "no todos")
+    assert f.message == "no todos"
+  end
+
+  test "two matches on one line are two findings with distinct fingerprints", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO TODO\n"}])
+    assert {:ok, [a, b]} = run(dir, regex: ~r/TODO/)
+    assert a.fingerprint != b.fingerprint
+  end
+
+  test "the line is that of the match start for a multi-line match", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "a\nfoo(\n  bar)\nz\n"}])
+    assert found(dir, regex: ~r/foo\(\s+bar\)/) == [{"lib/a.ex", 2}]
+  end
+
+  test "glob narrows the files and defaults to everything", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}, {"lib/b.md", "TODO\n"}, {"lib/s/c.md", "TODO\n"}])
+    assert found(dir, regex: ~r/TODO/, glob: "**/*.md") == [{"lib/b.md", 1}, {"lib/s/c.md", 1}]
+    assert found(dir, regex: ~r/TODO/, glob: "*.ex") == [{"lib/a.ex", 1}]
+  end
+
+  test "config exclude is respected", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}, {"lib/gen/b.ex", "TODO\n"}])
+    assert found(dir, [regex: ~r/TODO/], exclude: ["lib/gen"]) == [{"lib/a.ex", 1}]
+  end
+
+  test "allowed_in exempts exact paths and globs", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}, {"lib/ok/b.ex", "TODO\n"}, {"lib/c.ex", "TODO\n"}])
+
+    assert found(dir, regex: ~r/TODO/, allowed_in: ["lib/a.ex", "lib/ok/**"]) == [{"lib/c.ex", 1}]
+  end
+
+  test "binary files (a NUL in the first 8 KB) are skipped, a later NUL is not", %{tmp_dir: dir} do
+    write(dir, [
+      {"lib/bin.dat", "TODO\0TODO"},
+      {"lib/late.txt", String.duplicate("a", 8192) <> "\0TODO\n"}
+    ])
+
+    assert found(dir, regex: ~r/TODO/) == [{"lib/late.txt", 1}]
+  end
+
+  test "invalid UTF-8 is skipped for a unicode regex and read as bytes otherwise", %{tmp_dir: dir} do
+    write(dir, [{"lib/latin.txt", "caf\xE9 TODO\n"}])
+    assert found(dir, regex: ~r/TODO/u) == []
+    assert found(dir, regex: "TODO") == []
+    assert found(dir, regex: ~r/TODO/) == [{"lib/latin.txt", 1}]
+  end
+
+  test "a string regex is compiled as unicode", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "café\n"}])
+    assert found(dir, regex: "^caf.$") == [{"lib/a.ex", 1}]
+  end
+
+  describe "exempt_marker" do
+    test "on the match's line or the line above exempts it", %{tmp_dir: dir} do
+      write(dir, [
+        {"lib/a.ex",
+         "TODO a # ok:todo\n# ok:todo\nTODO b\nTODO c\n\nTODO d\n# unrelated ok:todo\n\nTODO e\n"}
+      ])
+
+      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") ==
+               [{"lib/a.ex", 4}, {"lib/a.ex", 6}, {"lib/a.ex", 9}]
+    end
+
+    test "a marker on a later line does not exempt", %{tmp_dir: dir} do
+      write(dir, [{"lib/a.ex", "TODO\nok:todo\n"}])
+      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") == [{"lib/a.ex", 1}]
+    end
+  end
+
+  describe "validate_opts/1" do
+    test "stores a compiled regex, keeping a given Regex's own flags" do
+      assert {:ok, opts} = Source.validate_opts(regex: "a.c")
+      assert %Regex{} = opts[:regex]
+      assert :unicode in Regex.opts(opts[:regex])
+      assert {:ok, opts} = Source.validate_opts(regex: ~r/a/i)
+      assert {Regex.source(opts[:regex]), Regex.opts(opts[:regex])} == {"a", [:caseless]}
+      assert {:ok, [regex: again]} = Source.validate_opts(opts)
+      assert Regex.source(again) == "a"
+    end
+
+    test "regex is required" do
+      assert {:error, msg} = Source.validate_opts([])
+      assert msg =~ "regex is required"
+    end
+
+    test "an invalid regex string names the string and the problem" do
+      assert {:error, msg} = Source.validate_opts(regex: "foo(")
+      assert msg =~ ~s("foo(") and msg =~ "missing closing parenthesis" and msg =~ "position"
+    end
+
+    test "a non-regex, non-string value is an error" do
+      for bad <- [nil, 1, :todo, "", {:a, :b}] do
+        assert {:error, msg} = Source.validate_opts(regex: bad)
+        assert msg =~ "regex"
+      end
+    end
+
+    test "bad glob, allowed_in, exempt_marker and message are errors" do
+      base = [regex: "a"]
+      assert {:error, msg} = Source.validate_opts(base ++ [glob: "{a"])
+      assert msg =~ "glob" and msg =~ "{a"
+      assert {:error, msg} = Source.validate_opts(base ++ [glob: ""])
+      assert msg =~ "glob"
+      assert {:error, msg} = Source.validate_opts(base ++ [glob: 3])
+      assert msg =~ "glob"
+      assert {:error, msg} = Source.validate_opts(base ++ [allowed_in: "lib"])
+      assert msg =~ "allowed_in"
+      assert {:error, msg} = Source.validate_opts(base ++ [allowed_in: ["[a"]])
+      assert msg =~ "allowed_in"
+      assert {:error, msg} = Source.validate_opts(base ++ [exempt_marker: ""])
+      assert msg =~ "exempt_marker"
+      assert {:error, msg} = Source.validate_opts(base ++ [message: 1])
+      assert msg =~ "message"
+    end
+
+    test "findings/2 returns the validation error rather than raising", %{tmp_dir: dir} do
+      assert {:error, msg} = run(dir, regex: "foo(")
+      assert msg =~ "foo("
+    end
+  end
+
+  test "a source file that cannot be read is an error naming it", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}])
+    File.chmod!(Path.join(dir, "lib/a.ex"), 0o000)
+    on_exit(fn -> File.chmod(Path.join(dir, "lib/a.ex"), 0o644) end)
+
+    unless File.read(Path.join(dir, "lib/a.ex")) == {:ok, "TODO\n"} do
+      assert {:error, msg} = run(dir, regex: ~r/TODO/)
+      assert msg =~ "lib/a.ex" and msg =~ "cannot be read"
+    end
+  end
+end

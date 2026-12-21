@@ -69,9 +69,19 @@ defmodule DebtCeiling.ConfigTest do
     assert msg =~ "rule :r" and msg =~ ~s("x")
   end
 
+  test "source: :regex resolves to the regex source", %{tmp_dir: dir} do
+    assert {:ok, %Config{rules: [r]}} =
+             Config.from_keyword([rules: [r: [source: :regex, regex: "TODO"]]], dir)
+
+    assert r.source == DebtCeiling.Sources.Regex
+    assert r.policy == :ceiling
+    assert %Regex{} = r.opts[:regex]
+
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: :regex, regex: "a("]]], dir)
+    assert msg =~ "rule :r" and msg =~ "a("
+  end
+
   test "an unavailable source module is an error naming it", %{tmp_dir: dir} do
-    assert {:error, msg} = Config.from_keyword([rules: [r: [source: :regex]]], dir)
-    assert msg =~ "DebtCeiling.Sources.Regex"
     assert {:error, msg} = Config.from_keyword([rules: [r: [source: Nope.Missing]]], dir)
     assert msg =~ "Nope.Missing"
   end
