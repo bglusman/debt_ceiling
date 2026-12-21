@@ -715,7 +715,12 @@ defmodule DebtCeiling.RunnerTest do
                  ~r"the base branch's \.debt_ceiling/#{rule}\.txt at [0-9a-f]{12} could not be read: "
 
         assert error =~ "not a file"
+        assert outcome(report, rule).violation == false
       end
+
+      # An advisory rule that could not be evaluated passes, with the error set and no violation.
+      assert %Outcome{status: :pass, violation: false, error: error} = outcome(report, :adv)
+      assert is_binary(error)
 
       assert report.notes == []
       assert Report.exit_status(report) == 1

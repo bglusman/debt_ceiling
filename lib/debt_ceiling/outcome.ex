@@ -2,9 +2,11 @@ defmodule DebtCeiling.Outcome do
   @moduledoc """
   The result of running one rule: a status, the counts behind it and any notes.
 
-  `violation` is true when the policy found a violation, whatever status the tier makes of it (an advisory
-  rule's violation is still a `:pass`). `:fail` is the only status that makes the run exit non-zero. `rose` lists `{key, committed, counted}`
-  for each key whose count exceeds its committed row.
+  Read the fields apart: `status` says pass, review or fail (`:fail` is the only status that makes the run
+  exit non-zero); `violation` says the policy found debt beyond its limit, whatever status the tier makes
+  of it (an advisory rule's violation is still a `:pass`); `error` says the rule could not be evaluated
+  (a source error, or a baseline that is unreadable or in conflict). An evaluation failure never sets
+  `violation`. `rose` lists `{key, committed, counted}` for each key whose count exceeds its committed row.
   """
 
   alias DebtCeiling.Finding

@@ -54,13 +54,11 @@ defmodule DebtCeiling.Runner.Ceiling do
     {base_failed(outcome, rule, base_error), written}
   end
 
-  # A base baseline git could not read is treated like a failing source: a violation at the tier.
+  # A base baseline git could not read is treated like a failing source: a failure at the tier, signalled by `error` and status, not by `violation`.
   defp base_failed(outcome, _rule, nil), do: outcome
 
   defp base_failed(%Outcome{} = outcome, rule, message) do
     status = worst(outcome.status, Tier.status(rule.tier, true))
-
-    outcome = %{outcome | violation: true}
 
     if outcome.error,
       do: %{outcome | status: status, notes: outcome.notes ++ [message]},
