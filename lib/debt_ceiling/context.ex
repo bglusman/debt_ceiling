@@ -1,0 +1,23 @@
+defmodule DebtCeiling.Context do
+  @moduledoc """
+  What a source is given to find debt: the project, the rule being run and the files in scope.
+
+  `files` are relative to `root` with `/` separators. `changed_files` is `nil` when the whole project is
+  in scope and a list when only changed files matter. `cache_dir` is under `_build/debt_ceiling/`.
+  """
+
+  alias DebtCeiling.{Config, Rule}
+
+  @enforce_keys [:root, :config, :rule, :cache_dir, :today]
+  defstruct [:root, :config, :rule, :cache_dir, :today, files: [], changed_files: nil]
+
+  @type t :: %__MODULE__{
+          root: String.t(),
+          config: Config.t(),
+          rule: Rule.t(),
+          files: [String.t()],
+          changed_files: [String.t()] | nil,
+          cache_dir: String.t(),
+          today: Date.t()
+        }
+end
