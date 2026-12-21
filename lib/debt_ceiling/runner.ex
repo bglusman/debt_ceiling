@@ -165,7 +165,7 @@ defmodule DebtCeiling.Runner do
       rule,
       run.mode,
       run.root,
-      findings(rule, run.context),
+      head_findings(rule, run.context),
       run.base_totals[rule.name]
     )
   end
@@ -174,7 +174,7 @@ defmodule DebtCeiling.Runner do
     if LedgerBase.compiled?(rule) do
       {source_failed(rule, LedgerBase.compiled_message(rule)), nil}
     else
-      with {:ok, head} <- findings(rule, run.context),
+      with {:ok, head} <- head_findings(rule, run.context),
            {:ok, base_findings, changed_files} <- ledger_base(rule, run) do
         {Ledger.evaluate(rule, head, base_findings, changed_files), nil}
       else
@@ -184,7 +184,7 @@ defmodule DebtCeiling.Runner do
   end
 
   defp run_rule(%Rule{policy: :signal} = rule, run) do
-    case findings(rule, run.context) do
+    case head_findings(rule, run.context) do
       {:ok, findings} -> {Signal.evaluate(rule, findings), nil}
       {:error, message} -> {source_failed(rule, message), nil}
     end
@@ -197,6 +197,16 @@ defmodule DebtCeiling.Runner do
   defp ledger_base(rule, run) do
     with {:ok, base_findings} <- Map.fetch!(run.ledger_base, rule.name),
          do: {:ok, base_findings, run.base.changed_files}
+  end
+
+  # HEAD's findings. A configured path that does not exist there fails the rule (a typo or a renamed
+  # directory must not count as a fall); the base side may lack a path HEAD added.
+  defp head_findings(rule, %Context{} = context) do
+    case Files.missing_paths(context.config, rule) do
+      [] -> findings(rule, context)
+      [path] -> {:error, "configured path #{path} does not exist"}
+      paths -> {:error, "configured paths #{Enum.join(paths, ", ")} do not exist"}
+    end
   end
 
   # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.

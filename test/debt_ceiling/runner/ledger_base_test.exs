@@ -265,6 +265,8 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
   test "the cache key changes with the rule, the source version and the top-level config",
        %{repo: repo} do
     two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})
+    # A configured path must exist at HEAD.
+    File.mkdir_p!(Path.join(repo, "src"))
 
     for {rules, top} <- [
           {[led: []], []},

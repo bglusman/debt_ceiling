@@ -11,11 +11,13 @@ defmodule DebtCeiling.ConfigTest do
 
   test "load/1 reads .debt_ceiling.exs", %{tmp_dir: dir} do
     File.write!(Path.join(dir, ".debt_ceiling.exs"), "[paths: [\"src\"], exclude: [\"src/x\"]]")
-    assert {:ok, %Config{paths: ["src"], exclude: ["src/x"], root: ^dir}} = Config.load(dir)
+
+    assert {:ok, %Config{paths: ["src"], exclude: ["src/x"], root: ^dir, default_paths?: false}} =
+             Config.load(dir)
   end
 
   test "defaults paths to lib", %{tmp_dir: dir} do
-    assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
+    assert {:ok, %Config{paths: ["lib"], default_paths?: true}} = Config.from_keyword([], dir)
   end
 
   test "defaults paths to apps/*/lib in an umbrella", %{tmp_dir: dir} do

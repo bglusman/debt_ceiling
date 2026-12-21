@@ -448,6 +448,86 @@ defmodule DebtCeiling.RunnerTest do
     end
   end
 
+  describe "configured paths" do
+    defp config_with_paths(repo, top, rules) do
+      rules =
+        Enum.map(rules, fn {name, spec} -> {name, Keyword.put_new(spec, :source, StubSource)} end)
+
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect(top ++ [rules: rules], limit: :infinity))
+    end
+
+    test "a configured path that does not exist fails the rule at its tier, writing nothing", %{
+      repo: repo
+    } do
+      GitRepo.write(repo, "lib/a.ex", "")
+
+      config_with_paths(repo, [paths: ["lib", "lib/typo"]],
+        hard: [],
+        rev: [tier: :reviewed],
+        adv: [tier: :advisory],
+        led: [policy: :ledger, tier: :hard],
+        sig: [policy: :signal, tier: :hard]
+      )
+
+      baseline(repo, :hard, %{"lib/a.ex" => 2})
+      before = baseline_text(repo, :hard)
+      stub(repo, %{hard: %{"lib/a.ex" => 1}})
+
+      for mode <- [:local, :check, :update] do
+        report = run!(repo, mode: mode)
+        error = "configured path lib/typo does not exist"
+
+        assert %Outcome{status: :fail, error: ^error, total: nil} = outcome(report, :hard)
+        assert %Outcome{status: :review, error: ^error} = outcome(report, :rev)
+        assert %Outcome{status: :pass, error: ^error} = outcome(report, :adv)
+        assert %Outcome{status: :fail, error: ^error} = outcome(report, :led)
+        assert %Outcome{status: :fail, error: ^error} = outcome(report, :sig)
+        assert report.written == []
+        assert baseline_text(repo, :hard) == before
+      end
+    end
+
+    test "a rule's own missing path fails it; several are named together", %{repo: repo} do
+      GitRepo.write(repo, "lib/a.ex", "")
+      config_with_paths(repo, [], own: [paths: ["src", "./lib/", "test/x.ex"]], other: [])
+      baseline(repo, :other, %{})
+
+      report = run!(repo, mode: :check)
+
+      assert %Outcome{status: :fail, error: "configured paths src, test/x.ex do not exist"} =
+               outcome(report, :own)
+
+      assert %Outcome{status: :pass, error: nil} = outcome(report, :other)
+    end
+
+    test "the default paths may be missing", %{repo: repo} do
+      config(repo, debt: [])
+      baseline(repo, :debt, %{})
+
+      assert %Outcome{status: :pass, error: nil, total: 0} =
+               outcome(run!(repo, mode: :check), :debt)
+    end
+
+    test "a branch that deletes a configured directory still gets a report against its base", %{
+      repo: repo
+    } do
+      GitRepo.write(repo, "lib/legacy/a.ex", "")
+      config_with_paths(repo, [paths: ["lib/legacy"]], debt: [])
+      baseline(repo, :debt, %{"lib/legacy/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/legacy/a.ex" => 1}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      File.rm_rf!(Path.join(repo, "lib/legacy"))
+      stub(repo, %{debt: %{}})
+      GitRepo.commit(repo, "delete legacy")
+
+      report = run!(repo, mode: :check, base: "main")
+
+      assert %Outcome{status: :fail, error: "configured path lib/legacy does not exist"} =
+               outcome(report, :debt)
+    end
+  end
+
   describe "ledger and signal rules" do
     test "a ledger rule reports every finding with no base to compare with", %{repo: repo} do
       config(repo, led: [policy: :ledger])
@@ -862,6 +942,7 @@ defmodule DebtCeiling.RunnerTest do
       GitRepo.write(repo, "apps/top/lib/t.ex", "t\n")
       config(project, inherits: [], debt: [paths: ["lib"]])
       baseline(project, :debt, %{"lib/a.ex" => 1})
+      GitRepo.write(project, "lib/a.ex", "a\n")
       GitRepo.write(project, "apps/a/lib/a.ex", "a\n")
       GitRepo.commit(repo, "main")
       GitRepo.branch(repo, "feature")

@@ -57,6 +57,25 @@ defmodule DebtCeiling.Files do
   end
 
   @doc """
+  The rule's configured paths (its own `paths`, or the config's unless those are the defaults) that do
+  not exist under the root, normalized and in the order given.
+  """
+  @spec missing_paths(Config.t(), Rule.t()) :: [String.t()]
+  def missing_paths(%Config{} = config, %Rule{} = rule) do
+    configured =
+      case {rule.paths, config.default_paths?} do
+        {nil, true} -> []
+        {nil, false} -> config.paths
+        {paths, _} -> paths
+      end
+
+    configured
+    |> Enum.map(&normalize/1)
+    |> Enum.uniq()
+    |> Enum.reject(&File.exists?(Path.join(config.root, &1)))
+  end
+
+  @doc """
   Normalizes a configured path or exclude entry: `./lib/`, `lib//` and `lib` are all `lib`.
 
       iex> DebtCeiling.Files.normalize("./lib//x/")

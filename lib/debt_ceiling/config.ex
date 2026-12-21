@@ -2,6 +2,10 @@ defmodule DebtCeiling.Config do
   @moduledoc """
   Loads and validates `.debt_ceiling.exs`.
 
+  `default_paths?` is true when the config gives no `paths:` (so `paths` holds the defaults: `lib`, or
+  `apps/*/lib` in an umbrella). A path the config or a rule names that does not exist fails the rule
+  when it runs; a default path may be missing.
+
   A rule from a pack can be overridden by giving a rule of the same name, or disabled by setting it to
   `false` (`rules: [some_rule: false]`). A name may appear once in `rules:`, and is made of ASCII
   letters, digits, `_`, `.` and `-`, not starting with `.` or `-` (it names the baseline file).
@@ -26,6 +30,7 @@ defmodule DebtCeiling.Config do
   defstruct [
     :root,
     paths: [],
+    default_paths?: true,
     exclude: [],
     packs: [],
     warnings: :diagnostics,
@@ -37,6 +42,7 @@ defmodule DebtCeiling.Config do
   @type t :: %__MODULE__{
           root: String.t(),
           paths: [String.t()],
+          default_paths?: boolean(),
           exclude: [String.t()],
           packs: [atom()],
           warnings: :diagnostics | :compiler,
@@ -73,6 +79,7 @@ defmodule DebtCeiling.Config do
        %__MODULE__{
          root: root,
          paths: paths,
+         default_paths?: not Keyword.has_key?(keyword, :paths),
          exclude: exclude,
          packs: packs,
          warnings: warnings,

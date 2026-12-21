@@ -168,4 +168,25 @@ defmodule DebtCeiling.FilesTest do
     refute allowed?.("lib/b.ex")
     refute Files.glob_matcher([]).("lib/a.ex")
   end
+
+  describe "missing_paths/2" do
+    test "names configured paths that do not exist, normalized; files and dirs exist", %{
+      tmp_dir: dir
+    } do
+      touch(dir, "lib/a.ex")
+
+      config =
+        config(dir, paths: ["lib", "./src/", "lib/a.ex", "lib/b.ex"], default_paths?: false)
+
+      assert Files.missing_paths(config, rule([])) == ["src", "lib/b.ex"]
+    end
+
+    test "default paths are never missing; a rule's own paths always count", %{tmp_dir: dir} do
+      config = config(dir, paths: ["lib"], default_paths?: true)
+
+      assert Files.missing_paths(config, rule([])) == []
+      assert Files.missing_paths(config, rule(paths: ["lib", "lib"])) == ["lib"]
+      assert Files.missing_paths(config, rule(paths: [])) == []
+    end
+  end
 end
