@@ -57,6 +57,13 @@ defmodule DebtCeiling.FindingTest do
     assert f.fingerprint =~ ~r/\A[0-9a-f]{64}\z/
   end
 
+  test "findings with an explicit fingerprint are skipped in occurrence counting" do
+    [alone] = Finding.assign_fingerprints([finding()])
+    [explicit, plain] = Finding.assign_fingerprints([finding(fingerprint: "x"), finding()])
+    assert explicit.fingerprint == "x"
+    assert plain.fingerprint == alone.fingerprint
+  end
+
   test "an explicit fingerprint is kept" do
     [f] = Finding.assign_fingerprints([finding(fingerprint: "custom")])
     assert f.fingerprint == "custom"
