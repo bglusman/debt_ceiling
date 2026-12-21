@@ -9,6 +9,9 @@ defmodule DebtCeiling.Test.StubSource do
   can see what the runner put in the context; `{:raw, term}` returns `term` itself from `findings/2`, for
   testing malformed returns. Each commit therefore carries its own findings.
 
+  Every call sends `{DebtCeiling.Test.StubSource, :findings, rule_name, root}` to the calling process, so
+  a test can see which checkouts the source ran on.
+
   The policy comes from the rule's `policy:` (default `:ceiling`), so one stub serves every policy.
   """
 
@@ -26,6 +29,7 @@ defmodule DebtCeiling.Test.StubSource do
 
   @impl true
   def findings(%Context{root: root, rule: rule} = ctx, _opts) do
+    send(self(), {__MODULE__, :findings, rule.name, root})
     path = Path.join(root, @file_name)
 
     entries =

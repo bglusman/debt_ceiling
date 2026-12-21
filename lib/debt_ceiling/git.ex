@@ -116,6 +116,34 @@ defmodule DebtCeiling.Git do
     end
   end
 
+  @doc """
+  The path of `root` relative to the repository's top level, with a trailing `/` (`""` at the top
+  level).
+  """
+  @spec prefix(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def prefix(root), do: run_msg(root, ["rev-parse", "--show-prefix"])
+
+  @doc "Forgets worktrees whose directories are gone (`git worktree prune`)."
+  @spec worktree_prune(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def worktree_prune(root), do: run_msg(root, ["worktree", "prune"])
+
+  # `git worktree add` and `remove` run the user's hooks (post-checkout); these must not, so hooks are
+  # turned off for these two commands only.
+  @no_hooks ["-c", "core.hooksPath=/dev/null"]
+
+  @doc "Checks out `sha` with a detached HEAD in a new worktree at `path`. Runs no hooks."
+  @spec worktree_add(Path.t(), Path.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def worktree_add(root, path, sha) do
+    with :ok <- check_ref(sha) do
+      run_msg(root, @no_hooks ++ ["worktree", "add", "--detach", path, sha])
+    end
+  end
+
+  @doc "Removes the worktree at `path`, discarding changes made in it. Runs no hooks."
+  @spec worktree_remove(Path.t(), Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def worktree_remove(root, path),
+    do: run_msg(root, @no_hooks ++ ["worktree", "remove", "--force", path])
+
   defp check_ref("-" <> _ = ref), do: {:error, "Invalid git ref #{inspect(ref)}."}
   defp check_ref(_), do: :ok
 

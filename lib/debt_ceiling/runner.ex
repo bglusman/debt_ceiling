@@ -22,13 +22,19 @@ defmodule DebtCeiling.Runner do
   changed rules. A base baseline git cannot read is a violation at the rule's tier, like a failing
   source.
 
+  With `base:`, ledger rules compare HEAD's findings with the base side's, found by running the same
+  source with HEAD's config on a temporary `git worktree` of the base commit under
+  `_build/debt_ceiling/worktrees` (removed afterwards) and cached under `_build/debt_ceiling/cache`. A
+  source that fails there, or a checkout that cannot be made, is a violation at the rule's tier. Ledger
+  sources that need compiled code (`needs: :compiled`) are refused, with or without a base.
+
   Options: `mode:` (default `:local`), `base:` (a git ref), `rules:` (names to run; writes apply only to
   them) and `today:` (default `Date.utc_today/0`).
   """
 
   alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
-  alias DebtCeiling.Runner.Base
+  alias DebtCeiling.Runner.{Base, LedgerBase}
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
 
   @modes [:local, :check, :update]
@@ -51,14 +57,28 @@ defmodule DebtCeiling.Runner do
          {:ok, rules} <- select_rules(config, opts[:rules]),
          {:ok, base} <- Base.prepare(root, opts[:base]) do
       base_totals = Base.ceiling_totals(base, root, rules)
+      today = opts[:today] || Date.utc_today()
+
+      # HEAD's context, without a rule.
+      context = %Context{
+        root: root,
+        config: config,
+        rule: nil,
+        changed_files: base && base.changed_files,
+        cache_dir: Path.join(root, "_build/debt_ceiling/cache"),
+        today: today
+      }
+
+      {ledger_base, ledger_notes} = LedgerBase.findings(base, rules, context, &findings/2)
 
       run = %{
         root: root,
-        config: config,
+        context: context,
         mode: Keyword.get(opts, :mode, :local),
         base: base,
         base_totals: base_totals,
-        today: opts[:today] || Date.utc_today()
+        ledger_base: ledger_base,
+        today: today
       }
 
       {outcomes, written} =
@@ -74,7 +94,7 @@ defmodule DebtCeiling.Runner do
          outcomes: outcomes,
          lifecycle: Base.lifecycle(base, config, rules, base_totals),
          written: Enum.reject(written, &is_nil/1),
-         notes: if(base, do: base.notes, else: []),
+         notes: if(base, do: base.notes ++ ledger_notes, else: []),
          today: run.today
        }}
     end
@@ -135,42 +155,47 @@ defmodule DebtCeiling.Runner do
 
   # Returns the rule's outcome and the `{rule, old, new}` it wrote, or nil.
   defp run_rule(%Rule{policy: :ceiling} = rule, run) do
-    RunnerCeiling.run(rule, run.mode, run.root, findings(rule, run), run.base_totals[rule.name])
+    RunnerCeiling.run(
+      rule,
+      run.mode,
+      run.root,
+      findings(rule, run.context),
+      run.base_totals[rule.name]
+    )
   end
 
   defp run_rule(%Rule{policy: :ledger} = rule, run) do
-    case findings(rule, run) do
-      {:ok, head} ->
-        {base_findings, changed_files} = ledger_base(rule, run)
+    if LedgerBase.compiled?(rule) do
+      {source_failed(rule, LedgerBase.compiled_message(rule)), nil}
+    else
+      with {:ok, head} <- findings(rule, run.context),
+           {:ok, base_findings, changed_files} <- ledger_base(rule, run) do
         {Ledger.evaluate(rule, head, base_findings, changed_files), nil}
-
-      {:error, message} ->
-        {source_failed(rule, message), nil}
+      else
+        {:error, message} -> {source_failed(rule, message), nil}
+      end
     end
   end
 
   defp run_rule(%Rule{policy: :signal} = rule, run) do
-    case findings(rule, run) do
+    case findings(rule, run.context) do
       {:ok, findings} -> {Signal.evaluate(rule, findings), nil}
       {:error, message} -> {source_failed(rule, message), nil}
     end
   end
 
-  # The base side of a ledger rule: `{base_findings, changed_files}`. Without base findings there is
-  # nothing to compare, so the ledger reports HEAD alone (Task 12 computes them from a base worktree).
-  defp ledger_base(_rule, _run), do: {nil, nil}
+  # The base side of a ledger rule: its base findings and the files changed since the base, both nil
+  # without a base (the ledger then reports HEAD alone).
+  defp ledger_base(_rule, %{base: nil}), do: {:ok, nil, nil}
 
-  defp findings(rule, run) do
-    context = %Context{
-      root: run.root,
-      config: run.config,
-      rule: rule,
-      files: Files.for_rule(run.config, rule),
-      changed_files: run.base && run.base.changed_files,
-      cache_dir: Path.join(run.root, "_build/debt_ceiling/cache"),
-      today: run.today
-    }
+  defp ledger_base(rule, run) do
+    with {:ok, base_findings} <- Map.fetch!(run.ledger_base, rule.name),
+         do: {:ok, base_findings, run.base.changed_files}
+  end
 
+  # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
+  defp findings(rule, %Context{} = context) do
+    context = %{context | rule: rule, files: Files.for_rule(context.config, rule)}
     call_source(rule.source, context, rule.opts)
   end
 
