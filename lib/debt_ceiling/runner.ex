@@ -92,6 +92,7 @@ defmodule DebtCeiling.Runner do
          mode: run.mode,
          base: Base.info(base),
          outcomes: outcomes,
+         rules: Map.new(rules, &{&1.name, &1}),
          lifecycle: Base.lifecycle(base, config, rules, base_totals),
          written: Enum.reject(written, &is_nil/1),
          notes: if(base, do: base.notes ++ ledger_notes, else: []),

@@ -1,0 +1,126 @@
+defmodule DebtCeiling.Format.JSONTest do
+  use ExUnit.Case, async: true
+
+  alias DebtCeiling.Format.JSON, as: Fmt
+  alias DebtCeiling.{Finding, Outcome, Report}
+
+  defp finding(file, extra) do
+    Finding.new(
+      [rule: :r, kind: :k, file: file, line: 7, message: "m", fingerprint: "fp"] ++ extra
+    )
+  end
+
+  defp decode(report), do: report |> Fmt.render() |> JSON.decode!()
+
+  test "round-trips with the documented fields" do
+    ledger_new =
+      finding("lib/n.ex",
+        scope: {Foo.Bar, :baz, 2},
+        data: %{count: 3, pair: {1, 2}, name: :x, nested: %{pid: self()}, none: nil}
+      )
+
+    ledger_old = finding("lib/o.ex", scope: {Foo, :body})
+    kept = finding("lib/k.ex", [])
+
+    report = %Report{
+      root: "/p",
+      mode: :check,
+      base: %{ref: "origin/main", commit: "abc", mode: :merge_base, behind?: true},
+      written: [{:debt, 5, 3}, {:other, nil, 0}],
+      lifecycle: %{new_rules: [:n], removed_rules: [], changed_rules: [:c]},
+      notes: ["hi"],
+      outcomes: [
+        %Outcome{
+          rule: :r,
+          policy: :ledger,
+          tier: :reviewed,
+          status: :review,
+          total: 2,
+          findings: [kept, ledger_new],
+          new: [ledger_new],
+          resolved: [ledger_old],
+          notes: ["n1"]
+        },
+        %Outcome{
+          rule: :debt,
+          policy: :ceiling,
+          tier: :hard,
+          status: :fail,
+          total: 5,
+          baseline_total: 3,
+          base_total: 2,
+          rose: [{["lib/a.ex"], 1, 3}],
+          findings: [kept],
+          error: "bad"
+        }
+      ]
+    }
+
+    d = decode(report)
+    assert d["schema"] == 1
+    assert d["mode"] == "check"
+    assert d["base"] == %{"commit" => "abc", "mode" => "merge_base", "behind" => true}
+
+    assert d["lifecycle"] == %{
+             "new_rules" => ["n"],
+             "removed_rules" => [],
+             "changed_rules" => ["c"]
+           }
+
+    assert d["written"] == [
+             %{"rule" => "debt", "old" => 5, "new" => 3},
+             %{"rule" => "other", "old" => nil, "new" => 0}
+           ]
+
+    assert d["notes"] == ["hi"]
+
+    [ledger, ceiling] = d["rules"]
+
+    assert Map.keys(ledger) |> Enum.sort() ==
+             ~w(base_total baseline_total error findings name notes policy rose status tier total)
+
+    assert ledger["name"] == "r"
+    assert ledger["policy"] == "ledger"
+    assert ledger["tier"] == "reviewed"
+    assert ledger["status"] == "review"
+    assert ledger["notes"] == ["n1"]
+
+    states = Map.new(ledger["findings"], &{&1["file"], &1["state"]})
+    assert states == %{"lib/k.ex" => "existing", "lib/n.ex" => "new", "lib/o.ex" => "resolved"}
+
+    n = Enum.find(ledger["findings"], &(&1["file"] == "lib/n.ex"))
+
+    assert Map.keys(n) |> Enum.sort() ==
+             ~w(data file fingerprint key kind line message rule scope state)
+
+    assert n["scope"] == "Foo.Bar.baz/2"
+    assert n["key"] == ["lib/n.ex"]
+    assert n["data"]["pair"] == "{1, 2}"
+    assert n["data"]["name"] == "x"
+    assert n["data"]["count"] == 3
+    assert n["data"]["none"] == nil
+    assert n["data"]["nested"]["pid"] =~ "#PID<"
+    assert Enum.find(ledger["findings"], &(&1["file"] == "lib/o.ex"))["scope"] == "Foo (body)"
+
+    assert ceiling["rose"] == [%{"key" => ["lib/a.ex"], "committed" => 1, "counted" => 3}]
+    assert ceiling["error"] == "bad"
+    assert ceiling["base_total"] == 2
+    assert hd(ceiling["findings"])["state"] == nil
+    assert hd(ceiling["findings"])["scope"] == nil
+  end
+
+  test "nil base and a bare report" do
+    d = decode(%Report{root: "/p", mode: :local})
+    assert d["base"] == nil
+    assert d["rules"] == []
+    assert d["written"] == []
+  end
+
+  test "output is deterministic" do
+    f = finding("lib/n.ex", data: %{b: 1, a: 2, c: %{z: 1, y: 2}})
+    o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+    report = %Report{root: "/p", mode: :local, outcomes: [o]}
+    assert Fmt.render(report) == Fmt.render(report)
+    assert Fmt.render(report) =~ ~s("data":{"a":2,"b":1,"c":{"y":2,"z":1}})
+  end
+end

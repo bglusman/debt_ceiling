@@ -8,7 +8,7 @@ defmodule DebtCeiling.Report do
   side), removed (in the base config only) and changed (same name, different definition). `written`
   holds `{rule, old_total, new_total}` for each baseline file written; `old_total` is `nil` when there was
   no readable file before. `notes` are about the run (a branch behind its base, an unreadable base config),
-  not about one rule.
+  not about one rule. `rules` maps each run rule's name to the rule, so a renderer can show its message.
   """
 
   alias DebtCeiling.Outcome
@@ -20,6 +20,7 @@ defmodule DebtCeiling.Report do
     :base,
     :today,
     outcomes: [],
+    rules: %{},
     lifecycle: %{new_rules: [], removed_rules: [], changed_rules: []},
     written: [],
     notes: []
@@ -37,6 +38,7 @@ defmodule DebtCeiling.Report do
             }
             | nil,
           outcomes: [Outcome.t()],
+          rules: %{atom() => DebtCeiling.Rule.t()},
           lifecycle: %{new_rules: [atom()], removed_rules: [atom()], changed_rules: [atom()]},
           written: [{atom(), non_neg_integer() | nil, non_neg_integer()}],
           notes: [String.t()],

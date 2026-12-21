@@ -1,0 +1,186 @@
+defmodule DebtCeiling.Format.TerminalTest do
+  use ExUnit.Case, async: true
+
+  alias DebtCeiling.Format.Terminal
+  alias DebtCeiling.{Finding, Outcome, Report, Rule}
+
+  defp rule(name, policy, message) do
+    Rule.new(
+      name: name,
+      source: DebtCeiling.Test.StubSource,
+      policy: policy,
+      tier: :hard,
+      opts: [message: message]
+    )
+  end
+
+  defp finding(rule, file, message, extra \\ []) do
+    Finding.new([rule: rule, kind: :k, file: file, line: 3, message: message] ++ extra)
+  end
+
+  defp report(extra \\ []) do
+    rules =
+      Map.new(
+        [
+          rule(:aaa_pass, :ceiling, "pass msg"),
+          rule(:debt, :ceiling, "Do not add debt."),
+          rule(:rev, :ledger, "Review these."),
+          rule(:zzz_pass, :signal, "z msg")
+        ],
+        &{&1.name, &1}
+      )
+
+    outcomes = [
+      %Outcome{rule: :zzz_pass, policy: :signal, tier: :advisory, status: :pass, total: 0},
+      %Outcome{
+        rule: :aaa_pass,
+        policy: :ceiling,
+        tier: :hard,
+        status: :pass,
+        total: 2,
+        baseline_total: 2
+      },
+      %Outcome{
+        rule: :rev,
+        policy: :ledger,
+        tier: :reviewed,
+        status: :review,
+        new: [finding(:rev, "lib/n.ex", "added thing")],
+        resolved: [finding(:rev, "lib/r.ex", "gone thing")]
+      },
+      %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        total: 5,
+        baseline_total: 3,
+        base_total: 2,
+        rose: [{["lib/a.ex"], 1, 3}]
+      }
+    ]
+
+    struct!(
+      Report,
+      Keyword.merge(
+        [
+          root: "/p",
+          mode: :local,
+          outcomes: outcomes,
+          rules: rules,
+          lifecycle: %{new_rules: [:fresh], removed_rules: [:old], changed_rules: [:chg]}
+        ],
+        extra
+      )
+    )
+  end
+
+  defp text(report, opts \\ [ansi: false]),
+    do: report |> Terminal.render(opts) |> IO.chardata_to_string()
+
+  test "lifecycle first, then fail, review, pass by rule name" do
+    out = text(report())
+
+    positions =
+      for s <- ["fresh", "debt:", "rev:", "aaa_pass:", "zzz_pass:"],
+          do: :binary.match(out, s) |> elem(0)
+
+    assert positions == Enum.sort(positions)
+    assert out =~ "old"
+    assert out =~ "chg"
+  end
+
+  test "a failing ceiling shows counts, risen keys and the message" do
+    out = text(report())
+    assert out =~ "debt: 5 (baseline 3, base 2)"
+    assert out =~ "lib/a.ex: 1 -> 3"
+    assert out =~ "Do not add debt."
+  end
+
+  test "baseline without base omits the base clause" do
+    assert text(report()) =~ "aaa_pass: 2 (baseline 2)\n"
+  end
+
+  test "ledger shows new then resolved findings" do
+    out = text(report())
+    {n, _} = :binary.match(out, "lib/n.ex")
+    {r, _} = :binary.match(out, "lib/r.ex")
+    assert n < r
+    assert out =~ "Review these."
+  end
+
+  test "passing outcomes omit the message and risen keys" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :pass,
+      total: 3,
+      baseline_total: 3,
+      rose: [{["x"], 0, 1}]
+    }
+
+    out = text(report(outcomes: [o]))
+    refute out =~ "Do not add debt."
+    refute out =~ "x: 0 -> 1"
+  end
+
+  test "an advisory rise note shows the risen keys" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :advisory,
+      status: :pass,
+      total: 4,
+      baseline_total: 3,
+      rose: [{["x"], 0, 1}],
+      notes: ["rose from 3 to 4 against the committed baseline"]
+    }
+
+    out = text(report(outcomes: [o]))
+    assert out =~ "x: 0 -> 1"
+    assert out =~ "rose from 3 to 4"
+  end
+
+  test "errors are shown verbatim" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      error: "boom: bad\nsecond line"
+    }
+
+    out = text(report(outcomes: [o]))
+    assert out =~ "boom: bad\nsecond line"
+  end
+
+  test "report notes are shown, written lines are not" do
+    out = text(report(notes: ["branch is behind"], written: [{:debt, 5, 3}]))
+    assert out =~ "branch is behind"
+    refute out =~ "Updated"
+  end
+
+  test "newlines and control characters in finding text stay on one line" do
+    o = %Outcome{
+      rule: :rev,
+      policy: :ledger,
+      tier: :reviewed,
+      status: :review,
+      new: [finding(:rev, "lib/n.ex", "a\nb\e[31mc")]
+    }
+
+    out = text(report(outcomes: [o]))
+    assert out =~ "a\\nb"
+    refute out =~ "\e"
+  end
+
+  test "ansi only when enabled" do
+    refute text(report(), ansi: false) =~ "\e["
+    assert text(report(), ansi: true) =~ "\e["
+  end
+
+  test "an empty report renders" do
+    assert text(%Report{root: "/p", mode: :local}) =~ "No rules"
+  end
+end
