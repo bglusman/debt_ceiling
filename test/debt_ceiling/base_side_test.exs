@@ -164,6 +164,24 @@ defmodule DebtCeiling.BaseSideTest do
       assert {:error, _} = Git.ls_dirs(repo, String.duplicate("0", 40), "apps")
     end
 
+    test "show, ls_dirs and changed_files resolve paths from a subdirectory root", %{repo: repo} do
+      GitRepo.write(repo, "x.txt", "top\n")
+      GitRepo.write(repo, "apps/top/lib/t.ex", "t\n")
+      GitRepo.write(repo, "sub/x.txt", "sub\n")
+      GitRepo.write(repo, "sub/apps/a/lib/a.ex", "a\n")
+      from = GitRepo.commit(repo, "nested project")
+      GitRepo.write(repo, "sub/y.txt", "y\n")
+      GitRepo.write(repo, "outside.txt", "o\n")
+      sha = GitRepo.commit(repo, "more")
+      sub = Path.join(repo, "sub")
+
+      assert Git.show(sub, sha, "x.txt") == {:ok, "sub\n"}
+      assert Git.show(sub, sha, "missing.txt") == :missing
+      assert Git.ls_dirs(sub, sha, "apps") == {:ok, ["apps/a"]}
+      assert Git.changed_files(sub, from, "HEAD") == {:ok, ["y.txt"]}
+      assert {:ok, ["outside.txt", "sub/y.txt"]} = Git.changed_files(repo, from, "HEAD")
+    end
+
     test "show on a directory is an error naming the path", %{repo: repo, base: base} do
       GitRepo.write(repo, "dir/x.txt", "x\n")
       sha = GitRepo.commit(repo, "dir")

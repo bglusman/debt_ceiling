@@ -722,14 +722,27 @@ defmodule DebtCeiling.RunnerTest do
     end
 
     test "a base config that defines a module is not evaluated", %{repo: repo} do
-      for {wrap, n} <- [{& &1, 1}, {&"if true do\n#{&1}\nend", 2}] do
+      probe = "DebtCeiling.RunnerTest.Probe"
+      body = "quote(do: def(v, do: :base))"
+
+      definitions = [
+        "defmodule #{probe} do\n  def v, do: :base\nend",
+        "if true do\n  defmodule #{probe} do\n    def v, do: :base\n  end\nend",
+        "Kernel.defmodule #{probe} do\n  def v, do: :base\nend",
+        "Elixir.Kernel.defmodule(#{probe}, do: def(v, do: :base))",
+        ":\"Elixir.Kernel\".defmodule(#{probe}, do: def(v, do: :base))",
+        "Module.create(#{probe}, #{body}, __ENV__)",
+        "Elixir.Module.create(#{probe}, #{body}, __ENV__)",
+        ":\"Elixir.Module\".create(#{probe}, #{body}, __ENV__)"
+      ]
+
+      for {definition, n} <- Enum.with_index(definitions) do
         GitRepo.git(repo, ["checkout", "-q", "--orphan", "base-#{n}"])
 
         GitRepo.write(
           repo,
           ".debt_ceiling.exs",
-          wrap.("defmodule DebtCeiling.RunnerTest.Probe do\n  def v, do: :base\nend") <>
-            "\n[rules: [debt: [source: DebtCeiling.Test.StubSource]]]\n"
+          definition <> "\n[rules: [debt: [source: DebtCeiling.Test.StubSource]]]\n"
         )
 
         baseline(repo, :debt, %{"lib/a.ex" => 1})
@@ -742,7 +755,7 @@ defmodule DebtCeiling.RunnerTest do
 
         report = run!(repo, mode: :check, base: "base-#{n}")
 
-        assert DebtCeiling.RunnerTest.Probe.v() == :head
+        assert DebtCeiling.RunnerTest.Probe.v() == :head, "evaluated: #{definition}"
 
         assert report.notes == [
                  "could not read the base branch's .debt_ceiling.exs: it defines a module, " <>
@@ -784,6 +797,33 @@ defmodule DebtCeiling.RunnerTest do
       GitRepo.commit(repo, "add an app")
 
       assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == [:inherits]
+    end
+
+    test "a project in a subdirectory of its repository reads its own base side", %{repo: repo} do
+      project = Path.join(repo, "sub")
+      # The repository's top level has its own project, which must not be read.
+      config(repo, debt: [])
+      baseline(repo, :debt, %{"lib/a.ex" => 9})
+      GitRepo.write(repo, "apps/top/lib/t.ex", "t\n")
+      config(project, inherits: [], debt: [paths: ["lib"]])
+      baseline(project, :debt, %{"lib/a.ex" => 1})
+      GitRepo.write(project, "apps/a/lib/a.ex", "a\n")
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+
+      unchanged = run!(project, mode: :check, base: "main")
+      assert unchanged.lifecycle.changed_rules == []
+      assert unchanged.notes == []
+
+      stub(project, %{debt: %{"lib/a.ex" => 2}})
+      baseline(project, :debt, %{"lib/a.ex" => 2})
+      GitRepo.write(project, "apps/b/lib/b.ex", "b\n")
+      GitRepo.commit(repo, "raise and add an app")
+
+      report = run!(project, mode: :check, base: "main")
+
+      assert %Outcome{status: :fail, base_total: 1, total: 2} = outcome(report, :debt)
+      assert report.lifecycle.changed_rules == [:inherits]
     end
 
     test "evaluating the base config prints nothing", %{repo: repo} do

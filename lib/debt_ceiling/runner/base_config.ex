@@ -5,11 +5,20 @@ defmodule DebtCeiling.Runner.BaseConfig do
   #
   # The config is evaluated in this process, with this checkout's code, and prints nothing: its output
   # goes to a temporary group leader and its diagnostics are captured, to be named in the note when the
-  # evaluation fails. Writes to `:stderr` other than through warnings are not captured. A config that
-  # defines a module (`defmodule`, `defprotocol`, `defimpl`, `Module.create`) is not evaluated, since the
-  # module would replace this checkout's. Without `paths:`, the base side's default paths come from the
-  # base commit's tree. A base rule whose source module no longer exists is still listed (as removed, or
-  # as changed when HEAD keeps its name).
+  # evaluation fails. Writes to `:stderr` other than through warnings are not captured.
+  #
+  # A config that defines a module (`defmodule`, `defprotocol`, `defimpl`, called locally or through
+  # `Kernel` in any spelling, or `Module.create`) is not evaluated, since the module would replace this
+  # checkout's. A module defined less directly (`Code.eval_string/1` or `Code.require_file/1` in the
+  # config, or a call through an alias of `Kernel`) is not detected.
+  #
+  # Without `paths:`, the base side's default paths come from the base commit's tree, while HEAD's come
+  # from the working tree on disk (Config), by design. The disk follows symlinks and sees untracked
+  # directories, so locally a symlinked or untracked `apps/<x>/lib` can list inheriting rules as changed.
+  # CI checkouts hold only tracked files, so they are unaffected.
+  #
+  # A base rule whose source module no longer exists is still listed (as removed, or as changed when
+  # HEAD keeps its name).
 
   alias DebtCeiling.{Config, Files, Git, Rule}
 
@@ -83,8 +92,8 @@ defmodule DebtCeiling.Runner.BaseConfig do
         {name, _meta, args} = node, _found when name in @module_definers and is_list(args) ->
           {node, true}
 
-        {{:., _, [{:__aliases__, _, [:Module]}, :create]}, _meta, _args} = node, _found ->
-          {node, true}
+        {{:., _, [module, name]}, _meta, args} = node, found when is_list(args) ->
+          {node, found or definer?(module_ref(module), name)}
 
         node, found ->
           {node, found}
@@ -92,6 +101,19 @@ defmodule DebtCeiling.Runner.BaseConfig do
 
     found?
   end
+
+  defp definer?(Kernel, name), do: name in @module_definers
+  defp definer?(Module, name), do: name == :create
+  defp definer?(_module, _name), do: false
+
+  # `Kernel`, `Elixir.Kernel` and `:"Elixir.Kernel"` are the same module (likewise `Module`).
+  defp module_ref({:__aliases__, meta, [Elixir | parts]}),
+    do: module_ref({:__aliases__, meta, parts})
+
+  defp module_ref({:__aliases__, _meta, [:Kernel]}), do: Kernel
+  defp module_ref({:__aliases__, _meta, [:Module]}), do: Module
+  defp module_ref(module) when module in [Kernel, Module], do: module
+  defp module_ref(_other), do: nil
 
   # Without `paths:`, Config defaults to the `apps/*/lib` directories it finds on disk, which are HEAD's;
   # the base side's defaults come from the base commit's tree instead.

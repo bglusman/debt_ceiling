@@ -58,14 +58,16 @@ defmodule DebtCeiling.Git do
          {:ok, listing} <- run_msg(root, ["ls-tree", sha, "--", rel_path]) do
       case String.split(listing, " ", parts: 3) do
         [""] -> :missing
-        [_mode, "blob" | _] -> raw(root, ["cat-file", "blob", "#{sha}:#{rel_path}"])
+        # `./` makes git resolve the path from `root`, as `ls-tree` above does, not from the top level.
+        [_mode, "blob" | _] -> raw(root, ["cat-file", "blob", "#{sha}:./#{rel_path}"])
         _ -> {:error, "#{rel_path} at #{sha} is not a file"}
       end
     end
   end
 
   @doc """
-  The immediate subdirectories of `dir` at commit `sha`, as paths from the repository root, sorted.
+  The immediate subdirectories of `dir` at commit `sha`, sorted. `dir` and the result are relative to
+  `root`, which may be a subdirectory of the repository.
   `{:ok, []}` when `dir` does not exist there or is not a directory.
   """
   @spec ls_dirs(Path.t(), String.t(), String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
@@ -90,7 +92,8 @@ defmodule DebtCeiling.Git do
   def changed_files(root, from_sha, to_ref) do
     with :ok <- check_ref(from_sha),
          :ok <- check_ref(to_ref),
-         {:ok, out} <- raw(root, ["diff", "--name-only", "-z", "-M", from_sha, to_ref]) do
+         {:ok, out} <-
+           raw(root, ["diff", "--name-only", "--relative", "-z", "-M", from_sha, to_ref]) do
       {:ok, String.split(out, "\0", trim: true)}
     end
   end
