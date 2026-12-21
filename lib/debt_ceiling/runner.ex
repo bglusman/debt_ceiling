@@ -26,9 +26,10 @@ defmodule DebtCeiling.Runner do
   them) and `today:` (default `Date.utc_today/0`).
   """
 
-  alias DebtCeiling.{Baseline, Config, Context, Files, Finding, Outcome, Report, Rule}
-  alias DebtCeiling.Policy.{Ceiling, Ledger, Signal, Tier}
+  alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.Policy.{Ledger, Signal, Tier}
   alias DebtCeiling.Runner.Base
+  alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
 
   @modes [:local, :check, :update]
   @option_keys [:mode, :base, :rules, :today]
@@ -134,39 +135,7 @@ defmodule DebtCeiling.Runner do
 
   # Returns the rule's outcome and the `{rule, old, new}` it wrote, or nil.
   defp run_rule(%Rule{policy: :ceiling} = rule, run) do
-    committed = read_committed(run.root, rule.name)
-
-    {base_total, base_error} =
-      case Map.get(run.base_totals, rule.name) do
-        {:error, message} -> {nil, message}
-        total -> {total, nil}
-      end
-
-    {outcome, written} =
-      case {run.mode, committed, findings(rule, run)} do
-        # A broken baseline fails whatever the tier; under update it is replaced only when the
-        # source succeeds, so a failing source leaves it broken.
-        {:update, {:error, _} = broken, {:error, message}} ->
-          {%{base_outcome(rule, :fail, message) | notes: [committed_problem(rule, broken)]}, nil}
-
-        {mode, {:error, _} = broken, findings} when mode != :update ->
-          {%{base_outcome(rule, :fail, committed_problem(rule, broken)) | notes: also(findings)},
-           nil}
-
-        {_mode, _committed, {:error, message}} ->
-          {source_failed(rule, message), nil}
-
-        {:update, committed, {:ok, findings}} ->
-          update(rule, findings, committed, base_total, run.root)
-
-        {:local, committed, {:ok, findings}} ->
-          local(rule, findings, unwrap(committed), base_total, run.root)
-
-        {:check, committed, {:ok, findings}} ->
-          {check(rule, findings, unwrap(committed), base_total), nil}
-      end
-
-    {base_failed(outcome, rule, base_error), written}
+    RunnerCeiling.run(rule, run.mode, run.root, findings(rule, run), run.base_totals[rule.name])
   end
 
   defp run_rule(%Rule{policy: :ledger} = rule, run) do
@@ -187,107 +156,9 @@ defmodule DebtCeiling.Runner do
     end
   end
 
-  # A base baseline git could not read is treated like a failing source: a violation at the tier.
-  defp base_failed(outcome, _rule, nil), do: outcome
-
-  defp base_failed(%Outcome{} = outcome, rule, message) do
-    status = worst(outcome.status, Tier.status(rule.tier, true))
-
-    if outcome.error,
-      do: %{outcome | status: status, notes: outcome.notes ++ [message]},
-      else: %{outcome | status: status, error: message}
-  end
-
-  defp worst(a, b) do
-    rank = %{pass: 0, review: 1, fail: 2}
-    if rank[a] >= rank[b], do: a, else: b
-  end
-
-  defp committed_problem(rule, {:error, :conflict}), do: conflict_message(rule.name)
-  defp committed_problem(_rule, {:error, message}), do: message
-
-  defp also({:error, message}), do: ["the source also failed: #{message}"]
-  defp also({:ok, _findings}), do: []
-
   # The base side of a ledger rule: `{base_findings, changed_files}`. Without base findings there is
   # nothing to compare, so the ledger reports HEAD alone (Task 12 computes them from a base worktree).
   defp ledger_base(_rule, _run), do: {nil, nil}
-
-  defp local(rule, findings, committed, base_total, root) do
-    outcome = Ceiling.evaluate(rule, findings, committed, base_total)
-    counted = Baseline.from_findings(rule.name, findings)
-
-    case committed do
-      :missing ->
-        write(outcome, counted, nil, root)
-
-      %Baseline{rows: rows} = old ->
-        old_total = Baseline.total(old)
-
-        if rows != counted.rows and outcome.total <= old_total,
-          do: write(outcome, counted, old_total, root),
-          else: {outcome, nil}
-    end
-  end
-
-  defp check(rule, findings, committed, base_total) do
-    outcome = Ceiling.evaluate(rule, findings, committed, base_total)
-
-    case committed do
-      %Baseline{} = old ->
-        if Baseline.total(old) > outcome.total,
-          do: %{outcome | status: :fail, notes: outcome.notes ++ [fall_message(rule.name)]},
-          else: outcome
-
-      :missing ->
-        outcome
-    end
-  end
-
-  # The counts become the committed baseline, so only the base side can still see a rise.
-  defp update(rule, findings, committed, base_total, root) do
-    counted = Baseline.from_findings(rule.name, findings)
-    outcome = Ceiling.evaluate(rule, findings, counted, base_total)
-
-    case committed do
-      {:ok, %Baseline{rows: rows}} when rows == counted.rows -> {outcome, nil}
-      {:ok, old} -> write(outcome, counted, Baseline.total(old), root)
-      _missing_or_unreadable -> write(outcome, counted, nil, root)
-    end
-  end
-
-  defp unwrap({:ok, %Baseline{} = baseline}), do: baseline
-  defp unwrap(:missing), do: :missing
-
-  defp write(%Outcome{} = outcome, %Baseline{} = counted, old_total, root) do
-    case Baseline.write(root, counted) do
-      :ok ->
-        {outcome, {counted.rule, old_total, Baseline.total(counted)}}
-
-      {:error, message} ->
-        message = String.replace(message, Path.join(root, ".debt_ceiling"), ".debt_ceiling")
-        {%{outcome | status: :fail, error: message}, nil}
-    end
-  end
-
-  # Read with paths relative to the root, for messages in the report.
-  defp read_committed(root, name) do
-    rel = rel_path(name)
-
-    case File.read(Path.join(root, rel)) do
-      {:ok, text} ->
-        case Baseline.parse(text, name) do
-          {:error, message} when is_binary(message) -> {:error, "#{rel}: #{message}"}
-          other -> other
-        end
-
-      {:error, :enoent} ->
-        :missing
-
-      {:error, reason} ->
-        {:error, "cannot read #{rel}: #{:file.format_error(reason)}"}
-    end
-  end
 
   defp findings(rule, run) do
     context = %Context{
@@ -332,12 +203,4 @@ defmodule DebtCeiling.Runner do
 
   defp source_failed(rule, message),
     do: base_outcome(rule, Tier.status(rule.tier, true), message)
-
-  defp rel_path(name), do: ".debt_ceiling/#{name}.txt"
-
-  defp conflict_message(name),
-    do: "#{rel_path(name)} has merge conflict markers; run mix debt_ceiling.update"
-
-  defp fall_message(name),
-    do: "uncommitted fall: run mix debt_ceiling and commit #{rel_path(name)}"
 end
