@@ -273,6 +273,79 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "error: e\\nf\\x1B[1m"
   end
 
+  test "a risen file names the lines counted in it, at most ten" do
+    at = fn file, line, key -> finding(:debt, file, "m", key: key) |> Map.put(:line, line) end
+
+    render = fn findings, rose ->
+      o = %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        violation: true,
+        total: length(findings),
+        findings: findings,
+        rose: rose
+      }
+
+      Terminal.render(%Report{root: "/p", mode: :check, outcomes: [o]}, ansi: false)
+      |> IO.iodata_to_binary()
+    end
+
+    one = at.("lib/a.ex", 7, ["lib/a.ex"])
+    other = at.("lib/b.ex", 9, ["lib/b.ex"])
+    assert render.([one, other], [{["lib/a.ex"], 0, 1}]) =~ "\n  lib/a.ex: 0 -> 1 (line 7)\n"
+
+    # Sorted, each line once.
+    many = for line <- [30, 4, 4, 17], do: at.("lib/a.ex", line, ["lib/a.ex"])
+    assert render.(many, [{["lib/a.ex"], 1, 4}]) =~ "\n  lib/a.ex: 1 -> 4 (lines 4, 17, 30)\n"
+
+    lots = for line <- 1..12, do: at.("lib/a.ex", line, ["lib/a.ex"])
+
+    assert render.(lots, [{["lib/a.ex"], 1, 12}]) =~
+             "\n  lib/a.ex: 1 -> 12 (lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more)\n"
+
+    # A row of two columns has the lines of its own findings only.
+    a = at.("lib/a.ex", 3, ["lib/a.ex", "A"])
+    b = at.("lib/a.ex", 5, ["lib/a.ex", "B"])
+    assert render.([a, b], [{["lib/a.ex", "B"], 0, 1}]) =~ "\n  lib/a.ex B: 0 -> 1 (line 5)\n"
+
+    # No lines when the finding has none, or when the key does not say which file they are in.
+    assert render.([at.("lib/a.ex", nil, ["lib/a.ex"])], [{["lib/a.ex"], 0, 1}]) =~
+             "\n  lib/a.ex: 0 -> 1\n"
+
+    assert render.([at.("lib/a.ex", 3, ["cycle"])], [{["cycle"], 0, 1}]) =~ "\n  cycle: 0 -> 1\n"
+  end
+
+  test "a finding whose message is the rule's own leaves it to the rule's line" do
+    render = fn violation ->
+      o = %Outcome{
+        rule: :rev,
+        policy: :ledger,
+        tier: :reviewed,
+        status: if(violation, do: :review, else: :pass),
+        violation: violation,
+        new:
+          if(violation,
+            do: [finding(:rev, "lib/n.ex", "Review these."), finding(:rev, "lib/m.ex", "own")],
+            else: []
+          ),
+        resolved: [finding(:rev, "lib/o.ex", "Review these.")]
+      }
+
+      Terminal.render(%{report() | outcomes: [o]}, ansi: false) |> IO.iodata_to_binary()
+    end
+
+    out = render.(true)
+    assert out =~ "\n  + lib/n.ex:3\n"
+    assert out =~ "\n  + lib/m.ex:3 own\n"
+    assert out =~ "\n  - lib/o.ex:3\n"
+    assert out =~ "\n  Review these.\n"
+
+    # Without a violation the rule's line is not printed, so the finding keeps its message.
+    assert render.(false) =~ "\n  - lib/o.ex:3 Review these.\n"
+  end
+
   test "a grouped ceiling lists only the groups that rose or are new" do
     o = %Outcome{
       rule: :debt,

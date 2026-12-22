@@ -3,8 +3,8 @@ defmodule DebtCeiling.Format.Terminal do
   Renders a `DebtCeiling.Report` for a terminal.
 
   Order: report notes and the rule lifecycle, then outcomes by status (`:fail`, `:review`, `:pass`) and
-  rule name. A violation (a rise, or new ledger findings) shows the keys that rose and the rule's
-  message. A grouped ceiling lists its groups that rose or are new, whatever its status, in place of
+  rule name. A violation (a rise, or new ledger findings) shows the keys that rose, with the lines
+  counted there, and the rule's message. A grouped ceiling lists its groups that rose or are new, whatever its status, in place of
   their `new <group>: <total>` notes. The baselines the run wrote are not rendered here (the Mix task
   prints them); the JSON report carries them. Output never depends on the terminal width.
   """
@@ -58,16 +58,17 @@ defmodule DebtCeiling.Format.Terminal do
   # to a rule that could not be evaluated or a --check failure about the committed file.
   defp outcome(%Outcome{} = o, rules, ansi?) do
     violation? = o.violation
+    message = if violation?, do: rule_message(o, rules)
 
     [header(o, ansi?)] ++
       if(o.error, do: ["  error: #{oneline(o.error)}"], else: []) ++
-      if(violation?, do: Enum.map(o.rose, &rose/1), else: []) ++
+      if(violation?, do: Enum.map(o.rose, &rose(&1, o.findings)), else: []) ++
       groups(o) ++
-      Enum.map(o.new, &finding("+", &1)) ++
-      Enum.map(o.resolved, &finding("-", &1)) ++
-      signal_findings(o) ++
+      Enum.map(o.new, &finding("+", &1, message)) ++
+      Enum.map(o.resolved, &finding("-", &1, message)) ++
+      signal_findings(o, message) ++
       Enum.map(notes(o), &"  note: #{oneline(&1)}") ++
-      message(o, rules, violation?)
+      if(message, do: ["  #{oneline(message)}"], else: [])
   end
 
   defp header(%Outcome{} = o, ansi?) do
@@ -117,26 +118,43 @@ defmodule DebtCeiling.Format.Terminal do
     end
   end
 
-  defp rose({key, old, new}), do: "  #{oneline(Enum.join(key, " "))}: #{old} -> #{new}"
+  defp rose({key, old, new}, findings),
+    do: "  #{oneline(Enum.join(key, " "))}: #{old} -> #{new}#{lines(key, findings)}"
 
-  defp finding(sign, %Finding{} = f) do
-    line = if f.line, do: ":#{f.line}", else: ""
-    "  #{sign} #{oneline(f.file)}#{line} #{oneline(f.message)}"
-  end
+  @max_lines 10
 
-  defp signal_findings(%Outcome{policy: :signal, findings: findings}),
-    do: Enum.map(findings, &finding("*", &1))
+  # Which of a row's findings are new is not known (a baseline holds counts), so all their lines are
+  # listed. A key that does not name the file cannot say where the lines are.
+  defp lines(key, findings) do
+    lines = for f <- findings, f.key == key, f.file in key, f.line, uniq: true, do: f.line
 
-  defp signal_findings(%Outcome{}), do: []
-
-  defp message(%Outcome{rule: name}, rules, true) do
-    case rules[name] && Keyword.get(rules[name].opts, :message) do
-      text when is_binary(text) -> ["  #{oneline(text)}"]
-      _ -> []
+    case lines |> Enum.sort() |> Enum.split(@max_lines) do
+      {[], []} -> ""
+      {[line], []} -> " (line #{line})"
+      {lines, []} -> " (lines #{Enum.join(lines, ", ")})"
+      {lines, more} -> " (lines #{Enum.join(lines, ", ")} and #{length(more)} more)"
     end
   end
 
-  defp message(_outcome, _rules, false), do: []
+  # `rule_message` is the message printed below the findings, if any: one that says the same is left
+  # to it.
+  defp finding(sign, %Finding{} = f, rule_message) do
+    line = if f.line, do: ":#{f.line}", else: ""
+    message = if f.message == rule_message, do: "", else: " " <> oneline(f.message)
+    "  #{sign} #{oneline(f.file)}#{line}#{message}"
+  end
+
+  defp signal_findings(%Outcome{policy: :signal, findings: findings}, rule_message),
+    do: Enum.map(findings, &finding("*", &1, rule_message))
+
+  defp signal_findings(%Outcome{}, _rule_message), do: []
+
+  defp rule_message(%Outcome{rule: name}, rules) do
+    case rules[name] && Keyword.get(rules[name].opts, :message) do
+      text when is_binary(text) -> text
+      _ -> nil
+    end
+  end
 
   # One line: newlines become `\n`, other control characters (ESC included) become `\xNN`.
   defp oneline(text) do
