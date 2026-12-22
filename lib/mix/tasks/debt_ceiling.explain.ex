@@ -44,27 +44,21 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
   end
 
   defp describe(%Rule{} = rule, config) do
-    paths = rule.paths || config.paths
-
     [
       to_string(rule.name),
       "  message: #{rule.opts[:message] || "(none)"}",
       "  source: #{inspect(rule.source)}",
       "  policy: #{rule.policy}",
       "  tier: #{rule.tier}",
-      "  paths: #{Enum.join(paths, ", ")}",
-      "  exclude: #{exclude(rule, config)}"
+      "  paths: #{list(rule.paths || config.paths)}",
+      "  exclude: #{list(config.exclude ++ rule.exclude)}"
     ]
     |> Enum.concat(source_explanation(rule))
     |> Enum.join("\n")
   end
 
-  defp exclude(rule, config) do
-    case config.exclude ++ rule.exclude do
-      [] -> "(none)"
-      globs -> Enum.join(globs, ", ")
-    end
-  end
+  defp list([]), do: "(none)"
+  defp list(entries), do: Enum.join(entries, ", ")
 
   defp source_explanation(%Rule{source: source, opts: opts}) do
     if function_exported?(source, :explain, 1),

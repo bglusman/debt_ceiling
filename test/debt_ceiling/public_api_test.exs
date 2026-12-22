@@ -51,6 +51,16 @@ defmodule DebtCeiling.PublicAPITest do
     end
   end
 
+  test "the docs group every public module but the Mix tasks, each once" do
+    grouped =
+      Mix.Project.config()[:docs][:groups_for_modules]
+      |> Keyword.values()
+      |> Enum.concat()
+
+    tasks = Enum.filter(@public, &String.starts_with?(inspect(&1), "Mix.Tasks."))
+    assert Enum.sort(grouped) == Enum.sort(@public -- tasks)
+  end
+
   test "public moduledocs do not cite the design spec's sections" do
     for module <- @public, %{"en" => text} = moduledoc(module) do
       refute text =~ ~r/\b(spec|section) \d/i, "#{inspect(module)} cites the spec"

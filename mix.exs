@@ -46,7 +46,19 @@ defmodule DebtCeiling.MixProject do
     [
       main: "readme",
       extras: ["README.md"],
-      source_ref: "elixir-v#{@version}"
+      source_ref: "elixir-v#{@version}",
+      # ExDoc lists the Mix tasks on their own.
+      groups_for_modules: [
+        "Running rules": [DebtCeiling, DebtCeiling.Config, DebtCeiling.Rule, DebtCeiling.Runner],
+        "Built-in sources": [DebtCeiling.Sources.Pattern, DebtCeiling.Sources.Regex],
+        "Writing a source": [DebtCeiling.Source, DebtCeiling.Context, DebtCeiling.Finding],
+        Reports: [
+          DebtCeiling.Report,
+          DebtCeiling.Outcome,
+          DebtCeiling.Format.JSON,
+          DebtCeiling.Format.Terminal
+        ]
+      ]
     ]
   end
 end

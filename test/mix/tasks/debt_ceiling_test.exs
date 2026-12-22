@@ -376,6 +376,14 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert out =~ "paths:"
     end
 
+    test "a rule with no paths says (none)", %{repo: repo} do
+      rules = [todo: [source: :regex, regex: "TODO", paths: []]]
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
+      assert "  paths: (none)" in String.split(text(lines), "\n")
+    end
+
     test "explains a built-in pattern rule: what it counts", %{repo: repo} do
       config(repo)
 

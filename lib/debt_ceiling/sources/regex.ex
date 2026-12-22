@@ -124,13 +124,7 @@ defmodule DebtCeiling.Sources.Regex do
   # The regex as a sigil (`~r/.../u`), whichever Elixir version compiled it; `inspect/1` shows a
   # string-compiled regex as a `Regex.compile!/2` call on newer versions.
   defp describe(%Regex{} = regex) do
-    flags =
-      case Regex.opts(regex) do
-        flags when is_binary(flags) -> {:ok, flags}
-        opts -> sigil_flags(opts)
-      end
-
-    case flags do
+    case sigil_flags(Regex.opts(regex)) do
       {:ok, flags} -> "~r/#{String.replace(Regex.source(regex), "/", "\\/")}/#{flags}"
       :error -> inspect(regex)
     end
