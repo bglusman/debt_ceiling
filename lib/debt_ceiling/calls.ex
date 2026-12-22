@@ -26,8 +26,9 @@ defmodule DebtCeiling.Calls do
   #
   # `complete` is false when a module of the file failed to compile, so later calls may be missing.
   #
-  # A record is current when it is complete and without errors, its hash matches the file's content and its version the
-  # package's. Content, not mtime, decides, so a CI cache restored with reset mtimes stays current.
+  # A record is current when it is complete and without errors, its hash matches the file's content and
+  # its version the package's. Content, not mtime, decides, so a CI cache restored with reset mtimes
+  # stays current.
   #
   # `DebtCeiling.Calls.Paths` says where the records and the root are.
 

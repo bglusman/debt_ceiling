@@ -321,6 +321,13 @@ has `strict: true`, or whatever its tag if the config sets `warnings: :compiler`
 environment if you want that. A project compiled with `docs: false` always fails, as its tags cannot be
 read.
 
+In an umbrella a ceiling is one total over all apps, so a new call may stay undecided, and fail nothing,
+until a later app is compiled: compile from the umbrella's root to have every call decided. From an app's
+directory, Mix compiles its dependencies with `--no-warnings-as-errors`, so a new call in one of them is
+reported but does not fail that compile. Declare the apps an app calls (`in_umbrella: true`): the first
+compile can miss the tags of one that is not declared, as Mix may compile it later. The next compile
+finds them.
+
 `mix help compile.debt_ceiling` has the setup and every message.
 
 ## Baseline files
