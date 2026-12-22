@@ -67,8 +67,9 @@ the count may fall, never rise.
 | `debt_tags:`, `deadlines:` |                                                 | Planned (debt tags); accepted, no effect in 0.1.                                                                                         |
 
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
-same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories are skipped when a directory is walked. An unknown key, in the
-config or in a rule, is an error naming the known ones, and so is a key given twice.
+same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories
+are skipped when a directory is walked. An unknown key, in the config or in a rule, is an error naming
+the known ones, and so is a key given twice.
 
 A path you name in `paths:` (top-level or a rule's) that does not exist fails the rule at its tier
 with `configured path <path> does not exist`, so a typo or a renamed directory is never counted as a
@@ -103,8 +104,8 @@ compiled, and aliases and imports are resolved.
 ```elixir
 [
   rules: [
-    # Remote calls (also piped calls, with or without parentheses, and captures). Give one function name, a list, or :any, and
-    # optionally an arity.
+    # Remote calls (also piped calls, with or without parentheses, and captures). Give one function
+    # name, a list, or :any, and optionally an arity.
     config_reads: [pattern: {:call, Application, [:get_env, :fetch_env]}],
     sleeps: [pattern: {:call, Process, :sleep, 1}, tier: :reviewed],
     # Each reference to a module, aliases expanded, the module written as an atom included (not the
