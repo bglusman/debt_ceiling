@@ -114,6 +114,7 @@ defmodule DebtCeiling.Compiler.App do
             Path.extname(file) == ".beam",
             name = Path.rootname(file),
             wanted?.(name),
+            # debt_ceiling:ok - the name of a compiled module, so an atom the build has anyway.
             do: {String.to_atom(name), Path.join(ebin, file)}
 
       {:error, _} ->

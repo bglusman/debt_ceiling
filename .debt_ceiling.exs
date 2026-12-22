@@ -35,14 +35,20 @@
     ],
     runtime_atoms: [
       pattern: {:call, String, :to_atom},
+      exempt_marker: "debt_ceiling:ok",
       message:
         "Atoms are never freed. Match on the known strings, or use String.to_existing_atom/1."
     ],
     process_dictionary: [
       pattern: {:call, Process, [:put, :get, :delete]},
+      # The compiler calls a tracer with no state to pass along, and a file's calls must stay with the
+      # process that compiles it.
+      allowed_in: ["lib/debt_ceiling/tracer.ex"],
       message: "Pass the value as an argument; the process dictionary hides it."
     ],
+    # What is counted today is overrides for tests. Another one is for the reviewer to accept.
     application_env: [
+      tier: :reviewed,
       pattern:
         {:call, Application, [:get_env, :fetch_env, :fetch_env!, :compile_env, :compile_env!]},
       message: "Settings belong in .debt_ceiling.exs, where a user can find them."
