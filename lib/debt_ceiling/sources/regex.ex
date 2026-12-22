@@ -7,9 +7,9 @@ defmodule DebtCeiling.Sources.Regex do
     * `regex:` (required) - a `Regex`, which keeps its own flags, or a string compiled with
       `[:unicode]`. A string that does not compile, or an empty regex or string (it matches at every
       offset), is a config error. Either way the compiled regex is what the rule keeps.
-    * `glob:` - which files to read, under the rule's paths (default `"**/*"`, every file). The
-      context's `files` are ignored: they are selected for Elixir source, and this source selects its
-      own with the glob, so the config's and the rule's `paths` and `exclude` still apply.
+    * `glob:` - which files to read, under the rule's paths (default `"**/*"`, every file). It is the
+      source's `file_glob/1`: the runner selects the context's `files` with it, so the config's and the
+      rule's `paths` and `exclude` apply.
     * `allowed_in:` - files (exact paths or globs) where nothing is counted.
     * `exempt_marker:` - a text, read as in pattern rules: on a line where a match starts it exempts
       that line only; on a line with no match it exempts the next line.
@@ -43,6 +43,9 @@ defmodule DebtCeiling.Sources.Regex do
   def option_keys, do: [:regex, :glob, :allowed_in, :exempt_marker]
 
   @impl true
+  def file_glob(opts), do: Keyword.get(opts, :glob, @default_glob)
+
+  @impl true
   def validate_opts(opts) do
     with {:ok, regex} <- fetch_regex(opts),
          :ok <- check_glob(opts),
@@ -68,7 +71,7 @@ defmodule DebtCeiling.Sources.Regex do
     Enum.join(
       [
         "Counts each match of #{describe(opts[:regex])} in files matching " <>
-          "#{Keyword.get(opts, :glob, @default_glob)} under the rule's paths (one finding per " <>
+          "#{file_glob(opts)} under the rule's paths (one finding per " <>
           "match, at the line where it starts).",
         "Not counted in: #{OptionChecks.describe_allowed_in(opts)}",
         "Exempt: #{exempt}"
@@ -91,8 +94,7 @@ defmodule DebtCeiling.Sources.Regex do
         message: opts[:message] || "match of regex #{describe(regex)}"
       }
 
-      ctx.config
-      |> Files.for_rule(ctx.rule, Keyword.get(opts, :glob, @default_glob))
+      ctx.files
       |> Enum.reject(allowed?)
       |> Enum.reduce_while({:ok, []}, fn file, {:ok, acc} ->
         case file_findings(ctx.root, file, run) do

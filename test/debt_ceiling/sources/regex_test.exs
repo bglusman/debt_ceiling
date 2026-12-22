@@ -1,7 +1,7 @@
 defmodule DebtCeiling.Sources.RegexTest do
   use ExUnit.Case, async: true
 
-  alias DebtCeiling.{Config, Context, Rule}
+  alias DebtCeiling.{Config, Context, Files, Rule}
   alias DebtCeiling.Sources.Regex, as: Source
 
   @moduletag :tmp_dir
@@ -14,22 +14,28 @@ defmodule DebtCeiling.Sources.RegexTest do
     end
   end
 
+  # Runs the source on the files the runner would give it: the rule's, selected with `file_glob/1`.
   defp run(dir, opts, config \\ []) do
     config = struct!(Config, [root: dir, paths: ["lib"]] ++ config)
-    rule = Rule.new(name: :todo, source: Source, policy: :ceiling, tier: :hard, opts: opts)
+    rule = rule(opts)
+    run_on(dir, opts, Files.for_rule(config, rule, Source.file_glob(opts)), config)
+  end
 
+  defp run_on(dir, opts, files, config \\ nil) do
     ctx = %Context{
       root: dir,
-      config: config,
-      rule: rule,
+      config: config || struct!(Config, root: dir, paths: ["lib"]),
+      rule: rule(opts),
       cache_dir: Path.join(dir, "_build/debt_ceiling"),
       today: ~D[2026-12-21],
-      # Ignored by the source: it selects its own files.
-      files: ["lib/ignored.ex"]
+      files: files
     }
 
     Source.findings(ctx, opts)
   end
+
+  defp rule(opts),
+    do: Rule.new(name: :todo, source: Source, policy: :ceiling, tier: :hard, opts: opts)
 
   defp found(dir, opts, config \\ []) do
     assert {:ok, findings} = run(dir, opts, config)
@@ -115,6 +121,18 @@ defmodule DebtCeiling.Sources.RegexTest do
   test "the line is that of the match start for a multi-line match", %{tmp_dir: dir} do
     write(dir, [{"lib/a.ex", "a\nfoo(\n  bar)\nz\n"}])
     assert found(dir, regex: ~r/foo\(\s+bar\)/) == [{"lib/a.ex", 2}]
+  end
+
+  test "file_glob/1 is the glob: option, every file by default" do
+    assert Source.file_glob(regex: "a", glob: "**/*.sql") == "**/*.sql"
+    assert Source.file_glob(regex: "a") == "**/*"
+  end
+
+  test "reads the context's files, not its own selection", %{tmp_dir: dir} do
+    write(dir, [{"lib/a.ex", "TODO\n"}, {"lib/b.ex", "TODO\n"}, {"priv/c.sql", "TODO\n"}])
+    files = ["lib/b.ex", "priv/c.sql"]
+    assert {:ok, findings} = run_on(dir, [regex: ~r/TODO/], files)
+    assert Enum.map(findings, & &1.file) == files
   end
 
   test "glob narrows the files and defaults to everything", %{tmp_dir: dir} do

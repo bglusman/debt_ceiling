@@ -2,6 +2,11 @@ defmodule DebtCeiling.Source do
   @moduledoc """
   The plugin contract: a source produces findings for a checkout.
 
+  The runner gives `findings/2` the rule's files in `ctx.files`: those under the rule's paths that
+  match `file_glob/1` (default `"**/*.{ex,exs}"`, Elixir source), minus the config's and the rule's
+  excludes. A source for other files (templates, SQL, JavaScript) returns its glob from
+  `file_glob/1`, given the rule's options.
+
   `option_keys/0` lists the rule keys the source accepts beyond the common ones; a source without it
   accepts none. `validate_opts/1` is called once per rule when the config loads and may normalise the
   options; the options it returns replace the rule's options.
@@ -26,8 +31,10 @@ defmodule DebtCeiling.Source do
   @callback explain(opts :: keyword()) :: String.t()
   @callback option_keys() :: [atom()]
   @callback validate_opts(opts :: keyword()) :: {:ok, keyword()} | {:error, String.t()}
+  @callback file_glob(opts :: keyword()) :: String.t()
 
-  @optional_callbacks default_policy: 0,
+  @optional_callbacks file_glob: 1,
+                      default_policy: 0,
                       version: 0,
                       needs: 0,
                       explain: 1,

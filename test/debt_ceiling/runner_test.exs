@@ -14,6 +14,49 @@ defmodule DebtCeiling.RunnerTest do
     def v, do: :head
   end
 
+  defmodule FilesSource do
+    @moduledoc false
+    # One finding per file the runner gives it; `glob:` is its file_glob/1 (absent: no callback).
+    @behaviour DebtCeiling.Source
+
+    @impl true
+    def id, do: :files
+    @impl true
+    def default_policy, do: :signal
+    @impl true
+    def option_keys, do: [:glob]
+    @impl true
+    def file_glob(opts), do: Keyword.fetch!(opts, :glob)
+
+    @impl true
+    def findings(ctx, _opts) do
+      {:ok,
+       Enum.map(
+         ctx.files,
+         &DebtCeiling.Finding.new(rule: ctx.rule.name, kind: :f, file: &1, message: "f")
+       )}
+    end
+  end
+
+  defmodule DefaultFilesSource do
+    @moduledoc false
+    @behaviour DebtCeiling.Source
+
+    @impl true
+    def id, do: :default_files
+    @impl true
+    def default_policy, do: :signal
+
+    @impl true
+    def findings(ctx, _opts) do
+      {:ok,
+       Enum.map(
+         ctx.files,
+         &DebtCeiling.Finding.new(rule: ctx.rule.name, kind: :f, file: &1, message: "f")
+       )}
+    end
+  end
+
   @fall "uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
   @no_baseline "no committed baseline: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
 
@@ -583,6 +626,46 @@ defmodule DebtCeiling.RunnerTest do
       )
 
       assert %Outcome{status: :fail, total: 1} = outcome(run!(repo, []), :sig)
+    end
+  end
+
+  describe "the files a source reads" do
+    test "are selected with its file_glob/1, or Elixir source without one", %{repo: repo} do
+      for f <- ["lib/a.ex", "lib/b.exs", "lib/c.sql", "lib/d/e.sql", "priv/f.sql"],
+          do: GitRepo.write(repo, f, "x\n")
+
+      config(repo,
+        sql: [source: FilesSource, glob: "**/*.sql", exclude: ["lib/d"]],
+        ex: [source: DefaultFilesSource]
+      )
+
+      report = run!(repo, [])
+      assert Enum.map(outcome(report, :sql).findings, & &1.file) == ["lib/c.sql"]
+      assert Enum.map(outcome(report, :ex).findings, & &1.file) == ["lib/a.ex", "lib/b.exs"]
+    end
+
+    test "a regex rule's glob: selects its files under the rule's paths", %{repo: repo} do
+      for f <- ["lib/a.ex", "lib/b.sql", "priv/c.sql"], do: GitRepo.write(repo, f, "TODO\n")
+
+      config(repo,
+        todo: [source: :regex, regex: "TODO", glob: "**/*.sql", paths: ["lib", "priv"]]
+      )
+
+      report = run!(repo, mode: :check)
+      assert Enum.map(outcome(report, :todo).findings, & &1.file) == ["lib/b.sql", "priv/c.sql"]
+    end
+
+    test "a file_glob/1 that is not a valid glob, or raises, fails the rule", %{repo: repo} do
+      for glob <- ["{a", :not_a_string] do
+        config(repo, bad: [source: FilesSource, glob: glob, tier: :hard])
+
+        assert %Outcome{status: :fail, error: msg} = outcome(run!(repo, []), :bad)
+        assert msg =~ "DebtCeiling.RunnerTest.FilesSource.file_glob/1 returned #{inspect(glob)}"
+      end
+
+      config(repo, bad: [source: FilesSource, tier: :hard])
+      assert %Outcome{status: :fail, error: msg} = outcome(run!(repo, []), :bad)
+      assert msg =~ "DebtCeiling.RunnerTest.FilesSource.file_glob/1 raised"
     end
   end
 

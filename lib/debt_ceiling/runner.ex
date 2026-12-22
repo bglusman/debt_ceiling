@@ -228,8 +228,31 @@ defmodule DebtCeiling.Runner do
 
   # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
   defp findings(rule, %Context{} = context) do
-    context = %{context | rule: rule, files: Files.for_rule(context.config, rule)}
-    call_source(rule.source, context, rule.opts)
+    with {:ok, glob} <- file_glob(rule) do
+      context = %{context | rule: rule, files: Files.for_rule(context.config, rule, glob)}
+      call_source(rule.source, context, rule.opts)
+    end
+  end
+
+  @default_glob "**/*.{ex,exs}"
+
+  # The source's `file_glob/1`, checked: a glob that does not parse would raise when files are selected.
+  defp file_glob(%Rule{source: source, opts: opts}) do
+    if function_exported?(source, :file_glob, 1) do
+      glob = source.file_glob(opts)
+
+      if is_binary(glob) and glob != "" and Files.validate_glob(glob) == :ok,
+        do: {:ok, glob},
+        else:
+          {:error, "#{inspect(source)}.file_glob/1 returned #{inspect(glob)}; expected a glob"}
+    else
+      {:ok, @default_glob}
+    end
+  rescue
+    e -> {:error, "#{inspect(source)}.file_glob/1 raised: #{Exception.message(e)}"}
+  catch
+    kind, value ->
+      {:error, "#{inspect(source)}.file_glob/1 failed: #{Exception.format_banner(kind, value)}"}
   end
 
   defp call_source(source, context, opts) do
