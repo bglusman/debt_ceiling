@@ -56,6 +56,17 @@ defmodule DebtCeiling.FilesTest do
              ["lib/a.ex"]
   end
 
+  test "a configured directory with glob characters in its name is taken literally", %{
+    tmp_dir: dir
+  } do
+    for f <- ["lib/[v1]/a.ex", "lib/v/b.ex", "lib/{a}/c.ex", "lib/a/d.ex", "lib/x*?/e.ex"],
+        do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["lib/[v1]"]), rule([])) == ["lib/[v1]/a.ex"]
+    assert Files.for_rule(config(dir, paths: ["lib/{a}"]), rule([])) == ["lib/{a}/c.ex"]
+    assert Files.for_rule(config(dir, paths: ["lib/x*?"]), rule([])) == ["lib/x*?/e.ex"]
+  end
+
   test "paths with spaces and glob characters in the root work", %{tmp_dir: dir} do
     root = Path.join(dir, "my [proj] {x}")
     touch(root, "my lib/a b.ex")

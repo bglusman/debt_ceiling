@@ -45,9 +45,10 @@ defmodule DebtCeiling.Files do
       last_segment = glob |> String.split("/") |> List.last()
       if Regex.match?(regex!(last_segment), Path.basename(path)), do: [path], else: []
     else
-      root
+      # The directory is a name, not a glob: `lib/[v1]` is that directory, not `lib/v`.
+      full
       |> escape()
-      |> Path.join(Path.join(path, glob))
+      |> Path.join(glob)
       |> Path.wildcard()
       |> Enum.filter(&File.regular?/1)
       |> Enum.map(&Path.relative_to(&1, root))
