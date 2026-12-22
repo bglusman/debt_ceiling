@@ -13,6 +13,9 @@ defmodule DebtCeiling.Runner do
       conflict markers or one that does not parse. The written baseline is what the rule is judged
       against, so only the base side can report the rise.
 
+  Every finding a source returns is given a fingerprint (`DebtCeiling.Finding.assign_fingerprints/1`)
+  unless it carries one.
+
   In `:local` and `:check` modes a baseline with merge conflict markers, or one that does not parse,
   fails its rule whatever the tier. A source that fails is a violation at the rule's tier, with its
   message in the outcome's `error`; it is never counted as zero findings, and no baseline is written for
@@ -238,9 +241,10 @@ defmodule DebtCeiling.Runner do
       {:error, "#{inspect(source)}.findings/2 failed: #{Exception.format_banner(kind, value)}"}
   end
 
+  # Every finding leaves here with a fingerprint (one the source gave is kept), whatever the policy.
   defp check_findings({:ok, findings}, source) when is_list(findings) do
     if Enum.all?(findings, &is_struct(&1, Finding)),
-      do: {:ok, findings},
+      do: {:ok, Finding.assign_fingerprints(findings)},
       else: {:error, "#{inspect(source)}.findings/2 returned something other than findings"}
   end
 

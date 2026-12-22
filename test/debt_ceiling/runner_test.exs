@@ -586,6 +586,29 @@ defmodule DebtCeiling.RunnerTest do
     end
   end
 
+  describe "fingerprints" do
+    test "every finding a source returns carries one, whatever the policy; a given one is kept",
+         %{repo: repo} do
+      findings = [
+        [file: "lib/a.ex"],
+        [file: "lib/a.ex"],
+        [file: "lib/b.ex", fingerprint: "given"]
+      ]
+
+      config(repo, ceil: [], sig: [policy: :signal])
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{ceil: findings, sig: findings}))
+
+      report = run!(repo, mode: :check)
+
+      for rule <- [:ceil, :sig] do
+        fps = Enum.map(outcome(report, rule).findings, & &1.fingerprint)
+        assert [a1, a2, "given"] = fps
+        assert a1 =~ ~r/\A[0-9a-f]{64}\z/ and a2 =~ ~r/\A[0-9a-f]{64}\z/
+        refute a1 == a2
+      end
+    end
+  end
+
   describe "the base side" do
     test "a rule missing on the base is new and does not fail; removed and changed rules are listed",
          %{repo: repo} do

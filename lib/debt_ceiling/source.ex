@@ -6,6 +6,9 @@ defmodule DebtCeiling.Source do
   accepts none. `validate_opts/1` is called once per rule when the config loads and may normalise the
   options; the options it returns replace the rule's options.
 
+  A finding returned without a `fingerprint` is given one by the runner
+  (`DebtCeiling.Finding.assign_fingerprints/1`); set it to choose the identity yourself.
+
   For a ledger rule under `--base`, the source also runs on a checkout of the base commit, and those
   findings are cached by the base tree, the source's `version/0`, the package version, the rule and
   the config. A ledger source's findings must therefore depend only on the files and its options: not
