@@ -18,12 +18,13 @@ defmodule DebtCeiling.Compiler.NewCalls do
         }
 
   @typedoc """
-  What the new calls do to the ceiling:
+  What the new calls do to the ceiling. The first three are final, as no app compiled later can change
+  them (`final?/1`):
 
     * `{:rises, total}`: the callee's total is above it;
-    * `{:rises_at_least, total}`: so it is even without the calls of files about to be compiled again;
+    * `{:rises_at_least, total}`: so it is even without the calls of files not compiled yet;
     * `:holds`: the total is not above it, as the calls moved: as many went away elsewhere;
-    * `{:undecided, files}`: it depends on these files, which changed since their calls were recorded;
+    * `{:undecided, names}`: it depends on these files, which are not compiled yet;
     * `{:unknown, files}`: it seems to hold, but not every call in these files is recorded.
   """
   @type verdict ::
@@ -32,19 +33,13 @@ defmodule DebtCeiling.Compiler.NewCalls do
           | {:undecided | :unknown, [String.t(), ...]}
 
   @typedoc """
-  What is not known of the project's calls: the call sites of the files that `changed` since they were
-  recorded, the files that are `unrecorded` as they have not been compiled yet, and those with calls
-  that were not recorded and will not be (`unsure`).
+  What is known of the whole project's calls: the call `sites` in the files with a current record, the
+  files still `waiting` to be compiled, and the compiled files with calls that were not recorded
+  (`unsure`).
   """
-  @type gaps :: %{changed: [Join.site()], unrecorded: [String.t()], unsure: [String.t()]}
-
-  @typedoc """
-  A callee's total: at `least` this, `more` calls if the files in `changed` keep theirs.
-  """
-  @type total :: %{
-          least: pos_integer(),
-          more: non_neg_integer(),
-          changed: [String.t()],
+  @type project :: %{
+          sites: [Join.site()],
+          waiting: [String.t()],
           unsure: [String.t()]
         }
 
@@ -56,11 +51,10 @@ defmodule DebtCeiling.Compiler.NewCalls do
   #   * `unset`: the calls of tags that have no ceiling yet. Nothing is new there: the first run of the
   #     rule makes their number the ceiling.
   #
-  # `totals` is called with the callees of new calls, only when there are any, and returns the total of
-  # each (`totals/4`).
-  @spec judge([Join.site()], Baseline.t() | :missing, ([String.t()] -> %{String.t() => total()})) ::
+  # `project` is called only when there are new calls.
+  @spec judge([Join.site()], Baseline.t() | :missing, (-> project())) ::
           %{new: [new()], known: [Join.site()], unset: [Join.site()]}
-  def judge(sites, committed, totals) do
+  def judge(sites, committed, project) do
     rows = if committed == :missing, do: %{}, else: committed.rows
     ceilings = if committed == :missing, do: %{}, else: Join.ceilings(committed)
     {set, unset} = Enum.split_with(sites, &Map.has_key?(ceilings, callee(&1)))
@@ -73,64 +67,44 @@ defmodule DebtCeiling.Compiler.NewCalls do
       |> Enum.unzip()
 
     new = new |> Enum.reject(&(&1 == [])) |> Enum.sort_by(&{hd(&1).file, hd(&1).line})
-    callees = new |> Enum.map(&callee(hd(&1))) |> Enum.uniq()
-    totals = if callees == [], do: %{}, else: totals.(callees)
-
-    new =
-      for [%{callee_tag: tag} = site | _] = sites <- new do
-        ceiling = Map.fetch!(ceilings, callee(site))
-        total = Map.fetch!(totals, callee(site))
-        %{tag: tag, sites: sites, ceiling: ceiling, verdict: verdict(ceiling, total)}
-      end
-
+    new = if new == [], do: [], else: verdicts(new, ceilings, project)
     %{new: new, known: Enum.concat(known), unset: unset}
   end
 
-  defp verdict(ceiling, %{least: least, more: more} = total) do
+  defp verdicts(new, ceilings, project) do
+    project = project.()
+    counted = Enum.frequencies_by(project.sites, &callee/1)
+
+    for [%{callee_tag: tag} = site | _] = sites <- new do
+      callee = callee(site)
+      ceiling = Map.fetch!(ceilings, callee)
+      # The tag's own row counts too.
+      total = 1 + Map.get(counted, callee, 0)
+      verdict = verdict(ceiling, total, project)
+      %{tag: tag, sites: sites, ceiling: ceiling, verdict: verdict}
+    end
+  end
+
+  defp verdict(ceiling, total, %{waiting: waiting, unsure: unsure}) do
     cond do
-      least > ceiling and more == 0 -> {:rises, least}
-      least > ceiling -> {:rises_at_least, least}
-      least + more > ceiling -> {:undecided, total.changed}
-      total.unsure != [] -> {:unknown, total.unsure}
+      total > ceiling and waiting == [] -> {:rises, total}
+      total > ceiling -> {:rises_at_least, total}
+      waiting != [] -> {:undecided, Enum.sort(waiting)}
+      unsure != [] -> {:unknown, Enum.sort(unsure)}
       true -> :holds
     end
   end
 
   @doc false
-  # Whether the calls certainly raise their callee's total above its ceiling.
-  @spec rise?(new()) :: boolean()
-  def rise?(%{verdict: {kind, _total}}), do: kind in [:rises, :rises_at_least]
-  def rise?(%{verdict: :holds}), do: false
+  @spec final?(new()) :: boolean()
+  def final?(%{verdict: verdict}),
+    do: not match?({kind, _files} when kind in [:undecided, :unknown], verdict)
 
   @doc false
-  # Each callee's total over the project: its tag's row and its call sites in `sites`. The committed
-  # rows stand in for the unrecorded files: in an umbrella, an app's compiler runs before the apps that
-  # depend on it are compiled.
-  @spec totals([String.t()], [Join.site()], Baseline.t(), gaps()) :: %{String.t() => total()}
-  def totals(callees, sites, %Baseline{rows: rows}, gaps) do
-    counted = Enum.frequencies_by(sites, &callee/1)
-    changed = Enum.group_by(gaps.changed, &callee/1, & &1.file)
-    unrecorded = MapSet.new(gaps.unrecorded)
-
-    assumed =
-      for {[file, _caller, callee] = key, count} <- rows,
-          file in unrecorded and not Join.tag_key?(key),
-          reduce: %{} do
-        assumed -> Map.update(assumed, callee, count, &(&1 + count))
-      end
-
-    Map.new(callees, fn callee ->
-      files = Map.get(changed, callee, [])
-
-      {callee,
-       %{
-         least: 1 + Map.get(counted, callee, 0) + Map.get(assumed, callee, 0),
-         more: length(files),
-         changed: files |> Enum.uniq() |> Enum.sort(),
-         unsure: Enum.sort(gaps.unsure)
-       }}
-    end)
-  end
+  # Whether the calls certainly raise their callee's total above its ceiling.
+  @spec rise?(new()) :: boolean()
+  def rise?(%{verdict: verdict}),
+    do: match?({kind, _total} when kind in [:rises, :rises_at_least], verdict)
 
   defp callee(%{callee_tag: tag}), do: Join.callee_name(tag.target)
 end

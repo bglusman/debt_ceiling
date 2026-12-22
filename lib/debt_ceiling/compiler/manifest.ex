@@ -5,23 +5,24 @@ defmodule DebtCeiling.Compiler.Manifest do
   #   * `files`: for each file the compile it saw last (so that it knows which files were just compiled)
   #     and the private definitions tagged in it;
   #   * `missing`: the files that had no call record, with their mtimes;
-  #   * `undecided`: the baseline keys of its new calls that files of apps compiled later decide, for
-  #     those apps to take up (see `DebtCeiling.Compiler.Check`);
+  #   * `undecided`: the baseline keys of its new calls that apps compiled later decide, each with
+  #     whether warnings were errors for the app (see `DebtCeiling.Compiler.Check`);
+  #   * `vm`: which Erlang VM wrote it, as only the same `mix` command takes up the undecided calls;
   #   * `diagnostics`: those of the last run, for editors.
   #
   # It is a cache: one that is missing, corrupt, of another shape or written by another package version
-  # reads as empty,
-  # and every file then counts as just compiled.
+  # reads as empty, and every file then counts as just compiled.
 
   alias DebtCeiling.{AtomicFile, Calls}
 
-  defstruct files: %{}, missing: %{}, undecided: [], diagnostics: []
+  defstruct files: %{}, missing: %{}, undecided: %{}, vm: nil, diagnostics: []
 
   @type file :: %{compiled_at: integer(), private_tags: [{pos_integer(), String.t()}]}
   @type t :: %__MODULE__{
           files: %{String.t() => file()},
           missing: %{String.t() => integer() | nil},
-          undecided: [[String.t()]],
+          undecided: %{[String.t()] => boolean()},
+          vm: integer() | nil,
           diagnostics: [Mix.Task.Compiler.Diagnostic.t()]
         }
 
@@ -53,15 +54,28 @@ defmodule DebtCeiling.Compiler.Manifest do
     Enum.sort(Map.keys(manifest)) == Enum.sort(Map.keys(%__MODULE__{})) and
       is_map(manifest.files) and Enum.all?(Map.values(manifest.files), &file?/1) and
       is_map(manifest.missing) and is_list(manifest.diagnostics) and
-      is_list(manifest.undecided) and Enum.all?(manifest.undecided, &match?([_ | _], &1))
+      is_map(manifest.undecided) and Enum.all?(manifest.undecided, &undecided?/1)
   end
 
   defp file?(%{compiled_at: _, private_tags: tags}), do: is_list(tags)
   defp file?(_other), do: false
 
+  defp undecided?({key, warnings_as_errors?}),
+    do: match?([_ | _], key) and is_boolean(warnings_as_errors?)
+
+  # When this VM started. The pid would not do: in a container each may have the same.
+  defp vm, do: :erlang.system_info(:start_time) + :erlang.time_offset()
+
+  @doc false
+  # Whether this VM wrote the manifest.
+  @spec this_vm?(t()) :: boolean()
+  def this_vm?(%__MODULE__{vm: vm}), do: vm == vm()
+
   @doc false
   @spec write(Path.t(), t()) :: :ok | {:error, String.t()}
   def write(path, %__MODULE__{} = manifest) do
+    manifest = %{manifest | vm: vm()}
+
     case File.mkdir_p(Path.dirname(path)) do
       :ok -> AtomicFile.write(path, :erlang.term_to_binary({@tag, Calls.version(), manifest}))
       {:error, reason} -> {:error, to_string(:file.format_error(reason))}

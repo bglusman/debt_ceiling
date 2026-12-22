@@ -25,8 +25,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
         Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.
 
   When as many calls went away elsewhere (a function was renamed, say), it says that the ceiling holds
-  instead. In an umbrella it may depend on an app that is compiled later: it says so, and that app's
-  compile decides. A tag that has no ceiling yet gets one message with the number of its call sites. The calls
+  instead. A tag that has no ceiling yet gets one message with the number of its call sites. The calls
   the baseline has get one line, for the files just compiled:
 
       debt: 12 known call sites of tagged code in files just compiled
@@ -72,7 +71,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       # The files stay as they were seen last, so those just compiled count as such next time.
       {:error, message} ->
-        kept = Map.take(Manifest.read(app.manifest), @kept)
+        kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
         problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
         kept |> Map.merge(problem) |> finish(app)
     end
