@@ -46,7 +46,7 @@ defmodule DebtCeiling.MixProject do
     [
       main: "readme",
       extras: ["README.md"],
-      source_ref: "v#{@version}"
+      source_ref: "elixir-v#{@version}"
     ]
   end
 end
