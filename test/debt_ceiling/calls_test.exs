@@ -53,6 +53,24 @@ defmodule DebtCeiling.CallsTest do
     end)
   end
 
+  describe "await/3" do
+    test "waits for records still being written, and gives up on those that never come", ctx do
+      late = record(ctx.root, "lib/a.ex", complete: false)
+
+      task =
+        Task.async(fn ->
+          Process.sleep(60)
+          Calls.write(ctx.calls, late)
+        end)
+
+      assert Calls.await(ctx.root, ["lib/b.ex", "lib/a.ex"], ctx.calls) ==
+               {%{"lib/a.ex" => late}, [{"lib/a.ex", :incomplete}, {"lib/b.ex", :missing}]}
+
+      assert Task.await(task) == :ok
+      assert Calls.await(ctx.root, [], ctx.calls) == {%{}, []}
+    end
+  end
+
   describe "write/2 and read_all/1" do
     test "a record round-trips, named by the SHA-256 of its path", ctx do
       record = record(ctx.root, "lib/a.ex")

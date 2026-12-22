@@ -64,6 +64,10 @@ defmodule DebtCeiling.Calls do
   # hold calls of another shape.
   @version Mix.Project.config()[:version]
 
+  # How long `await/3` waits: `@attempts` times `@pause` ms.
+  @attempts 15
+  @pause 20
+
   # A temporary file younger than this may belong to a compile still running.
   @temp_seconds 60
 
@@ -140,6 +144,24 @@ defmodule DebtCeiling.Calls do
   end
 
   @doc false
+  # `load/3` for files whose record is missing but may still be being written (see `stale/3`): looks
+  # again for a short while, until every file has a record.
+  @spec await(Path.t(), [String.t()], Path.t()) ::
+          {%{String.t() => t()}, [{String.t(), stale_reason()}]}
+  def await(root, files, calls_dir), do: await(root, files, calls_dir, @attempts)
+
+  defp await(_root, [], _calls_dir, _attempts), do: {%{}, []}
+  defp await(_root, files, _calls_dir, 0), do: {%{}, Enum.map(files, &{&1, :missing})}
+
+  defp await(root, files, calls_dir, attempts) do
+    Process.sleep(@pause)
+    {records, stale} = load(root, files, calls_dir)
+    {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
+    {late, still} = await(root, Enum.map(missing, &elem(&1, 0)), calls_dir, attempts - 1)
+    {Map.merge(records, late), Enum.sort(other ++ still)}
+  end
+
+  @doc false
   # Removes the records of `files` (relative to the root).
   @spec delete(Path.t(), [String.t()]) :: :ok
   def delete(calls_dir, files), do: Enum.each(files, &File.rm(record_path(calls_dir, &1)))
@@ -158,7 +180,7 @@ defmodule DebtCeiling.Calls do
   #
   # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
   # record. Straight after a compile in the same VM a record may thus still be missing for a moment:
-  # callers should check again briefly before they act on `:missing`.
+  # callers should check again (`await/3`) before they act on `:missing`.
   @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
   def stale(root, files, calls_dir), do: root |> load(files, calls_dir) |> elem(1)
 

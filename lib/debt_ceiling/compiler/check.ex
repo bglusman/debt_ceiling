@@ -29,10 +29,6 @@ defmodule DebtCeiling.Compiler.Check do
   @source DebtCeiling.Sources.DebtTags
   @default_rule :debt_calls
 
-  # How long to wait for records still being written: `@attempts` times `@pause` ms.
-  @attempts 15
-  @pause 20
-
   @doc false
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
   # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing` and
@@ -117,18 +113,8 @@ defmodule DebtCeiling.Compiler.Check do
             manifest.missing[file] != mtime(app, file),
           do: file
 
-    {late, still} = await(app, awaited, @attempts)
+    {late, still} = Calls.await(app.root, awaited, app.calls_dir)
     {Map.merge(records, late), Enum.reject(stale, fn {file, _} -> file in awaited end) ++ still}
-  end
-
-  defp await(_app, [], _attempts), do: {%{}, []}
-  defp await(_app, files, 0), do: {%{}, Enum.map(files, &{&1, :missing})}
-
-  defp await(app, files, attempts) do
-    Process.sleep(@pause)
-    {records, stale} = Calls.load(app.root, files, app.calls_dir)
-    {late, still} = await(app, for({file, :missing} <- stale, do: file), attempts - 1)
-    {Map.merge(records, late), Enum.reject(stale, &match?({_, :missing}, &1)) ++ still}
   end
 
   defp mtime(app, file) do
