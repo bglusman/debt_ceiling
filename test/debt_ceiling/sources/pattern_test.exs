@@ -197,8 +197,30 @@ defmodule DebtCeiling.Sources.PatternTest do
       """
 
       assert lines_in(dir, source, {:module, P04.Legacy}) == [7, 8, 8, 9]
-      assert lines_in(dir, source, {:module, :ets}) == [10, 11]
       assert lines_in(dir, source, {:module, P04.Named}) == []
+
+      # An Erlang module's name is an ordinary atom, so `apply(:ets, ...)` (line 11) is not counted.
+      assert lines_in(dir, source, {:module, :ets}) == [10]
+    end
+
+    test "an Erlang module counts only in remote calls and captures", %{tmp_dir: dir} do
+      source = """
+      defmodule P04 do
+        def a, do: :ets.new(:t, [])
+        def b, do: &:ets.insert/2
+        def c, do: [store: :ets]
+        def d(:ets), do: :ok
+        def e(x) do
+          case x do
+            :ets -> :ets.info(:t)
+          end
+        end
+        def f, do: apply(:ets, :new, [:t, []])
+        import :ets, only: [new: 2]
+      end
+      """
+
+      assert lines_in(dir, source, {:module, :ets}) == [2, 3, 8]
     end
   end
 

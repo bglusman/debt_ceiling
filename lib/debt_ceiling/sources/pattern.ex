@@ -11,9 +11,11 @@ defmodule DebtCeiling.Sources.Pattern do
       so with `:any` an unqualified call counts only when `only:` names it. Calls inside typespecs do
       not count.
     * `{:module, Module}` - each reference to the module (aliases expanded), including `import`, `use`,
-      typespecs and the module written as an atom (`apply(:ets, :new, [])`,
-      `:"Elixir.My.Mod"`), but not the `alias` line itself or a module's own name. A module held in a
-      variable (`apply(mod, :go, [])`) cannot be seen without running the code.
+      typespecs, remote calls and captures, but not the `alias` line itself or a module's own name.
+      An Elixir module written as an atom counts too (`apply(:"Elixir.My.Mod", :go, [])`); an Erlang
+      module's name is an ordinary atom (`store: :ets`), so it counts only in remote calls and
+      captures (`:ets.new(t, o)`, `&:ets.insert/2`). A module held in a variable
+      (`apply(mod, :go, [])`) cannot be seen without running the code.
     * `{:struct, Module}` - `%Module{}` construction, match or update. Structs inside typespecs do
       not count: a type is not a runtime use.
     * `{:attribute, :name}` - each `@name`, set or read.
@@ -213,22 +215,32 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp capture(node), do: node
 
-  # How many findings `node` is. A module pattern also counts the bare module atoms among a node's
-  # arguments (`apply(:ets, :new, [])`, `mod = :"Elixir.My.Mod"`), at that node's line.
-  defp occurrences({:module, mod} = pattern, node, env),
-    do: if(matches?(pattern, node, env), do: 1, else: 0) + bare_atoms(mod, node)
+  # How many findings `node` is. A module pattern also counts a remote call on the module written
+  # as an atom (`:ets.new(t, o)`, `&:ets.insert/2`) and, for an Elixir module, its atom among a
+  # node's arguments (`apply(:"Elixir.My.Mod", :go, [])`), at that node's line. An Erlang module's
+  # name is an ordinary atom (`store: :ets`), so only its remote calls count.
+  defp occurrences({:module, mod} = pattern, node, env) do
+    bare = if elixir_module?(mod), do: bare_atoms(mod, node), else: call_target(mod, node)
+    if(matches?(pattern, node, env), do: 1, else: 0) + bare
+  end
 
   defp occurrences(pattern, node, env), do: if(matches?(pattern, node, env), do: 1, else: 0)
 
-  # The `alias` line is not a use, nor a module's own name; a remote call counts its target, not the
-  # function name; an alias's parts are not atoms of their own.
+  defp elixir_module?(mod), do: String.starts_with?(Atom.to_string(mod), "Elixir.")
+
+  # A remote call counts its target, not the function name.
+  defp call_target(mod, {:., _, [target, fun]}) when is_atom(fun), do: atoms_in(mod, target)
+  defp call_target(_mod, _node), do: 0
+
+  # The `alias` line is not a use, nor a module's own name; an alias's parts are not atoms of their
+  # own.
   defp bare_atoms(_mod, {:alias, _, _}), do: 0
   defp bare_atoms(_mod, {:__aliases__, _, _}), do: 0
 
   defp bare_atoms(mod, {kind, _, [_name | rest]}) when kind in [:defmodule, :defprotocol],
     do: atoms_in(mod, rest)
 
-  defp bare_atoms(mod, {:., _, [target, fun]}) when is_atom(fun), do: atoms_in(mod, target)
+  defp bare_atoms(mod, {:., _, _} = node), do: call_target(mod, node)
 
   defp bare_atoms(mod, {_form, meta, args}) when is_list(meta) and is_list(args),
     do: atoms_in(mod, args)

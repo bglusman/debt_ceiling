@@ -108,8 +108,9 @@ compiled, and aliases and imports are resolved.
     # name, a list, or :any, and optionally an arity.
     config_reads: [pattern: {:call, Application, [:get_env, :fetch_env]}],
     sleeps: [pattern: {:call, Process, :sleep, 1}, tier: :reviewed],
-    # Each reference to a module, aliases expanded, the module written as an atom included (not the
-    # alias line itself; a module held in a variable cannot be seen).
+    # Each reference to a module, aliases expanded (not the alias line itself). An Elixir module
+    # written as an atom counts; an Erlang module (:ets) counts only in calls and captures. A module
+    # held in a variable cannot be seen.
     legacy_client: [pattern: {:module, MyApp.LegacyClient}],
     # %Module{} construction, match or update.
     raw_uris: [pattern: {:struct, URI}],
