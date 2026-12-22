@@ -51,7 +51,7 @@ defmodule DebtCeiling.Sources.RegexTest do
   test "explain/1 names the regex, the files read, where it is allowed and the marker" do
     {:ok, opts} =
       Source.validate_opts(
-        regex: "ecom_api\\.",
+        regex: "warehouse\\.",
         glob: "**/*.sql",
         allowed_in: ["priv/legacy/**"],
         exempt_marker: "-- seam:"
@@ -59,7 +59,7 @@ defmodule DebtCeiling.Sources.RegexTest do
 
     assert Source.explain(opts) ==
              """
-             Counts each match of ~r/ecom_api\\./u in files matching **/*.sql under the rule's \
+             Counts each match of ~r/warehouse\\./u in files matching **/*.sql under the rule's \
              paths (one finding per match, at the line where it starts).
              Not counted in: priv/legacy/**
              Exempt: a match on a line that contains "-- seam:", or on the line after a line \
