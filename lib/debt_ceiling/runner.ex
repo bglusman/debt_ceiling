@@ -21,8 +21,9 @@ defmodule DebtCeiling.Runner do
   A ceiling rule with `group_by:` applies all of this to each group (each value of that key column)
   on its own: a group whose total rose is a violation even when the rule's total did not, so a local
   run writes nothing for the rule; a group the committed baseline lacks is seeded by a local run, and
-  under `:check` it fails the rule, as does a group whose committed total is above its count. A finding
-  key without the column fails the rule like a failing source.
+  under `:check` it fails the rule, as does a group whose committed total is above its count, or
+  committed rows without the column. A base baseline with rows without the column is compared on the
+  rule's total. A finding key without the column fails the rule like a failing source.
 
   In `:local` and `:check` modes a baseline with merge conflict markers, or one that does not parse,
   fails its rule whatever the tier. A source that fails is a violation at the rule's tier, with its

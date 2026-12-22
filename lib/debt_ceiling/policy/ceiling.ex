@@ -5,8 +5,9 @@ defmodule DebtCeiling.Policy.Ceiling do
   # The count is checked against the committed baseline and, when a base total is known, against the base
   # branch, so raising the committed file to match a rise does not hide it.
   #
-  # With `group_by: column`, each value of that key column is a group with its own total, judged the same
-  # way on both sides: a call moved from one group to another is a rise, a move within a group is not.
+  # With `group_by: column`, each value of that key column is a group with its own total, judged the
+  # same way on both sides: a call moved from one group to another is a rise, a move within a group is
+  # not.
 
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier
@@ -31,9 +32,9 @@ defmodule DebtCeiling.Policy.Ceiling do
 
   A rule with `group_by:` is judged per group (see `DebtCeiling.Outcome`): a group above its committed
   or base total is a violation, and one either side lacks is new, not a violation. A base given as a
-  total is compared with the rule's total, its rows being unknown. Baseline rows without the group
-  column belong to no group. Call `check_keys/2` first: a finding key without the column is not counted
-  in any group.
+  total is compared with the rule's total, its rows being unknown, and so is a base baseline with any
+  row too short for the group column. Committed rows without the group column belong to no group.
+  Call `check_keys/2` first: a finding key without the column is not counted in any group.
   """
   @spec evaluate(
           Rule.t(),
@@ -150,11 +151,20 @@ defmodule DebtCeiling.Policy.Ceiling do
     counted_groups = groups(counted, column)
     committed_groups = if committed == :missing, do: nil, else: groups(committed, column)
 
-    # A base without rows (none consulted, a new rule, or a bare total) is judged on the rule's total.
+    # A base without rows (none consulted, a new rule, or a bare total) is judged on the rule's total,
+    # and so is one with a row too short for the column (say, from before the rule was grouped): its
+    # groups are unknown, and ignoring the short rows would let their debt return as a new group.
     {base_total, base_groups, rule_base_notes, rule_base_violation?} =
       case base do
         %Baseline{} ->
-          {Baseline.total(base), groups(base, column), [], false}
+          if short_rows?(base, column) do
+            {base_total, _rose, notes, violation?} =
+              judge_base(Baseline.total(base), counted, total)
+
+            {base_total, nil, notes, violation?}
+          else
+            {Baseline.total(base), groups(base, column), [], false}
+          end
 
         other ->
           {base_total, _rose, notes, violation?} = judge_base(other, counted, total)
@@ -204,6 +214,12 @@ defmodule DebtCeiling.Policy.Ceiling do
       notes: committed_notes ++ rule_base_notes ++ base_notes
     }
   end
+
+  @doc false
+  # Whether `baseline` has a row whose key is too short for the group column.
+  @spec short_rows?(Baseline.t(), non_neg_integer()) :: boolean()
+  def short_rows?(%Baseline{rows: rows}, column),
+    do: Enum.any?(rows, fn {key, _count} -> length(key) <= column end)
 
   # `%{group => rows}` for the rows that have the group column.
   defp groups(%Baseline{rows: rows}, column) do

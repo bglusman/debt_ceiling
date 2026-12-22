@@ -14,8 +14,10 @@ defmodule DebtCeiling.Runner.CeilingTest do
     %{repo: repo}
   end
 
+  # `group_by: nil` configures the rule ungrouped.
   defp config(repo, spec) do
     spec = Keyword.merge([source: StubSource, group_by: 1], spec)
+    spec = if spec[:group_by] == nil, do: Keyword.delete(spec, :group_by), else: spec
     GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: [debt: spec]], limit: :infinity))
   end
 
@@ -241,6 +243,21 @@ defmodule DebtCeiling.Runner.CeilingTest do
       assert notes == ["B rose from 1 to 2 against the committed baseline", fall("A")]
     end
 
+    test "committed rows too short for the group column are an uncommitted fall", %{repo: repo} do
+      config(repo, [])
+      stub(repo, %{{"lib/a.ex", "A"} => 1})
+      baseline(repo, %{{"lib/a.ex", "A"} => 1, ["lib/old.ex"] => 4})
+
+      {_report, out} = run!(repo, mode: :check)
+
+      assert %Outcome{status: :fail, violation: false} = out
+      assert out.notes == ["uncommitted fall: run mix debt_ceiling and commit #{@path}"]
+
+      # A local run rewrites the file without them, and --check then passes.
+      assert {%Report{written: [{:debt, 5, 1}]}, _} = run!(repo, mode: :local)
+      assert {_report, %Outcome{status: :pass, notes: []}} = run!(repo, mode: :check)
+    end
+
     test "no committed baseline is the rule's note, not one per group", %{repo: repo} do
       config(repo, [])
       stub(repo, %{{"lib/a.ex", "A"} => 1, {"lib/a.ex", "B"} => 1})
@@ -320,6 +337,29 @@ defmodule DebtCeiling.Runner.CeilingTest do
       assert %Outcome{status: :fail, violation: true} = out
       assert out.rose == [{call, 0, 1}]
       assert out.notes == ["P.f/1 rose from 1 to 2 against the base branch"]
+      assert Report.exit_status(report) == 1
+    end
+
+    test "a base baseline without the group column is compared on the rule's total", %{
+      repo: repo
+    } do
+      # main had the rule ungrouped, with one-column rows; the branch groups it and adds calls.
+      config(repo, group_by: nil)
+      baseline(repo, %{["lib/a.ex"] => 1})
+      stub(repo, %{["lib/a.ex"] => 1})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      config(repo, [])
+      stub(repo, %{{"lib/a.ex", "A"} => 5})
+      baseline(repo, %{{"lib/a.ex", "A"} => 5})
+      GitRepo.commit(repo, "group the rule")
+
+      {report, out} = run!(repo, mode: :check, base: "main")
+
+      assert %Outcome{status: :fail, violation: true, base_total: 1} = out
+      assert out.notes == ["rose from 1 to 5 against the base branch"]
+      assert [%{group: "A", base_total: nil, status: :pass}] = out.groups
+      assert report.lifecycle.changed_rules == [:debt]
       assert Report.exit_status(report) == 1
     end
 

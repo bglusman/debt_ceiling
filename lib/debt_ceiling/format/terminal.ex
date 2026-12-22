@@ -4,8 +4,9 @@ defmodule DebtCeiling.Format.Terminal do
 
   Order: report notes and the rule lifecycle, then outcomes by status (`:fail`, `:review`, `:pass`) and
   rule name. A violation (a rise, or new ledger findings) shows the keys that rose and the rule's
-  message. A grouped ceiling lists its groups that rose or are new, whatever its status. The baselines the run wrote are not rendered here (the Mix task prints them); the JSON
-  report carries them. Output never depends on the terminal width.
+  message. A grouped ceiling lists its groups that rose or are new, whatever its status, in place of
+  their `new <group>: <total>` notes. The baselines the run wrote are not rendered here (the Mix task
+  prints them); the JSON report carries them. Output never depends on the terminal width.
   """
 
   alias DebtCeiling.{Finding, Outcome, Report}
@@ -65,7 +66,7 @@ defmodule DebtCeiling.Format.Terminal do
       Enum.map(o.new, &finding("+", &1)) ++
       Enum.map(o.resolved, &finding("-", &1)) ++
       signal_findings(o) ++
-      Enum.map(o.notes, &"  note: #{oneline(&1)}") ++
+      Enum.map(notes(o), &"  note: #{oneline(&1)}") ++
       message(o, rules, violation?)
   end
 
@@ -99,6 +100,14 @@ defmodule DebtCeiling.Format.Terminal do
       |> Enum.map_join(", ", fn {k, v} -> "#{k} #{v}" end)
 
     if extras == "", do: "#{total}", else: "#{total} (#{extras})"
+  end
+
+  # A new group's line says what its `new <group>: <total>` note says.
+  defp notes(%Outcome{groups: groups, notes: notes}) do
+    shown =
+      for g <- groups, g.status == :new, into: MapSet.new(), do: "new #{g.group}: #{g.total}"
+
+    Enum.reject(notes, &MapSet.member?(shown, &1))
   end
 
   # A grouped ceiling's groups that rose or are new.

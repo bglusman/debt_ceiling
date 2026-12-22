@@ -292,8 +292,11 @@ defmodule DebtCeiling.Format.TerminalTest do
       ]
     }
 
-    out = text(report(outcomes: [o]))
+    out = text(report(outcomes: [%{o | notes: ["new C: 6", "new rule: 9"]}]))
     assert out =~ "\n  rose B: 2 (baseline 1, base 1)\n"
+    # The group line says it; the note stays in the JSON.
+    refute out =~ "note: new C: 6"
+    assert out =~ "note: new rule: 9"
     assert out =~ "\n  new C: 6 (baseline 4)\n"
     refute out =~ " A: "
     refute out =~ " D: "

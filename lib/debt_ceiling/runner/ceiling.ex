@@ -140,12 +140,17 @@ defmodule DebtCeiling.Runner.Ceiling do
     end
   end
 
-  # A grouped rule's committed file is judged per group: a fall, or a counted group it lacks.
+  # A grouped rule's committed file is judged per group: a fall, or a counted group it lacks. Rows
+  # too short for the group column are in no group, so they are a fall of their own (a local run
+  # drops them).
   defp committed_problems(rule, outcome, old) do
-    if Keyword.get(rule.opts, :group_by) == nil do
-      if Baseline.total(old) > outcome.total, do: [fall_message(rule.name)], else: []
-    else
-      for g <- outcome.groups, note = group_problem(rule.name, g), do: note
+    case Keyword.get(rule.opts, :group_by) do
+      nil ->
+        if Baseline.total(old) > outcome.total, do: [fall_message(rule.name)], else: []
+
+      column ->
+        short = if CeilingPolicy.short_rows?(old, column), do: [fall_message(rule.name)], else: []
+        short ++ for g <- outcome.groups, note = group_problem(rule.name, g), do: note
     end
   end
 

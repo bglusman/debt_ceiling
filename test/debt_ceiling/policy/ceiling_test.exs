@@ -394,6 +394,32 @@ defmodule DebtCeiling.Policy.CeilingTest do
       assert out.groups == [group("A", 3, 3, nil, :pass)]
     end
 
+    test "a base with rows too short for the group column is judged on the rule's total" do
+      counts = %{{"a", "A"} => 5}
+      base = %Baseline{rule: :r, rows: %{["a"] => 1}}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :fail, violation: true, base_total: 1, rose: []} = out
+      assert out.notes == ["rose from 1 to 5 against the base branch"]
+      assert out.groups == [group("A", 5, 5, nil, :pass)]
+    end
+
+    test "a base with some short rows is judged on the rule's total, not per group" do
+      # Per group, B would be new; on the rule's total, 3 rose to 4.
+      counts = %{{"a", "A"} => 1, {"a", "B"} => 3}
+      base = %Baseline{rule: :r, rows: %{["a"] => 2, ["a", "A"] => 1}}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :fail, violation: true, base_total: 3} = out
+      assert out.notes == ["rose from 3 to 4 against the base branch"]
+      assert out.groups == [group("A", 1, 1, nil, :pass), group("B", 3, 3, nil, :pass)]
+
+      equal =
+        Ceiling.evaluate(grouped(), calls(%{{"a", "B"} => 3}), rows(%{{"a", "B"} => 3}), base)
+
+      assert %Outcome{status: :pass, violation: false, notes: []} = equal
+    end
+
     test "a baseline row without the group column belongs to no group" do
       committed = %Baseline{rule: :r, rows: %{["a"] => 5, ["a", "A"] => 1}}
 
