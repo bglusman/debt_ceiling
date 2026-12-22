@@ -77,7 +77,8 @@ fall to zero. The default paths may be missing.
 ### Rules
 
 A rule is a name and a keyword list. The name becomes the baseline file's name, so it is made of ASCII
-letters, digits, `_`, `.` and `-`, does not start with `.` or `-`, and appears once in `rules:`.
+letters, digits, `_`, `.` and `-`, does not start with `.` or `-`, and appears once in `rules:`. Two
+names may not differ only in case (`alpha` and `Alpha` would share a file on macOS and Windows).
 
 Keys every rule takes:
 

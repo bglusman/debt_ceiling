@@ -294,6 +294,26 @@ defmodule DebtCeiling.ConfigTest do
       assert {:error, msg} = Config.from_keyword([rules: rules], dir)
       assert msg =~ "rule :a is defined more than once"
     end
+
+    test "names that differ only in case are an error naming both", %{tmp_dir: dir} do
+      rules = [
+        alpha: [source: TestSource],
+        beta: [source: TestSource],
+        Alpha: [source: TestSource]
+      ]
+
+      assert Config.from_keyword([rules: rules], dir) ==
+               {:error,
+                "rules :alpha and :Alpha differ only in case; their baseline files would be " <>
+                  "the same file on a case-insensitive file system"}
+    end
+
+    test "a disabled rule does not collide in case", %{tmp_dir: dir} do
+      rules = [alpha: [source: TestSource], Alpha: false]
+
+      assert {:ok, %Config{rules: [%Rule{name: :alpha}]}} =
+               Config.from_keyword([rules: rules], dir)
+    end
   end
 
   describe "policy options" do

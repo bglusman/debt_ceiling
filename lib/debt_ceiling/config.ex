@@ -17,7 +17,8 @@ defmodule DebtCeiling.Config do
 
   A rule from a pack can be overridden by giving a rule of the same name, or disabled by setting it to
   `false` (`rules: [some_rule: false]`). A name may appear once in `rules:`, and is made of ASCII
-  letters, digits, `_`, `.` and `-`, not starting with `.` or `-` (it names the baseline file).
+  letters, digits, `_`, `.` and `-`, not starting with `.` or `-` (it names the baseline file); two
+  names may not differ only in case.
 
   Ledger rules also take `scope:` (`:all`, the default, or `:changed`) and `count_changed:` (a
   boolean), whatever their source; other policies refuse them.
@@ -237,8 +238,25 @@ defmodule DebtCeiling.Config do
           List.keystore(acc, name, 0, {name, spec})
         end)
 
-      {:ok, Enum.reject(merged, fn {_name, spec} -> spec == false end)}
+      enabled = Enum.reject(merged, fn {_name, spec} -> spec == false end)
+      with :ok <- check_case_unique(enabled), do: {:ok, enabled}
     end
+  end
+
+  # A rule's name is its baseline's file name, and macOS and Windows file systems ignore case.
+  defp check_case_unique(specs) do
+    specs
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.group_by(&String.downcase(Atom.to_string(&1)))
+    |> Enum.find_value(:ok, fn
+      {_lower, [first, second | _]} ->
+        {:error,
+         "rules #{inspect(first)} and #{inspect(second)} differ only in case; their baseline " <>
+           "files would be the same file on a case-insensitive file system"}
+
+      _ ->
+        nil
+    end)
   end
 
   defp check_unique(rules) do
