@@ -260,12 +260,11 @@ defmodule DebtCeiling.Format.JSONTest do
     scalar =
       one_of([string(:utf8), string(0..127), integer(), float(), boolean(), constant(nil)])
 
-    value =
-      tree(scalar, fn inner ->
-        one_of([list_of(inner), map_of(string(:utf8), inner)])
-      end)
+    # Not `map_of/2`: it gives up when a small size yields too few distinct keys.
+    object = fn value -> {string(:utf8), value} |> list_of() |> map(&Map.new/1) end
+    value = tree(scalar, fn inner -> one_of([list_of(inner), object.(inner)]) end)
 
-    check all(data <- map_of(string(:utf8), value)) do
+    check all(data <- object.(value)) do
       f = finding("lib/n.ex", data: data)
       o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
       [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
