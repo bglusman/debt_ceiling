@@ -1,0 +1,382 @@
+defmodule Mix.Tasks.DebtCeiling.InstallTest do
+  use ExUnit.Case, async: true
+
+  import Igniter.Test
+
+  alias DebtCeiling.{Config, Runner}
+
+  @workflow ".github/workflows/debt_ceiling.yml"
+  @compilers "if(Mix.env() in [:dev, :test], do: [:debt_ceiling], else: [])"
+  @tracers "if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])"
+
+  defp install(files \\ %{}, argv \\ []) do
+    [files: files] |> test_project() |> Igniter.compose_task("debt_ceiling.install", argv)
+  end
+
+  defp content(igniter, path),
+    do: igniter.rewrite |> Rewrite.source!(path) |> Rewrite.Source.get(:content)
+
+  # With one space for each run of white space: where the formatter breaks a line is not the point.
+  defp flat(igniter, path), do: igniter |> content(path) |> String.replace(~r/\s+/, " ")
+
+  defp mix_exs(project, functions \\ "") do
+    """
+    defmodule Test.MixProject do
+      use Mix.Project
+
+      def project do
+        [
+          app: :test,
+          version: "0.1.0",
+          deps: deps()#{project}
+        ]
+      end
+
+      defp deps do
+        [
+          {:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false}
+        ]
+      end
+    #{functions}
+    end
+    """
+  end
+
+  defp umbrella(apps, root \\ "") do
+    root = """
+    defmodule Umbrella.MixProject do
+      use Mix.Project
+
+      def project do
+        [apps_path: "apps", version: "0.1.0", deps: deps()#{root}]
+      end
+
+      defp deps do
+        [{:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false}]
+      end
+    end
+    """
+
+    apps
+    |> Map.new(fn {name, mix_exs} -> {"apps/#{name}/mix.exs", mix_exs} end)
+    |> Map.put("mix.exs", root)
+  end
+
+  defp app(name, project, deps \\ "[]") do
+    """
+    defmodule #{name}.MixProject do
+      use Mix.Project
+
+      def project do
+        [
+          app: :#{String.downcase(name)},
+          version: "0.1.0",
+          build_path: "../../_build",
+          deps_path: "../../deps",
+          lockfile: "../../mix.lock",
+          deps: deps()#{project}
+        ]
+      end
+
+      defp deps do
+        #{deps}
+      end
+    end
+    """
+  end
+
+  test "is a dev and test dependency that is not started" do
+    info = Mix.Tasks.DebtCeiling.Install.info([], nil)
+    assert info.only == [:dev, :test]
+    assert info.dep_opts == [runtime: false]
+  end
+
+  describe "a new project" do
+    test "gets a config, the compiler and the tracer, and its baselines" do
+      igniter = install()
+
+      assert_creates(igniter, ".debt_ceiling.exs")
+      assert_has_task(igniter, "debt_ceiling", [])
+
+      mix = flat(igniter, "mix.exs")
+      assert mix =~ "compilers: Mix.compilers() ++ #{@compilers}"
+      assert mix =~ "elixirc_options: [ tracers: #{@tracers} ]"
+
+      assert_has_notice(
+        igniter,
+        "Now commit mix.exs, mix.lock, .debt_ceiling/, .debt_ceiling.exs."
+      )
+    end
+
+    test "gets a config that loads, with no debt in a new project's code" do
+      text = content(install(), ".debt_ceiling.exs")
+      assert {:ok, keyword} = Config.eval_string(text, ".debt_ceiling.exs")
+      assert {:ok, config} = Config.from_keyword(keyword, "/nowhere")
+
+      assert Enum.map(config.rules, &{&1.name, &1.tier}) == [
+               config_reads: :reviewed,
+               sleeps: :reviewed,
+               runtime_atoms: :hard,
+               io_inspects: :hard,
+               dbg_calls: :hard,
+               todos: :reviewed
+             ]
+    end
+
+    test "gets rules that count what they are for" do
+      %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
+      File.mkdir_p!(Path.join(dir, "lib"))
+      File.write!(Path.join(dir, ".debt_ceiling.exs"), content(install(), ".debt_ceiling.exs"))
+
+      File.write!(Path.join(dir, "lib/debt.ex"), """
+      defmodule Debt do
+        def config, do: Application.get_env(:debt, :url) || Application.fetch_env!(:debt, :uri)
+        # TODO: remove
+        def wait, do: Process.sleep(100)
+        def atom(text), do: text |> String.to_atom() |> IO.inspect(label: "atom")
+        def show(value), do: value |> dbg() |> then(&dbg(&1))
+      end
+      """)
+
+      assert {:ok, report} = Runner.run(dir)
+
+      assert Map.new(report.outcomes, &{&1.rule, &1.total}) == %{
+               config_reads: 2,
+               sleeps: 1,
+               runtime_atoms: 1,
+               io_inspects: 1,
+               dbg_calls: 2,
+               todos: 1
+             }
+    end
+
+    test "is told how to check pull requests, and gets no workflow" do
+      igniter = install()
+      refute_creates(igniter, @workflow)
+      assert_has_notice(igniter, &(&1 =~ "there is no .github directory (`--ci` writes one"))
+    end
+
+    test "is unchanged by a second run" do
+      igniter = %{".github/dependabot.yml" => "version: 2\n"} |> install() |> apply_igniter!()
+      again = Igniter.compose_task(igniter, "debt_ceiling.install", [])
+
+      assert_unchanged(again)
+      assert again.tasks == []
+      assert again.warnings == []
+      assert_has_notice(again, &(&1 =~ "Kept your .debt_ceiling.exs"))
+      assert_has_notice(again, "Kept your #{@workflow}.")
+      refute Enum.any?(again.notices, &(&1 =~ "commit"))
+    end
+  end
+
+  describe "an existing .debt_ceiling.exs" do
+    test "is left alone, whatever is in it" do
+      for text <- ["[rules: []]\n", "[ not elixir"] do
+        igniter = install(%{".debt_ceiling.exs" => text})
+        assert apply_igniter!(igniter).assigns.test_files[".debt_ceiling.exs"] == text
+        assert igniter.tasks == []
+        assert_has_notice(igniter, &(&1 =~ "Kept your .debt_ceiling.exs"))
+      end
+    end
+  end
+
+  describe "an existing mix.exs" do
+    test "keeps its compilers, options and tracers" do
+      mix =
+        %{
+          "mix.exs" =>
+            mix_exs("""
+            ,
+                  compilers: [:boundary, :phoenix_live_view] ++ Mix.compilers(),
+                  elixirc_options: [warnings_as_errors: true, tracers: [My.Tracer]]
+            """)
+        }
+        |> install()
+        |> flat("mix.exs")
+
+      assert mix =~ "[:boundary, :phoenix_live_view] ++ Mix.compilers() ++ #{@compilers}"
+      assert mix =~ "[ warnings_as_errors: true, tracers: [My.Tracer] ++ #{@tracers} ]"
+    end
+
+    test "uses the environments the dependency is installed in" do
+      mix_exs = String.replace(mix_exs(""), "only: [:dev, :test]", "only: :test")
+
+      igniter = install(%{"mix.exs" => mix_exs}, ["--ci"])
+      assert flat(igniter, "mix.exs") =~ "if(Mix.env() in [:test], do: [:debt_ceiling], else: [])"
+    end
+
+    test "is left alone, with what to add, when its options are computed" do
+      mix_exs = mix_exs(",\n      elixirc_options: options()", "  defp options, do: []")
+      igniter = install(%{"mix.exs" => mix_exs})
+
+      assert_unchanged(igniter, "mix.exs")
+
+      assert_has_warning(igniter, fn warning ->
+        warning =~ "mix.exs was not changed" and
+          warning =~ "compilers: Mix.compilers() ++ #{@compilers}," and
+          warning =~ "tracers: #{@tracers}"
+      end)
+
+      # The rest of the installation does not depend on it.
+      assert_creates(igniter, ".debt_ceiling.exs")
+    end
+
+    test "is left alone when the project compiles without docs, which the compiler refuses" do
+      igniter = install(%{"mix.exs" => mix_exs(",\n      elixirc_options: [docs: false]")})
+      assert_unchanged(igniter, "mix.exs")
+      assert_has_warning(igniter, &(&1 =~ "it has `docs: false`"))
+    end
+  end
+
+  describe "an umbrella" do
+    test "gets one config, and each app the compiler, the tracer and the dependency" do
+      files =
+        umbrella(%{
+          "a" => app("A", ""),
+          "b" =>
+            app(
+              "B",
+              ",\n      compilers: [:boundary] ++ Mix.compilers()",
+              "[{:a, in_umbrella: true}]"
+            )
+        })
+
+      igniter = install(files)
+
+      assert_creates(igniter, ".debt_ceiling.exs")
+      assert_unchanged(igniter, "mix.exs")
+
+      for name <- ["a", "b"] do
+        mix = flat(igniter, "apps/#{name}/mix.exs")
+        assert mix =~ "Mix.compilers() ++ #{@compilers}"
+        assert mix =~ "tracers: #{@tracers}"
+        assert mix =~ ~s({:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false})
+      end
+
+      assert flat(igniter, "apps/b/mix.exs") =~ "[:boundary] ++ Mix.compilers()"
+      assert flat(igniter, "apps/b/mix.exs") =~ "{:a, in_umbrella: true}"
+
+      assert_has_notice(igniter, &(&1 =~ "apps/a/mix.exs, apps/b/mix.exs"))
+      again = igniter |> apply_igniter!() |> Igniter.compose_task("debt_ceiling.install", [])
+      assert_unchanged(again)
+    end
+
+    test "gives an app the path of a dependency by path" do
+      files =
+        %{"a" => app("A", "")}
+        |> umbrella()
+        |> Map.update!("mix.exs", &String.replace(&1, ~s("~> 0.1"), ~s(path: "../dc")))
+
+      assert flat(install(files), "apps/a/mix.exs") =~ ~s({:debt_ceiling, path: "../../../dc",)
+    end
+
+    test "changes nothing in an app it cannot edit whole" do
+      files = umbrella(%{"a" => app("A", "", "[] ++ other()"), "b" => app("B", "")})
+      igniter = install(files)
+
+      assert_unchanged(igniter, "apps/a/mix.exs")
+      assert flat(igniter, "apps/b/mix.exs") =~ @compilers
+
+      assert_has_warning(igniter, fn warning ->
+        warning =~ "apps/a/mix.exs was not changed" and
+          warning =~ ~s({:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false})
+      end)
+    end
+
+    test "uses each app's own environments for the dependency" do
+      dep = ~s([{:debt_ceiling, "~> 0.1", only: :test, runtime: false}])
+      igniter = install(umbrella(%{"a" => app("A", "", dep), "b" => app("B", "")}))
+      assert flat(igniter, "apps/a/mix.exs") =~ "Mix.env() in [:test], do: [:debt_ceiling]"
+      assert flat(igniter, "apps/b/mix.exs") =~ @compilers
+    end
+
+    test "has no app changed when the root does not say which dependency, or which apps" do
+      apps = %{"a" => app("A", "")}
+
+      for {from, to} <- [
+            {"deps: deps()", "deps: deps() ++ more()"},
+            {~s(apps_path: "apps"), "apps_path: apps()"}
+          ] do
+        files = apps |> umbrella() |> Map.update!("mix.exs", &String.replace(&1, from, to))
+        igniter = install(files)
+        assert_unchanged(igniter, "apps/a/mix.exs")
+        assert_unchanged(igniter, "mix.exs")
+        assert_has_warning(igniter, &(&1 =~ "No app's mix.exs was changed"))
+      end
+    end
+
+    test "without apps gets the config" do
+      igniter = install(umbrella(%{}))
+      assert_creates(igniter, ".debt_ceiling.exs")
+      assert_unchanged(igniter, "mix.exs")
+    end
+
+    test "is not installed from one of its apps" do
+      igniter = install(%{"mix.exs" => app("A", "")})
+
+      assert [issue] = igniter.issues
+      assert issue =~ "Run `mix igniter.install debt_ceiling` at the umbrella's root"
+      refute_creates(igniter, ".debt_ceiling.exs")
+    end
+  end
+
+  describe "the workflow" do
+    @github %{".github/dependabot.yml" => "version: 2\n"}
+
+    test "is written to a project with a .github directory, or with --ci" do
+      for {files, argv} <- [{@github, []}, {%{}, ["--ci"]}] do
+        text = files |> install(argv) |> assert_creates(@workflow) |> content(@workflow)
+
+        assert text =~ "on:\n  pull_request:\n"
+        assert text =~ "permissions:\n  contents: read\n"
+        assert text =~ "fetch-depth: 0\n"
+        assert text =~ "MIX_ENV: test\n"
+        assert text =~ ~s(run: mix debt_ceiling --check --base "origin/$BASE"\n)
+        assert text =~ "BASE: ${{ github.base_ref }}\n"
+        # Only the environment takes a value from the event, never a script.
+        refute text =~ ~r/run:.*\$\{\{/
+      end
+    end
+
+    test "is not written with --no-ci" do
+      igniter = install(@github, ["--no-ci"])
+      refute_creates(igniter, @workflow)
+      refute Enum.any?(igniter.notices, &(&1 =~ "workflow"))
+    end
+
+    test "is left alone when there is one" do
+      igniter = install(%{@workflow => "name: Mine\n"}, ["--ci"])
+      assert_unchanged(igniter, @workflow)
+      assert_has_notice(igniter, "Kept your #{@workflow}.")
+    end
+
+    test "uses the project's versions, of a version file or another workflow" do
+      files = Map.put(@github, ".tool-versions", "erlang 27.2\nelixir 1.18.2-otp-27\n")
+      text = files |> install() |> content(@workflow)
+      assert text =~ ~s(# From .tool-versions.\n          elixir-version: "1.18"\n)
+      assert text =~ ~s(otp-version: "27"\n)
+
+      ci =
+        "      - uses: erlef/setup-beam@v1\n        with:\n          elixir-version: '1.19.1'\n"
+
+      files = %{".github/workflows/ci.yml" => ci <> "          otp-version: 28\n"}
+
+      text =
+        [files: files]
+        |> test_project()
+        # A test project's globs do not see directories with a dot; a real one's do.
+        |> Igniter.include_existing_file(".github/workflows/ci.yml")
+        |> Igniter.compose_task("debt_ceiling.install", [])
+        |> content(@workflow)
+
+      assert text =~ ~s(# From .github/workflows/ci.yml.\n          elixir-version: "1.19.1"\n)
+      assert text =~ ~s(otp-version: "28"\n)
+    end
+
+    test "runs in an environment that has the dependency" do
+      mix_exs = String.replace(mix_exs(""), "only: [:dev, :test]", "only: [:dev]")
+      text = %{"mix.exs" => mix_exs} |> install(["--ci"]) |> content(@workflow)
+      assert text =~ "MIX_ENV: dev\n"
+    end
+  end
+end

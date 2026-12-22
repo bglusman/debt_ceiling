@@ -7,4 +7,16 @@ defmodule DebtCeiling.ReleaseTest do
     config = Mix.Project.config()
     assert config[:docs][:source_ref] == "elixir-v" <> config[:version]
   end
+
+  test "igniter, which is optional, is the only dependency of the package" do
+    published = for dep <- Mix.Project.config()[:deps], opts = options(dep), !opts[:only], do: dep
+    assert [{:igniter, _, [optional: true]}] = published
+  end
+
+  test "the package has the installer's templates" do
+    assert "priv" in Mix.Project.config()[:package][:files]
+  end
+
+  defp options({_name, _requirement, options}), do: options
+  defp options({_name, _requirement}), do: []
 end

@@ -30,9 +30,10 @@ defmodule DebtCeiling.MixProject do
   defp deps do
     [
       {:stream_data, "~> 1.1", only: :test},
-      # Reads the JSON report in tests: Elixir's own JSON is new in 1.18.
-      {:jason, "~> 1.4", only: :test},
-      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
+      # Only for `mix debt_ceiling.install`: everything else works without it. The tests also use the
+      # Jason it brings, to read the JSON report (Elixir's own JSON is new in 1.18).
+      {:igniter, "~> 0.6", optional: true}
     ]
   end
 
@@ -40,7 +41,7 @@ defmodule DebtCeiling.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib mix.exs README.md LICENSE)
+      files: ~w(lib priv mix.exs README.md LICENSE)
     ]
   end
 

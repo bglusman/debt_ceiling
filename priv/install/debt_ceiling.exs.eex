@@ -1,0 +1,45 @@
+# The debt this project has today is counted in .debt_ceiling/: it may fall, never rise.
+#
+#     mix debt_ceiling                counts, and lowers the ceilings of what fell
+#     mix debt_ceiling.update         accepts a rise, for the reviewer to judge
+#     mix debt_ceiling.explain RULE   says what a rule counts
+#
+# Change, add or delete rules: https://hexdocs.pm/debt_ceiling lists every option. The rules read lib/
+# (every app's lib/ in an umbrella) unless `paths:` says otherwise. A rise fails
+# `mix debt_ceiling --check`, except in a rule with `tier: :reviewed`, where it is only listed for the
+# reviewer.
+[
+  rules: [
+    # List the files meant to read the application's config in `allowed_in:`, and they do not count.
+    config_reads: [
+      tier: :reviewed,
+      pattern: {:call, Application, [:get_env, :fetch_env, :fetch_env!]},
+      # allowed_in: ["lib/my_app/settings.ex"],
+      message: "Read config in one place and pass the value on."
+    ],
+    sleeps: [
+      tier: :reviewed,
+      pattern: {:call, Process, :sleep},
+      message: "Wait for a message, a monitor or a timer instead of a fixed time."
+    ],
+    runtime_atoms: [
+      pattern: {:call, String, :to_atom},
+      message: "Atoms are never freed. Match the known strings, or use String.to_existing_atom/1."
+    ],
+    io_inspects: [
+      pattern: {:call, IO, :inspect},
+      message: "Remove the debug output, or use Logger."
+    ],
+    dbg_calls: [
+      pattern: {:call, Kernel, :dbg},
+      message: "Remove the debug output."
+    ],
+    todos: [
+      tier: :reviewed,
+      source: :regex,
+      regex: ~r/\b(TODO|FIXME)\b/,
+      glob: "**/*.{ex,exs,heex}",
+      message: "Do it now, or open an issue."
+    ]
+  ]
+]

@@ -1,0 +1,309 @@
+defmodule Mix.Tasks.DebtCeiling.Install.Docs do
+  @moduledoc false
+  # Shared by the task's two definitions, compiled with and without Igniter.
+
+  @doc false
+  @spec shortdoc() :: String.t()
+  def shortdoc, do: "Sets up debt_ceiling in a project"
+
+  @doc false
+  @spec moduledoc() :: String.t()
+  def moduledoc do
+    """
+    Sets up debt_ceiling in a project. It is run by
+
+        mix igniter.install debt_ceiling
+
+    which adds the dependency first. It needs [Igniter](https://hexdocs.pm/igniter): install its archive with
+    `mix archive.install hex igniter_new`, or add `{:igniter, "~> 0.6", only: [:dev, :test]}` to the
+    project's dependencies.
+
+    It shows the changes and asks before it writes them:
+
+      * `.debt_ceiling.exs`, with a few rules to start from, unless there is one;
+      * the `:debt_ceiling` compiler and the `DebtCeiling.Tracer` tracer in `mix.exs`, next to those
+        there are, only in the environments the dependency is installed in. In an umbrella it adds them
+        to each app's `mix.exs`, with the dependency. Where it cannot edit a `mix.exs` safely, it leaves the
+        file alone and prints what to add;
+      * `.github/workflows/debt_ceiling.yml`, which checks pull requests, if the project has a
+        `.github` directory and no such file.
+
+    Then it runs `mix debt_ceiling`, which writes today's counts to `.debt_ceiling/`. Commit all of it.
+    Run again, it changes nothing that is there.
+
+    In an umbrella, run it at the umbrella's root.
+
+    ## Options
+
+      * `--ci` - write the workflow also without a `.github` directory
+      * `--no-ci` - do not write the workflow
+      * `--dry-run` - show the changes and write nothing
+      * `--yes` - do not ask
+    """
+  end
+
+  @doc false
+  @spec needs_igniter!() :: no_return()
+  def needs_igniter! do
+    DebtCeiling.CLI.fail!("""
+    mix debt_ceiling.install needs Igniter. Install its archive and let it do the rest:
+
+        mix archive.install hex igniter_new
+        mix igniter.install debt_ceiling
+
+    If Igniter is in your project already, debt_ceiling was compiled before it was added:
+
+        mix deps.compile debt_ceiling --force
+
+    To set debt_ceiling up by hand, see https://hexdocs.pm/debt_ceiling.\
+    """)
+  end
+end
+
+if Code.ensure_loaded?(Igniter) do
+  defmodule Mix.Tasks.DebtCeiling.Install do
+    @shortdoc __MODULE__.Docs.shortdoc()
+    @moduledoc __MODULE__.Docs.moduledoc()
+
+    use Igniter.Mix.Task
+
+    alias DebtCeiling.Git
+    alias DebtCeiling.Install.{MixExs, Versions}
+
+    @config ".debt_ceiling.exs"
+    @baselines ".debt_ceiling"
+    @workflow ".github/workflows/debt_ceiling.yml"
+    @check ~s(mix debt_ceiling --check --base "origin/<base branch>")
+
+    @impl Igniter.Mix.Task
+    def info(_argv, _composing_task) do
+      %Igniter.Mix.Task.Info{
+        group: :debt_ceiling,
+        example: "mix igniter.install debt_ceiling",
+        only: [:dev, :test],
+        dep_opts: [runtime: false],
+        schema: [ci: :boolean]
+      }
+    end
+
+    # `mix igniter.install` can remove Igniter again when it is done, and this stays compiled as it is.
+    @impl Mix.Task
+    def run(argv) do
+      if Code.ensure_loaded?(Igniter.Mix.Task),
+        do: super(argv),
+        else: __MODULE__.Docs.needs_igniter!()
+    end
+
+    @impl Igniter.Mix.Task
+    def supports_umbrella?, do: true
+
+    @impl Igniter.Mix.Task
+    def igniter(igniter) do
+      {igniter, root} = read(igniter, "mix.exs")
+
+      if MixExs.umbrella_app?(root) do
+        Igniter.add_issue(
+          igniter,
+          "This is an app of an umbrella. Run `mix igniter.install debt_ceiling` at the umbrella's root: " <>
+            "its apps share one #{@config}."
+        )
+      else
+        install(igniter, root)
+      end
+    end
+
+    defp install(igniter, root) do
+      {igniter, apps} = apps(igniter, root)
+      dep = Enum.find_value([root | Map.values(apps)], &found(MixExs.dep(&1)))
+      envs = if dep, do: dep.envs, else: [:dev, :test]
+
+      igniter
+      |> config()
+      |> mix_files(root, apps, dep, envs)
+      |> workflow(igniter.args.options[:ci], envs)
+      |> commit_notice()
+    end
+
+    defp found({:ok, dep}), do: dep
+    defp found(:none), do: nil
+
+    # The `mix.exs` of each of an umbrella's apps, by path.
+    defp apps(igniter, root) do
+      case MixExs.apps_path(root) do
+        {:ok, dir} ->
+          igniter = Igniter.include_glob(igniter, Path.join(dir, "*/mix.exs"))
+          depth = length(Path.split(dir)) + 2
+
+          paths =
+            for %{path: path} <- Rewrite.sources(igniter.rewrite),
+                String.starts_with?(path, Path.join(dir, "")),
+                Path.basename(path) == "mix.exs",
+                length(Path.split(path)) == depth,
+                do: path
+
+          {igniter, Map.new(paths, &{&1, igniter |> read(&1) |> elem(1)})}
+
+        :none ->
+          {igniter, %{}}
+
+        :unknown ->
+          {no_app_changed(igniter, "`apps_path:`"), %{}}
+      end
+    end
+
+    defp no_app_changed(igniter, unread) do
+      Igniter.add_warning(igniter, """
+      No app's mix.exs was changed: #{unread} is not written out in the umbrella's. For the warnings about
+      new calls of code tagged as debt, see `mix help compile.debt_ceiling`.
+      """)
+    end
+
+    # The baselines are written by a `mix` of its own, after the files are: it runs the rules just written.
+    defp config(igniter) do
+      if Igniter.exists?(igniter, @config) do
+        Igniter.add_notice(
+          igniter,
+          "Kept your #{@config}. `mix debt_ceiling` writes any baseline that is missing."
+        )
+      else
+        igniter
+        |> Igniter.copy_template(template("debt_ceiling.exs.eex"), @config, [])
+        |> Igniter.add_task("debt_ceiling")
+      end
+    end
+
+    defp template(name), do: Application.app_dir(:debt_ceiling, ["priv", "install", name])
+
+    defp mix_files(igniter, root, apps, _dep, envs) when apps == %{} do
+      # An umbrella's root compiles nothing.
+      if MixExs.apps_path(root) == :none,
+        do: wire(igniter, "mix.exs", root, envs, nil),
+        else: igniter
+    end
+
+    defp mix_files(igniter, _root, _apps, nil, _envs),
+      do: no_app_changed(igniter, "the dependency `:debt_ceiling`")
+
+    # Mix compiles each app with only its own dependencies loaded, so each needs this one. The apps are in
+    # one directory, so an app's own path to it is right in the others.
+    defp mix_files(igniter, root, apps, dep, envs) do
+      Enum.reduce(apps, igniter, fn {path, text}, igniter ->
+        up = length(Path.split(path)) - 1
+        dep = found(MixExs.dep(root, up: up)) || dep
+        own = found(MixExs.dep(text))
+        wire(igniter, path, text, if(own, do: own.envs, else: envs), dep.source)
+      end)
+    end
+
+    defp wire(igniter, path, text, envs, dep) do
+      case MixExs.wire(text, envs: envs, dep: dep) do
+        {:ok, ^text} ->
+          igniter
+
+        {:ok, new} ->
+          Igniter.update_elixir_file(igniter, path, fn _zipper ->
+            {:ok, new |> Sourceror.parse_string!() |> Sourceror.Zipper.zip()}
+          end)
+
+        {:manual, snippet} ->
+          Igniter.add_warning(igniter, """
+          #{path} was not changed: it computes a value that would have to be edited. For the warnings about
+          new calls of code tagged as debt, add this to it, next to the entries it has:
+
+          #{snippet}
+          """)
+
+        :no_docs ->
+          Igniter.add_warning(igniter, """
+          #{path} was not changed: it has `docs: false` in `elixirc_options:`, and debt tags are read from
+          the docs. The rules in #{@config} work without them.
+          """)
+      end
+    end
+
+    defp workflow(igniter, false, _envs), do: igniter
+
+    defp workflow(igniter, ci, envs) do
+      cond do
+        Igniter.exists?(igniter, @workflow) ->
+          Igniter.add_notice(igniter, "Kept your #{@workflow}.")
+
+        dir = subdirectory() ->
+          Igniter.add_notice(
+            igniter,
+            "No CI workflow was written: GitHub reads them at the repository's root, and this project is in " <>
+              "#{dir}. Run `#{@check}` there for each pull request."
+          )
+
+        ci || Igniter.exists?(igniter, ".github") ->
+          write_workflow(igniter, envs)
+
+        true ->
+          Igniter.add_notice(
+            igniter,
+            "No CI workflow was written: there is no .github directory (`--ci` writes one anyway). Have " <>
+              "your CI run `#{@check}` for each pull request, with the base branch's history fetched."
+          )
+      end
+    end
+
+    # The project's directory in its git repository, when that is not the repository's root.
+    defp subdirectory do
+      case Git.prefix(File.cwd!()) do
+        {:ok, ""} -> nil
+        {:ok, prefix} -> prefix
+        {:error, _} -> nil
+      end
+    end
+
+    defp write_workflow(igniter, envs) do
+      igniter = Igniter.include_glob(igniter, ".github/workflows/*.{yml,yaml}")
+
+      workflows =
+        for %{path: path} <- Rewrite.sources(igniter.rewrite),
+            Path.dirname(path) == Path.dirname(@workflow),
+            do: path
+
+      paths = Versions.version_files() ++ Enum.sort(workflows)
+      files = for path <- paths, {_, text} = read(igniter, path), text, do: {path, text}
+      env = if :test in envs, do: :test, else: hd(envs)
+      assigns = files |> Versions.find() |> Map.put(:mix_env, env) |> Map.to_list()
+      Igniter.copy_template(igniter, template("workflow.yml.eex"), @workflow, assigns)
+    end
+
+    defp read(igniter, path) do
+      igniter = Igniter.include_existing_file(igniter, path)
+
+      case Rewrite.source(igniter.rewrite, path) do
+        {:ok, source} -> {igniter, Rewrite.Source.get(source, :content)}
+        {:error, _} -> {igniter, nil}
+      end
+    end
+
+    defp commit_notice(igniter) do
+      changed =
+        for source <- Rewrite.sources(igniter.rewrite),
+            Rewrite.Source.from?(source, :string) or Igniter.changed?(source),
+            do: source.path
+
+      if changed == [] do
+        igniter
+      else
+        # The dependency's own two files, which `mix igniter.install` wrote before this task ran.
+        baselines = if @config in changed, do: [@baselines <> "/"], else: []
+        files = Enum.uniq(["mix.exs", "mix.lock"] ++ baselines ++ Enum.sort(changed))
+        Igniter.add_notice(igniter, "Now commit #{Enum.join(files, ", ")}.")
+      end
+    end
+  end
+else
+  defmodule Mix.Tasks.DebtCeiling.Install do
+    @shortdoc "#{__MODULE__.Docs.shortdoc()} (needs Igniter)"
+    @moduledoc __MODULE__.Docs.moduledoc()
+
+    use Mix.Task
+
+    @impl Mix.Task
+    def run(_args), do: __MODULE__.Docs.needs_igniter!()
+  end
+end

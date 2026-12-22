@@ -1,0 +1,33 @@
+# Fails a pull request that adds technical debt: see .debt_ceiling.exs.
+name: Debt ceiling
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  debt_ceiling:
+    name: Debt ceiling
+    runs-on: ubuntu-24.04
+    env:
+      MIX_ENV: <%= @mix_env %>
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The base branch is compared too, so its history is needed.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: erlef/setup-beam@v1
+        with:
+          # <%= @comment %>
+          elixir-version: "<%= @elixir %>"
+          otp-version: "<%= @otp %>"
+
+      - run: mix deps.get
+
+      - run: mix debt_ceiling --check --base "origin/$BASE"
+        env:
+          BASE: ${{ github.base_ref }}
