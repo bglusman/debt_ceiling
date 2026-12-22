@@ -24,10 +24,11 @@ defmodule DebtCeiling.Runner.Base do
           notes: [String.t()]
         }
 
-  # A ceiling rule's base side: the base baseline; `:missing` for a new rule (absent from the base
-  # config, or no base baseline when the base config cannot be read); `:missing_baseline` when the base
-  # config has the rule but the base side has no baseline for it; or `{:error, message}` when the base
-  # baseline cannot be read or parsed (a violation at the rule's tier).
+  # A ceiling rule's base side: the base baseline; `:missing` for a new ceiling (absent from the base
+  # config or another policy there, or no base baseline when the base config cannot be read);
+  # `:missing_baseline` when the base config has the rule as a ceiling (or one it cannot build) but the
+  # base side has no baseline for it; or `{:error, message}` when the base baseline cannot be read or
+  # parsed (a violation at the rule's tier).
   @type total :: Baseline.t() | :missing | :missing_baseline | {:error, String.t()}
 
   @spec prepare(String.t(), String.t() | nil) :: {:ok, t() | nil} | {:error, String.t()}
@@ -70,8 +71,7 @@ defmodule DebtCeiling.Runner.Base do
 
   def ceiling_totals(%__MODULE__{} = base, root, rules) do
     for rule <- rules, rule.policy == :ceiling, into: %{} do
-      {rule.name,
-       if(absent_on_base?(base, rule), do: :missing, else: base_total(root, base, rule))}
+      {rule.name, if(new_ceiling?(base, rule), do: :missing, else: base_total(root, base, rule))}
     end
   end
 
@@ -95,13 +95,13 @@ defmodule DebtCeiling.Runner.Base do
 
       %{rules: base_rules} = base_config ->
         head_names = MapSet.new(config.rules, & &1.name)
-        digests = Map.new(base_rules)
+        digests = Map.new(base_rules, fn {name, digest, _policy} -> {name, digest} end)
 
         %{
           new_rules: new,
           missing_base_baselines: missing,
           removed_rules:
-            for({name, _} <- base_rules, not MapSet.member?(head_names, name), do: name),
+            for({name, _, _} <- base_rules, not MapSet.member?(head_names, name), do: name),
           changed_rules:
             for(
               r <- rules,
@@ -117,6 +117,18 @@ defmodule DebtCeiling.Runner.Base do
 
   defp absent_on_base?(%__MODULE__{config: %{rules: rules}}, rule),
     do: not List.keymember?(rules, rule.name, 0)
+
+  # A ceiling rule absent from a readable base config, or there under another policy: a ledger or
+  # signal rule has no baseline, and a stale file from an earlier ceiling is not its ceiling. A base
+  # rule that could not be built has an unknown policy, so it is not new.
+  defp new_ceiling?(%__MODULE__{config: :unknown}, _rule), do: false
+
+  defp new_ceiling?(%__MODULE__{config: %{rules: rules}}, %Rule{} = rule) do
+    case List.keyfind(rules, rule.name, 0) do
+      nil -> true
+      {_name, _digest, policy} -> policy not in [nil, :ceiling]
+    end
+  end
 
   # In CI (a merge ref) the PR's changes are its commits. Locally HEAD is read from the working tree, so
   # uncommitted and untracked files count as changed too.

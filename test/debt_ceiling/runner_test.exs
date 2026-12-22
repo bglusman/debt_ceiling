@@ -842,6 +842,32 @@ defmodule DebtCeiling.RunnerTest do
                outcome(report, :debt)
     end
 
+    test "a ledger or signal rule promoted to a ceiling is a new ceiling, not a missing baseline",
+         %{repo: repo} do
+      for policy <- [:ledger, :signal] do
+        File.rm_rf!(Path.join(repo, ".debt_ceiling"))
+        GitRepo.git(repo, ["checkout", "-q", "--orphan", "main-#{policy}"])
+        config(repo, debt: [policy: policy])
+        stub(repo, %{debt: %{"lib/a.ex" => 2}})
+        # A stale file from before the rule was a ledger or signal is not its base baseline.
+        baseline(repo, :debt, %{"lib/a.ex" => 1})
+        GitRepo.commit(repo, "main")
+        GitRepo.branch(repo, "feature-#{policy}")
+        config(repo, debt: [])
+        baseline(repo, :debt, %{"lib/a.ex" => 2})
+        GitRepo.commit(repo, "promote")
+
+        report = run!(repo, mode: :check, base: "main-#{policy}")
+
+        assert report.lifecycle.new_rules == [:debt]
+        assert report.lifecycle.missing_base_baselines == []
+        assert report.lifecycle.changed_rules == [:debt]
+
+        assert %Outcome{status: :pass, base_total: nil, notes: ["new rule: 2"]} =
+                 outcome(report, :debt)
+      end
+    end
+
     test "deleting a baseline fails the PR, so the next PR cannot raise the ceiling (C1)", %{
       repo: repo
     } do

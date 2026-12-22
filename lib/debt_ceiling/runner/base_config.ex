@@ -25,10 +25,10 @@ defmodule DebtCeiling.Runner.BaseConfig do
   @config_file ".debt_ceiling.exs"
   @module_definers [:defmodule, :defprotocol, :defimpl]
 
-  # The base config's rules as `[{name, digest | nil}]` in config order (`nil`: the rule could not be
-  # built) and its top-level `paths` and `exclude`, normalised.
+  # The base config's rules as `[{name, digest | nil, policy | nil}]` in config order (`nil`: the rule
+  # could not be built) and its top-level `paths` and `exclude`, normalised.
   @type t :: %{
-          rules: [{atom(), String.t() | nil}],
+          rules: [{atom(), String.t() | nil, DebtCeiling.Rule.policy() | nil}],
           paths: [String.t()],
           exclude: [String.t()]
         }
@@ -177,13 +177,13 @@ defmodule DebtCeiling.Runner.BaseConfig do
   defp read_config(keyword, root) do
     case Config.from_keyword(keyword, root) do
       {:ok, config} ->
-        {:ok, summary(config, Enum.map(config.rules, &{&1.name, &1.digest}))}
+        {:ok, summary(config, Enum.map(config.rules, &entry/1))}
 
       {:error, message} ->
         with {:ok, %Config{} = top} <- Config.from_keyword(Keyword.put(keyword, :rules, []), root),
              user_rules when is_list(user_rules) <- Keyword.get(keyword, :rules),
              true <- Keyword.keyword?(user_rules) do
-          pack_digests = Enum.map(top.rules, &{&1.name, &1.digest})
+          pack_digests = Enum.map(top.rules, &entry/1)
           rules = Enum.reduce(user_rules, pack_digests, &merge_rule(&1, &2, keyword, root))
           {:ok, summary(top, rules)}
         else
@@ -192,6 +192,8 @@ defmodule DebtCeiling.Runner.BaseConfig do
     end
   end
 
+  defp entry(%Rule{} = rule), do: {rule.name, rule.digest, rule.policy}
+
   defp summary(%Config{} = config, rules),
     do: %{rules: rules, paths: normalized(config.paths), exclude: normalized(config.exclude)}
 
@@ -199,12 +201,15 @@ defmodule DebtCeiling.Runner.BaseConfig do
   defp merge_rule({name, false}, acc, _keyword, _root), do: List.keydelete(acc, name, 0)
 
   defp merge_rule({name, spec}, acc, keyword, root) do
-    digest =
-      case Config.from_keyword(Keyword.put(keyword, :rules, [{name, spec}]), root) do
-        {:ok, config} -> Enum.find_value(config.rules, &(&1.name == name && &1.digest))
-        {:error, _} -> nil
+    entry =
+      with {:ok, config} <-
+             Config.from_keyword(Keyword.put(keyword, :rules, [{name, spec}]), root),
+           %Rule{} = rule <- Enum.find(config.rules, &(&1.name == name)) do
+        entry(rule)
+      else
+        _ -> {name, nil, nil}
       end
 
-    List.keystore(acc, name, 0, {name, digest})
+    List.keystore(acc, name, 0, entry)
   end
 end
