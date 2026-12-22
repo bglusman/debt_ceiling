@@ -9,13 +9,19 @@ defmodule DebtCeiling.Policy.Ceiling do
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier
 
+  @typedoc """
+  A rule's baseline: the count of each key (`[file]` by default, or a composite key's columns), as
+  read from `.debt_ceiling/<rule>.txt`. The total is the sum of the rows.
+  """
+  @type baseline :: %DebtCeiling.Baseline{rule: atom(), rows: %{[String.t()] => pos_integer()}}
+
   @doc """
   Judges `findings` against the committed baseline and the base branch's baseline.
 
   `committed` is `:missing` when the working tree has no baseline file. `base` is the base branch's
-  `t:DebtCeiling.Baseline.t/0` (or its total as an integer), `:missing` when the base branch does not
-  have the rule (a new rule), `:missing_baseline` when the base branch configures the rule but has no
-  baseline for it, or `nil` when no base was consulted. A violation is `:fail` for a hard rule,
+  baseline (or its total as an integer), `:missing` when the base branch does not have the rule (a
+  new rule), `:missing_baseline` when the base branch configures the rule but has no baseline for it,
+  or `nil` when no base was consulted. A violation is `:fail` for a hard rule,
   `:review` for a reviewed rule and `:pass` with a note for an advisory rule.
 
   `rose` names the keys whose count exceeds the base branch's row when the total rose against the base
@@ -24,8 +30,8 @@ defmodule DebtCeiling.Policy.Ceiling do
   @spec evaluate(
           Rule.t(),
           [Finding.t()],
-          Baseline.t() | :missing,
-          Baseline.t() | non_neg_integer() | :missing | :missing_baseline | nil
+          baseline() | :missing,
+          baseline() | non_neg_integer() | :missing | :missing_baseline | nil
         ) :: Outcome.t()
   def evaluate(%Rule{} = rule, findings, committed, base) do
     counted = Baseline.from_findings(rule.name, findings)

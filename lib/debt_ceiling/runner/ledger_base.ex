@@ -1,6 +1,6 @@
 defmodule DebtCeiling.Runner.LedgerBase do
   @moduledoc false
-  # The base side of ledger rules (spec 6.2, "Ledger"): each rule's source is run on a temporary
+  # The base side of ledger rules: each rule's source is run on a temporary
   # checkout of the base commit with HEAD's rule and config; only the root changes. The base side sees
   # the whole project (`changed_files: nil`); a rule's `scope: :changed` is applied to both sides by the
   # ledger policy, so the base findings depend only on the base tree and the rule and can be cached.

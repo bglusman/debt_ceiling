@@ -9,8 +9,7 @@ defmodule DebtCeiling.Sources.Regex do
       is what the rule keeps.
     * `glob:` - which files to read, under the rule's paths (default `"**/*"`, every file). The
       context's `files` are ignored: they are selected for Elixir source, and this source selects its
-      own with `DebtCeiling.Files.for_rule/3` so the config's and the rule's `paths` and `exclude`
-      still apply.
+      own with the glob, so the config's and the rule's `paths` and `exclude` still apply.
     * `allowed_in:` - files (exact paths or globs) where nothing is counted.
     * `exempt_marker:` - a text: a match is not counted when the marker appears on the match's line
       or on the line directly above.

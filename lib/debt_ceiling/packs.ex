@@ -1,9 +1,8 @@
 defmodule DebtCeiling.Packs do
-  @moduledoc """
-  Named sets of rules shipped with the package, enabled with `packs:` in the config.
-
-  No packs are defined yet.
-  """
+  @moduledoc false
+  # Named sets of rules shipped with the package, enabled with `packs:` in the config.
+  #
+  # No packs are defined yet.
 
   @packs []
 

@@ -1,24 +1,23 @@
 defmodule DebtCeiling.AST.Scope do
-  @moduledoc """
-  Walks a file's AST while tracking the lexical environment of each node.
-
-  The environment given with each node has:
-
-    * `module` - the enclosing module, with nested `defmodule` names joined (`Outer.Inner`), or `nil`
-    * `aliases` - a map from the short alias atom (`Inner`) to the module it names
-    * `imports` - a list of `{module, filter}`, newest first, where `filter` is `:all`,
-      `{:only, [{name, arity}]}` or `{:except, [{name, arity}]}`; `Kernel` is imported to begin with
-    * `scope` - `{module, function, arity}` inside a definition (`def`, `defp`, `defmacro`,
-      `defmacrop`, `defdelegate`, `defguard`, `defguardp`; default arguments counted in the arity),
-      `{module, :body}` elsewhere in a module, `nil` outside any module
-
-  `alias`, `import` and `require` take effect for the expressions after them in the same block and
-  for anything nested inside those; a nested module's or a function's own directives do not leak out.
-  A nested `defmodule Inner` also aliases `Inner` in the enclosing module, as Elixir does.
-  The walk does not descend into the arguments of `alias` (names, not code) or into a `defmodule`'s
-  name. A definition's head (`f(x)` in `def f(x)`, with or without `when`) is not given to `fun`, since
-  it defines rather than calls `f`; its arguments (defaults included) and guards are.
-  """
+  @moduledoc false
+  # Walks a file's AST while tracking the lexical environment of each node.
+  #
+  # The environment given with each node has:
+  #
+  #   * `module` - the enclosing module, with nested `defmodule` names joined (`Outer.Inner`), or `nil`
+  #   * `aliases` - a map from the short alias atom (`Inner`) to the module it names
+  #   * `imports` - a list of `{module, filter}`, newest first, where `filter` is `:all`,
+  #     `{:only, [{name, arity}]}` or `{:except, [{name, arity}]}`; `Kernel` is imported to begin with
+  #   * `scope` - `{module, function, arity}` inside a definition (`def`, `defp`, `defmacro`,
+  #     `defmacrop`, `defdelegate`, `defguard`, `defguardp`; default arguments counted in the arity),
+  #     `{module, :body}` elsewhere in a module, `nil` outside any module
+  #
+  # `alias`, `import` and `require` take effect for the expressions after them in the same block and
+  # for anything nested inside those; a nested module's or a function's own directives do not leak out.
+  # A nested `defmodule Inner` also aliases `Inner` in the enclosing module, as Elixir does.
+  # The walk does not descend into the arguments of `alias` (names, not code) or into a `defmodule`'s
+  # name. A definition's head (`f(x)` in `def f(x)`, with or without `when`) is not given to `fun`, since
+  # it defines rather than calls `f`; its arguments (defaults included) and guards are.
 
   @type filter :: :all | {:only, [{atom(), arity()}]} | {:except, [{atom(), arity()}]}
   @type env :: %{

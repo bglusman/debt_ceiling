@@ -2,6 +2,12 @@ defmodule DebtCeiling.Config do
   @moduledoc """
   Loads and validates `.debt_ceiling.exs`.
 
+  `paths:` lists the directories (searched recursively) and single files the rules read; a rule's own
+  `paths:` replace them (`paths: []` selects nothing). `exclude:` entries of the config and of a rule
+  are combined: an entry without glob characters (`*?[{`) is a directory prefix, anything else a glob
+  matched against the path relative to the project root. Paths and excludes are normalized (`./lib`,
+  `lib/` and `lib//` are `lib`); dot files and dot directories are skipped when walking a directory.
+
   `default_paths?` is true when the config gives no `paths:` (so `paths` holds the defaults: `lib`, or
   `apps/*/lib` in an umbrella). A path the config or a rule names that does not exist fails the rule
   when it runs; a default path may be missing.

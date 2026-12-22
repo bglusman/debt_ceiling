@@ -2,7 +2,7 @@ defmodule DebtCeiling.Runner do
   @moduledoc """
   Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing.
 
-  Modes (spec 6.1):
+  Modes:
 
     * `:local` - writes a ceiling rule's baseline when its rows differ from the counts and the counted
       total is not above the committed one (a missing file is written). Never raises a total.

@@ -1,9 +1,8 @@
 defmodule DebtCeiling.Sources.Pattern.Options do
-  @moduledoc """
-  Validates a pattern rule's options and describes its pattern for the default finding message.
-
-  See `DebtCeiling.Sources.Pattern` for what each pattern form counts.
-  """
+  @moduledoc false
+  # Validates a pattern rule's options and describes its pattern for the default finding message.
+  #
+  # See `DebtCeiling.Sources.Pattern` for what each pattern form counts.
 
   alias DebtCeiling.Sources.OptionChecks
 

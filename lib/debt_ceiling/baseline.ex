@@ -1,12 +1,11 @@
 defmodule DebtCeiling.Baseline do
-  @moduledoc """
-  The committed per-rule baseline file, `.debt_ceiling/<rule>.txt`.
-
-  The file is built to merge cleanly: a static two-line header (`# rule:` and `# version:`), then one
-  sorted line per key, the key columns and the count separated by tabs. The total is the sum of the rows
-  and is computed on read, so there is no total line for two branches to conflict on. A rule at zero debt
-  keeps a header-only file.
-  """
+  @moduledoc false
+  # The committed per-rule baseline file, `.debt_ceiling/<rule>.txt`.
+  #
+  # The file is built to merge cleanly: a static two-line header (`# rule:` and `# version:`), then one
+  # sorted line per key, the key columns and the count separated by tabs. The total is the sum of the rows
+  # and is computed on read, so there is no total line for two branches to conflict on. A rule at zero debt
+  # keeps a header-only file.
 
   alias DebtCeiling.Finding
 

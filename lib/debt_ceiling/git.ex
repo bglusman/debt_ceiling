@@ -1,15 +1,14 @@
 defmodule DebtCeiling.Git do
-  @moduledoc """
-  Thin wrappers over the git CLI. Every function returns `{:error, message}`
-  (naming the command and git's output) instead of raising when git fails.
-
-  If git is not on the `PATH`, set the executable (a name or a path):
-
-      config :debt_ceiling, git_executable: "/opt/bin/git"
-
-  File reads discard git's stderr through a POSIX `sh`, so a POSIX `sh` is
-  required (Windows is not supported in 0.1).
-  """
+  @moduledoc false
+  # Thin wrappers over the git CLI. Every function returns `{:error, message}`
+  # (naming the command and git's output) instead of raising when git fails.
+  #
+  # If git is not on the `PATH`, set the executable (a name or a path):
+  #
+  #     config :debt_ceiling, git_executable: "/opt/bin/git"
+  #
+  # File reads discard git's stderr through a POSIX `sh`, so a POSIX `sh` is
+  # required (Windows is not supported in 0.1).
 
   @type sha :: String.t()
 
