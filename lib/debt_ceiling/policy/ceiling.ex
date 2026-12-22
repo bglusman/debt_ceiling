@@ -1,10 +1,9 @@
 defmodule DebtCeiling.Policy.Ceiling do
-  @moduledoc """
-  The ceiling policy: the count of findings may fall but never rise.
-
-  The count is checked against the committed baseline and, when a base total is known, against the base
-  branch, so raising the committed file to match a rise does not hide it.
-  """
+  @moduledoc false
+  # The ceiling policy: the count of findings may fall but never rise.
+  #
+  # The count is checked against the committed baseline and, when a base total is known, against the base
+  # branch, so raising the committed file to match a rise does not hide it.
 
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier

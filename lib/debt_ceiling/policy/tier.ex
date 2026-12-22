@@ -1,9 +1,8 @@
 defmodule DebtCeiling.Policy.Tier do
-  @moduledoc """
-  Maps a rule's tier and whether it was violated to an outcome status.
-
-  A violation is `:fail` for a hard rule, `:review` for a reviewed rule and `:pass` for an advisory rule.
-  """
+  @moduledoc false
+  # Maps a rule's tier and whether it was violated to an outcome status.
+  #
+  # A violation is `:fail` for a hard rule, `:review` for a reviewed rule and `:pass` for an advisory rule.
 
   @doc """
   The status for `tier` given whether the rule was violated.

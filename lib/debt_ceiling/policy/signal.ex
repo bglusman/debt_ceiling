@@ -1,10 +1,9 @@
 defmodule DebtCeiling.Policy.Signal do
-  @moduledoc """
-  The signal policy: the source decides what is a violation.
-
-  A finding violates when `finding.data[:violation] == true`. The outcome's `total` is the number of
-  violating findings and its `findings` are every finding given.
-  """
+  @moduledoc false
+  # The signal policy: the source decides what is a violation.
+  #
+  # A finding violates when `finding.data[:violation] == true`. The outcome's `total` is the number of
+  # violating findings and its `findings` are every finding given.
 
   alias DebtCeiling.Policy.Tier
   alias DebtCeiling.{Finding, Outcome, Rule}

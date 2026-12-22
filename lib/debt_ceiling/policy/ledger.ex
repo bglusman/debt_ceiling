@@ -1,17 +1,16 @@
 defmodule DebtCeiling.Policy.Ledger do
-  @moduledoc """
-  The ledger policy: findings are compared with the base branch's by fingerprint, and new ones violate.
-
-  A finding in head only is `new`; in base only, `resolved`. A finding present on both sides with
-  different `data` is `changed`: it is counted in the notes and is neither new nor a violation unless the
-  rule sets `count_changed: true`, when the note reads `"N new (including M changed)"`. With
-  `scope: :changed` and a list of changed files, only findings whose `file` or `data[:files]` intersect
-  that list are considered, on both sides. Without a base nothing can be
-  compared, so every finding is reported and there is no violation.
-
-  Findings that share a fingerprint all stay in `findings` and `total`, but the new/changed/resolved split
-  sees each fingerprint once (the first head finding with it).
-  """
+  @moduledoc false
+  # The ledger policy: findings are compared with the base branch's by fingerprint, and new ones violate.
+  #
+  # A finding in head only is `new`; in base only, `resolved`. A finding present on both sides with
+  # different `data` is `changed`: it is counted in the notes and is neither new nor a violation unless the
+  # rule sets `count_changed: true`, when the note reads `"N new (including M changed)"`. With
+  # `scope: :changed` and a list of changed files, only findings whose `file` or `data[:files]` intersect
+  # that list are considered, on both sides. Without a base nothing can be
+  # compared, so every finding is reported and there is no violation.
+  #
+  # Findings that share a fingerprint all stay in `findings` and `total`, but the new/changed/resolved split
+  # sees each fingerprint once (the first head finding with it).
 
   alias DebtCeiling.{Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier

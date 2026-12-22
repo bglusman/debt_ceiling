@@ -11,10 +11,6 @@ defmodule DebtCeiling.PublicAPITest do
     DebtCeiling.Rule,
     DebtCeiling.Runner,
     DebtCeiling.Source,
-    DebtCeiling.Policy.Ceiling,
-    DebtCeiling.Policy.Ledger,
-    DebtCeiling.Policy.Signal,
-    DebtCeiling.Policy.Tier,
     DebtCeiling.Sources.Pattern,
     DebtCeiling.Sources.Regex,
     DebtCeiling.Format.JSON,
@@ -40,6 +36,19 @@ defmodule DebtCeiling.PublicAPITest do
       |> Enum.sort()
 
     assert public == Enum.sort(@public)
+  end
+
+  # Third parties implement sources; the policies are the runner's, so they stay out of the API (the
+  # ceiling policy takes the private baseline struct).
+  test "the policies are private" do
+    for module <- [
+          DebtCeiling.Policy.Ceiling,
+          DebtCeiling.Policy.Ledger,
+          DebtCeiling.Policy.Signal,
+          DebtCeiling.Policy.Tier
+        ] do
+      assert moduledoc(module) == :hidden, inspect(module)
+    end
   end
 
   test "public moduledocs do not cite the design spec's sections" do
