@@ -4,9 +4,10 @@ defmodule DebtCeiling.Runner do
 
   Modes:
 
-    * `:local` - writes a ceiling rule's baseline when its rows differ from the counts and the rule is
-      not violated: the counted total is not above the committed one nor, with `base:`, the base
-      side's (a missing file is written on the same terms). Never raises a total.
+    * `:local` - writes a ceiling rule's baseline when its rows differ from the counts and the rule
+      has neither a violation nor an error: the counted total is not above the committed one nor,
+      with `base:`, the base side's, and the source and the base side's baseline could be read (a
+      missing file is written on the same terms). Never raises a total.
     * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall, and
       a ceiling rule with no committed baseline would let a later branch seed a higher one: either fails
       the rule with a note, whatever the tier. Stale rows with an equal total pass.

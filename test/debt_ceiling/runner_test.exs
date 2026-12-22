@@ -212,6 +212,41 @@ defmodule DebtCeiling.RunnerTest do
       assert run!(repo, mode: :local, base: "main").written == [{:debt, 10, 2}]
     end
 
+    test "with --base, a base baseline that cannot be read seeds no missing baseline", %{
+      repo: repo
+    } do
+      config(repo, debt: [])
+      GitRepo.write(repo, ".debt_ceiling/debt.txt", "lib/a.ex\tzero\n")
+      stub(repo, %{debt: %{"lib/a.ex" => 3}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      File.rm!(Path.join(repo, ".debt_ceiling/debt.txt"))
+      stub(repo, %{debt: %{"lib/a.ex" => 5}})
+
+      for tier <- [:hard, :reviewed, :advisory] do
+        config(repo, debt: [tier: tier])
+        report = run!(repo, mode: :local, base: "main")
+
+        assert report.written == []
+        assert Baseline.read(repo, :debt) == :missing
+        assert %Outcome{violation: false, error: error, base_total: nil} = outcome(report, :debt)
+        assert error =~ "the base branch's .debt_ceiling/debt.txt at "
+      end
+    end
+
+    test "a failing source seeds no missing baseline, whatever the tier", %{repo: repo} do
+      stub(repo, %{debt: {:error, "lib/a.ex:3: syntax error"}})
+
+      for tier <- [:hard, :reviewed, :advisory] do
+        config(repo, debt: [tier: tier])
+        report = run!(repo, mode: :local)
+
+        assert report.written == []
+        assert Baseline.read(repo, :debt) == :missing
+        assert %Outcome{error: "lib/a.ex:3: syntax error"} = outcome(report, :debt)
+      end
+    end
+
     test "rewrites rows that moved without changing the total", %{repo: repo} do
       config(repo, debt: [])
       baseline(repo, :debt, %{"lib/a.ex" => 2})

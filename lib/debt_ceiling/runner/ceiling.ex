@@ -49,7 +49,7 @@ defmodule DebtCeiling.Runner.Ceiling do
           update(rule, findings, committed, base_total, root)
 
         {:local, committed, {:ok, findings}} ->
-          local(rule, findings, unwrap(committed), base_total, root)
+          local(rule, findings, unwrap(committed), base_total, base_error, root)
 
         {:check, committed, {:ok, findings}} ->
           {check(rule, findings, unwrap(committed), base_total), nil}
@@ -82,13 +82,14 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp also({:ok, _findings}), do: []
 
   # Never raises a total: nothing is written for a violation (a rise against the committed baseline
-  # or, with a base, against the base side), so a missing file is not seeded above the base total.
-  defp local(rule, findings, committed, base_total, root) do
+  # or, with a base, against the base side) or an error (a base baseline git cannot read, like a
+  # failing source, which never reaches here), so a missing file is not seeded above a base total.
+  defp local(rule, findings, committed, base_total, base_error, root) do
     outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
     counted = Baseline.from_findings(rule.name, findings)
 
     case committed do
-      _ when outcome.violation ->
+      _ when outcome.violation or base_error != nil ->
         {outcome, nil}
 
       :missing ->
