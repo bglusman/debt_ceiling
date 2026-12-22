@@ -51,6 +51,7 @@ defmodule DebtCeiling.MixProject do
       groups_for_modules: [
         "Running rules": [DebtCeiling, DebtCeiling.Config, DebtCeiling.Rule, DebtCeiling.Runner],
         "Built-in sources": [DebtCeiling.Sources.Pattern, DebtCeiling.Sources.Regex],
+        "Debt tags": [DebtCeiling.Tags, DebtCeiling.Tags.Tag],
         "Writing a source": [DebtCeiling.Source, DebtCeiling.Context, DebtCeiling.Finding],
         Reports: [
           DebtCeiling.Report,

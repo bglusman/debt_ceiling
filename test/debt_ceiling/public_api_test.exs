@@ -13,6 +13,8 @@ defmodule DebtCeiling.PublicAPITest do
     DebtCeiling.Source,
     DebtCeiling.Sources.Pattern,
     DebtCeiling.Sources.Regex,
+    DebtCeiling.Tags,
+    DebtCeiling.Tags.Tag,
     DebtCeiling.Format.JSON,
     DebtCeiling.Format.Terminal,
     Mix.Tasks.DebtCeiling,

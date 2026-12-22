@@ -1,0 +1,402 @@
+defmodule DebtCeiling.Tags do
+  @moduledoc """
+  Debt tags: the code that is debt, declared in doc metadata or in config.
+
+  A public function or macro is tagged with `@doc debt: [...]`, a module with `@moduledoc debt: [...]`
+  (either survives `@doc false` / `@moduledoc false`, given before or after it), and code the project
+  cannot edit with `debt_tags: [{Module, opts} | {{Module, :fun, arity}, opts}]` in `.debt_ceiling.exs`.
+
+  Keys: `reason` (required, a string), `instead` (a string naming a module or `Module.fun/arity`;
+  a module in `@doc` metadata would create a compile-time dependency), `until` (a `Date`), `strict`
+  (a boolean, default `false`) and `on_due` (`:warn`, the default, or `:fail`). Unknown keys and a
+  missing `reason` are reported. A tag read from docs keeps its problems; in config they are errors.
+
+  A function with default arguments is tagged at every arity it accepts.
+  """
+
+  defmodule Tag do
+    @moduledoc """
+    One debt tag.
+
+    `target` is `{module, name, arity}` for a function or macro and the module for a module tag.
+    `source` says where it was declared; `file` is the source file a doc tag was compiled from (as the
+    compiler recorded it) or `".debt_ceiling.exs"` for a config tag, and `line` the line of the `def` or
+    `defmodule` (nil for a config tag). `problems` lists what is wrong with the tag's keys; a key with
+    a bad value is left at its default.
+    """
+
+    @enforce_keys [:target]
+    defstruct [
+      :target,
+      :reason,
+      :instead,
+      :until,
+      strict: false,
+      on_due: :warn,
+      source: :doc,
+      file: nil,
+      line: nil,
+      problems: []
+    ]
+
+    @type target :: {module(), atom(), arity()} | module()
+
+    @type t :: %__MODULE__{
+            target: target(),
+            reason: String.t() | nil,
+            instead: String.t() | nil,
+            until: Date.t() | nil,
+            strict: boolean(),
+            on_due: :warn | :fail,
+            source: :doc | :moduledoc | :config,
+            file: String.t() | nil,
+            line: pos_integer() | nil,
+            problems: [String.t()]
+          }
+  end
+
+  @keys [:reason, :instead, :until, :strict, :on_due]
+  @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: :warn]
+  @config_file ".debt_ceiling.exs"
+  @entry_shape "{Module, opts} or {{Module, :fun, arity}, opts}"
+
+  @doc """
+  Validates a tag's keyword list.
+
+  Returns every key, in the order `reason`, `instead`, `until`, `strict`, `on_due`, with the default
+  in place of a missing or bad value, and the problems found, each naming its key. Never raises.
+  """
+  @spec parse(term()) :: {keyword(), [String.t()]}
+  def parse(meta) do
+    if is_list(meta) and Keyword.keyword?(meta) do
+      keys = Keyword.keys(meta)
+      duplicates = Enum.uniq(keys -- Enum.uniq(keys))
+      unknown = Enum.uniq(keys) -- @keys
+
+      {normalized, problems} =
+        Enum.map_reduce(@keys, [], fn key, problems ->
+          case check(key, Keyword.fetch(meta, key)) do
+            {:ok, value} -> {{key, value}, problems}
+            {:error, problem} -> {{key, @defaults[key]}, [problem | problems]}
+          end
+        end)
+
+      {normalized,
+       Enum.map(duplicates, &"duplicate key #{inspect(&1)}") ++
+         Enum.map(unknown, &"unknown key #{inspect(&1)}") ++ Enum.reverse(problems)}
+    else
+      {@defaults, ["debt tag must be a keyword list"]}
+    end
+  end
+
+  defp check(:reason, :error), do: {:error, "reason is required"}
+
+  defp check(:reason, {:ok, reason}),
+    do: non_blank_string(:reason, reason, "reason must be a string")
+
+  defp check(:instead, :error), do: {:ok, nil}
+
+  defp check(:instead, {:ok, instead}) do
+    non_blank_string(
+      :instead,
+      instead,
+      "instead must be a string (a module in @doc metadata creates a compile-time dependency)"
+    )
+  end
+
+  defp check(:until, {:ok, %Date{} = date}), do: {:ok, date}
+  defp check(:until, {:ok, _}), do: {:error, "until must be a Date"}
+  defp check(:strict, {:ok, strict}) when is_boolean(strict), do: {:ok, strict}
+  defp check(:strict, {:ok, _}), do: {:error, "strict must be a boolean"}
+  defp check(:on_due, {:ok, on_due}) when on_due in [:warn, :fail], do: {:ok, on_due}
+  defp check(:on_due, {:ok, _}), do: {:error, "on_due must be :warn or :fail"}
+  defp check(key, :error), do: {:ok, @defaults[key]}
+
+  defp non_blank_string(key, value, not_string) do
+    cond do
+      not is_binary(value) -> {:error, not_string}
+      String.trim(value) == "" -> {:error, "#{key} must not be blank"}
+      true -> {:ok, value}
+    end
+  end
+
+  @doc """
+  Reads the tags in a compiled module's docs (`Code.fetch_docs/1`).
+
+  `{:error, :no_docs}` when the module was compiled without docs: its tags cannot be read, which is
+  not the same as having none.
+  """
+  @spec from_docs(module()) :: {:ok, [Tag.t()]} | {:error, :no_docs | String.t()}
+  def from_docs(module) when is_atom(module), do: read_docs(module, module, inspect(module))
+  def from_docs(other), do: {:error, "expected a module, got: #{inspect(other)}"}
+
+  defp read_docs(module, location, name) do
+    case Code.fetch_docs(location) do
+      {:docs_v1, anno, _language, _format, _moduledoc, metadata, docs}
+      when is_map(metadata) and is_list(docs) ->
+        file = source_path(metadata)
+        {:ok, module_tag(module, anno, metadata, file) ++ function_tags(module, docs, file)}
+
+      {:error, :chunk_not_found} ->
+        {:error, :no_docs}
+
+      {:error, :module_not_found} ->
+        {:error, "cannot read the docs of #{name}: not found"}
+
+      {:error, :invalid_beam} ->
+        {:error, "cannot read the docs of #{name}: not a valid .beam file"}
+
+      other ->
+        {:error, "cannot read the docs of #{name}: unexpected docs chunk #{inspect(other)}"}
+    end
+  end
+
+  defp source_path(%{source_path: path}) when is_list(path) or is_binary(path) do
+    case :unicode.characters_to_binary(path) do
+      file when is_binary(file) -> file
+      _ -> nil
+    end
+  end
+
+  defp source_path(_metadata), do: nil
+
+  defp module_tag(module, anno, %{debt: meta} = metadata, file),
+    do: [tag(module, meta, :moduledoc, file, line(metadata, anno))]
+
+  defp module_tag(_module, _anno, _metadata, _file), do: []
+
+  defp function_tags(module, docs, file) do
+    for {{kind, name, arity}, anno, _signature, _doc, %{debt: meta} = metadata} <- docs,
+        kind in [:function, :macro] and is_atom(name) and is_integer(arity),
+        accepted <- arities(arity, metadata) do
+      tag({module, name, accepted}, meta, :doc, file, line(metadata, anno))
+    end
+  end
+
+  # `def f(a, b \\ 1)` is documented once, at its full arity, with `defaults: 1`.
+  defp arities(arity, %{defaults: n}) when is_integer(n) and n in 1..arity//1,
+    do: (arity - n)..arity
+
+  defp arities(arity, _metadata), do: [arity]
+
+  # `source_annos` holds the `def` line; the doc's own anno can be an earlier `@doc` line.
+  defp line(%{source_annos: [{line, _column} | _]}, _anno) when is_integer(line) and line > 0,
+    do: line
+
+  defp line(_metadata, line) when is_integer(line) and line > 0, do: line
+  defp line(_metadata, {line, _column}) when is_integer(line) and line > 0, do: line
+  defp line(_metadata, _anno), do: nil
+
+  defp tag(target, meta, source, file, line) do
+    {opts, problems} = parse(meta)
+
+    struct!(
+      Tag,
+      opts ++ [target: target, source: source, file: file, line: line, problems: problems]
+    )
+  end
+
+  @doc """
+  Builds the tags declared in config: `[{Module, opts} | {{Module, :fun, arity}, opts}]`.
+
+  Config tags are written by the project, so any problem is an error naming the entry by its index,
+  as is a target given twice.
+  """
+  @spec from_config(term()) :: {:ok, [Tag.t()]} | {:error, String.t()}
+  def from_config(entries) do
+    if is_list(entries) and not List.improper?(entries) do
+      entries
+      |> Enum.with_index()
+      |> Enum.reduce_while({:ok, [], %{}}, fn {entry, index}, {:ok, tags, seen} ->
+        case config_tag(entry, index, seen) do
+          {:ok, tag} -> {:cont, {:ok, [tag | tags], Map.put(seen, tag.target, index)}}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+      |> case do
+        {:ok, tags, _seen} -> {:ok, Enum.reverse(tags)}
+        error -> error
+      end
+    else
+      {:error, "debt_tags must be a list of #{@entry_shape}"}
+    end
+  end
+
+  defp config_tag({target, meta}, index, seen) do
+    cond do
+      not target?(target) ->
+        {:error, "debt_tags[#{index}]: expected #{@entry_shape}, got: #{inspect(target)}"}
+
+      Map.has_key?(seen, target) ->
+        {:error,
+         "debt_tags[#{index}] (#{describe(target)}): already tagged by debt_tags[#{seen[target]}]"}
+
+      true ->
+        case tag(target, meta, :config, @config_file, nil) do
+          %Tag{problems: []} = tag ->
+            {:ok, tag}
+
+          %Tag{problems: problems} ->
+            {:error, "debt_tags[#{index}] (#{describe(target)}): #{Enum.join(problems, "; ")}"}
+        end
+    end
+  end
+
+  defp config_tag(entry, index, _seen),
+    do: {:error, "debt_tags[#{index}]: expected #{@entry_shape}, got: #{inspect(entry)}"}
+
+  defp target?({module, name, arity}),
+    do: module?(module) and is_atom(name) and is_integer(arity) and arity in 0..255
+
+  defp target?(module), do: module?(module)
+
+  defp module?(module), do: is_atom(module) and module not in [nil, true, false]
+
+  defp describe({module, name, arity}), do: Exception.format_mfa(module, name, arity)
+  defp describe(module), do: inspect(module)
+
+  @cache_tag :debt_ceiling_tags
+  @cache_version 1
+  # The package's own version, fixed when it is compiled: a cache from another version may hold tags
+  # of another shape.
+  @package_version Mix.Project.config()[:version]
+
+  @doc false
+  # For the compiler: the tags of the given modules, by target, with the modules compiled without docs.
+  #
+  # `modules` is a list of `{module, beam_path}`. Each beam's tags (or its lack of docs) are cached in
+  # the ETF file at `cache_path`, keyed by the beam's path, size and mtime, so a beam unchanged since
+  # the last call is not read again. The cache keeps only the given modules' entries; it is written
+  # through a temporary file and a rename, and a cache that cannot be read or written is ignored.
+  # mtimes have one-second resolution, so a beam whose mtime is not before the second the cache is
+  # written is not cached (it could change again within that second without changing its key).
+  #
+  # An unreadable beam is an error naming it.
+  @spec index([{module(), String.t()}], String.t()) ::
+          {:ok, %{Tag.target() => Tag.t()}, [module()]} | {:error, String.t()}
+  def index(modules, cache_path) do
+    if module_list?(modules) do
+      cache = read_cache(cache_path)
+
+      modules
+      |> Enum.reduce_while({:ok, []}, fn {module, beam}, {:ok, entries} ->
+        case entry(module, beam, cache) do
+          {:ok, entry} -> {:cont, {:ok, [entry | entries]}}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+      |> case do
+        {:ok, entries} ->
+          entries = Enum.reverse(entries)
+          write_cache(cache_path, entries)
+          {:ok, index_tags(entries), no_docs(entries)}
+
+        error ->
+          error
+      end
+    else
+      {:error, "modules must be a list of {module, beam path} pairs, got: #{inspect(modules)}"}
+    end
+  end
+
+  defp module_list?(modules) do
+    is_list(modules) and not List.improper?(modules) and
+      Enum.all?(modules, &match?({module, beam} when is_atom(module) and is_binary(beam), &1))
+  end
+
+  defp entry(module, beam, cache) do
+    case File.stat(beam, time: :posix) do
+      {:ok, %File.Stat{size: size, mtime: mtime}} ->
+        key = {beam, size, mtime}
+
+        case Map.fetch(cache, key) do
+          {:ok, value} ->
+            {:ok, {module, key, value}}
+
+          :error ->
+            case read_docs(module, beam, beam) do
+              {:ok, tags} -> {:ok, {module, key, tags}}
+              {:error, :no_docs} -> {:ok, {module, key, {:error, :no_docs}}}
+              {:error, _} = error -> error
+            end
+        end
+
+      {:error, reason} ->
+        {:error, "cannot read #{beam}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp index_tags(entries) do
+    for {_module, _key, tags} when is_list(tags) <- entries, tag <- tags, into: %{} do
+      {tag.target, tag}
+    end
+  end
+
+  defp no_docs(entries), do: for({module, _key, {:error, :no_docs}} <- entries, do: module)
+
+  # Not `:safe`: tags hold the project's and its dependencies' module and function atoms, which a
+  # fresh VM has not loaded. The cache is written only by this package under `_build/`, so it is
+  # trusted as `.beam` files there are; its shape is still checked, and anything else is ignored.
+  defp read_cache(path) do
+    with {:ok, binary} <- File.read(path),
+         {@cache_tag, @cache_version, @package_version, entries} when is_map(entries) <-
+           decode(binary),
+         true <- Enum.all?(entries, &cache_entry?/1) do
+      entries
+    else
+      _ -> %{}
+    end
+  end
+
+  defp decode(binary) do
+    :erlang.binary_to_term(binary)
+  rescue
+    ArgumentError -> :corrupt
+  end
+
+  defp cache_entry?({{beam, size, mtime}, value})
+       when is_binary(beam) and is_integer(size) and is_integer(mtime) do
+    case value do
+      {:error, :no_docs} ->
+        true
+
+      tags when is_list(tags) ->
+        keys = Enum.sort(Map.keys(%Tag{target: nil}))
+        Enum.all?(tags, &(match?(%Tag{}, &1) and Enum.sort(Map.keys(&1)) == keys))
+
+      _ ->
+        false
+    end
+  end
+
+  defp cache_entry?(_entry), do: false
+
+  # Written through a temporary file and a rename, so a reader never sees half a file. A cache that
+  # cannot be written is not an error: the next call reads the beams again.
+  defp write_cache(path, entries) do
+    cutoff = System.os_time(:second)
+
+    cached =
+      for {_module, {_beam, _size, mtime} = key, value} <- entries, mtime < cutoff, into: %{} do
+        {key, value}
+      end
+
+    binary = :erlang.term_to_binary({@cache_tag, @cache_version, @package_version, cached})
+
+    tmp =
+      Path.join(
+        Path.dirname(path),
+        ".#{Path.basename(path)}.#{System.unique_integer([:positive])}.tmp"
+      )
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(tmp, binary),
+         :ok <- File.rename(tmp, path) do
+      :ok
+    else
+      _ ->
+        _ = File.rm(tmp)
+        :ok
+    end
+  end
+end

@@ -23,9 +23,14 @@ defmodule DebtCeiling.Config do
   Ledger rules also take `scope:` (`:all`, the default, or `:changed`) and `count_changed:` (a
   boolean), and ceiling rules `group_by:` (a key column index: each value of that column gets its own
   ceiling), whatever their source; other policies refuse them.
+
+  `debt_tags:` tags code the project cannot edit, `[{Module, opts} | {{Module, :fun, arity}, opts}]`,
+  with the keys of `@doc debt:` (see `DebtCeiling.Tags`); any problem with an entry is a config error,
+  and `debt_tags` holds the built `DebtCeiling.Tags.Tag`s. `deadlines: [on_due: :warn | :fail]` (default
+  `:warn`) is what an overdue tag does when the tag does not say.
   """
 
-  alias DebtCeiling.{Files, Packs, Rule}
+  alias DebtCeiling.{Files, Packs, Rule, Tags}
 
   @file_name ".debt_ceiling.exs"
   @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
@@ -47,6 +52,7 @@ defmodule DebtCeiling.Config do
     warnings: :diagnostics,
     rules: [],
     debt_tags: [],
+    deadlines: [on_due: :warn],
     raw: []
   ]
 
@@ -58,7 +64,8 @@ defmodule DebtCeiling.Config do
           packs: [atom()],
           warnings: :diagnostics | :compiler,
           rules: [Rule.t()],
-          debt_tags: list(),
+          debt_tags: [Tags.Tag.t()],
+          deadlines: [on_due: :warn | :fail],
           raw: keyword()
         }
 
@@ -88,7 +95,9 @@ defmodule DebtCeiling.Config do
          {:ok, packs} <- atom_list(keyword, :packs),
          {:ok, warnings} <- warnings(keyword),
          {:ok, rule_specs} <- rule_specs(keyword, packs),
-         {:ok, rules} <- build_rules(rule_specs) do
+         {:ok, rules} <- build_rules(rule_specs),
+         {:ok, debt_tags} <- Tags.from_config(Keyword.get(keyword, :debt_tags, [])),
+         {:ok, deadlines} <- deadlines(keyword) do
       {:ok,
        %__MODULE__{
          root: root,
@@ -98,7 +107,8 @@ defmodule DebtCeiling.Config do
          packs: packs,
          warnings: warnings,
          rules: rules,
-         debt_tags: Keyword.get(keyword, :debt_tags, []),
+         debt_tags: debt_tags,
+         deadlines: deadlines,
          raw: keyword
        }}
     end
@@ -236,6 +246,22 @@ defmodule DebtCeiling.Config do
     case Keyword.get(keyword, :warnings, :diagnostics) do
       w when w in [:diagnostics, :compiler] -> {:ok, w}
       other -> {:error, "warnings must be :diagnostics or :compiler, got: #{inspect(other)}"}
+    end
+  end
+
+  defp deadlines(keyword) do
+    deadlines = Keyword.get(keyword, :deadlines, [])
+
+    with :ok <- check_keyword(deadlines, "deadlines"),
+         :ok <- check_duplicate_keys(deadlines, "deadlines"),
+         :ok <- check_keys(deadlines, [:on_due], "deadlines") do
+      case Keyword.get(deadlines, :on_due, :warn) do
+        on_due when on_due in [:warn, :fail] ->
+          {:ok, [on_due: on_due]}
+
+        other ->
+          {:error, "deadlines: on_due must be :warn or :fail, got: #{inspect(other)}"}
+      end
     end
   end
 

@@ -427,4 +427,59 @@ defmodule DebtCeiling.ConfigTest do
                "rule :r: group_by applies to ceiling rules only; this rule's policy is :ledger"
     end
   end
+
+  describe "debt_tags" do
+    test "are validated and built into tags at load", %{tmp_dir: dir} do
+      File.write!(
+        Path.join(dir, ".debt_ceiling.exs"),
+        ~s([debt_tags: [{HTTPoison, reason: "use Req", instead: "Req"}, ) <>
+          ~s({{Jason, :decode!, 1}, reason: "use MyApp.JSON.decode!/1"}]])
+      )
+
+      assert {:ok, %Config{debt_tags: [poison, jason]}} = Config.load(dir)
+
+      assert %DebtCeiling.Tags.Tag{target: HTTPoison, instead: "Req", source: :config} = poison
+      assert %DebtCeiling.Tags.Tag{target: {Jason, :decode!, 1}, on_due: :warn} = jason
+    end
+
+    test "default to none", %{tmp_dir: dir} do
+      assert {:ok, %Config{debt_tags: []}} = Config.from_keyword([], dir)
+    end
+
+    test "a bad entry is a config error naming it", %{tmp_dir: dir} do
+      assert Config.from_keyword([debt_tags: [{HTTPoison, untill: ~D[2027-01-01]}]], dir) ==
+               {:error, "debt_tags[0] (HTTPoison): unknown key :untill; reason is required"}
+
+      assert Config.from_keyword([debt_tags: :none], dir) ==
+               {:error,
+                "debt_tags must be a list of {Module, opts} or {{Module, :fun, arity}, opts}"}
+    end
+  end
+
+  describe "deadlines" do
+    test "on_due defaults to :warn", %{tmp_dir: dir} do
+      assert {:ok, %Config{deadlines: [on_due: :warn]}} = Config.from_keyword([], dir)
+
+      assert {:ok, %Config{deadlines: [on_due: :warn]}} =
+               Config.from_keyword([deadlines: []], dir)
+    end
+
+    test "on_due may be :fail", %{tmp_dir: dir} do
+      assert {:ok, %Config{deadlines: [on_due: :fail]}} =
+               Config.from_keyword([deadlines: [on_due: :fail]], dir)
+    end
+
+    test "a bad value, an unknown key or a non-keyword is a config error", %{tmp_dir: dir} do
+      for {deadlines, message} <- [
+            {[on_due: :error], "deadlines: on_due must be :warn or :fail, got: :error"},
+            {[on_due: nil], "deadlines: on_due must be :warn or :fail, got: nil"},
+            {[ondue: :fail], "unknown key :ondue in deadlines; known keys: :on_due"},
+            {[on_due: :warn, on_due: :fail], "duplicate key :on_due in deadlines"},
+            {:fail, "deadlines must be a keyword list, got: :fail"},
+            {[:fail], "deadlines must be a keyword list, got: [:fail]"}
+          ] do
+        assert Config.from_keyword([deadlines: deadlines], dir) == {:error, message}
+      end
+    end
+  end
 end

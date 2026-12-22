@@ -175,7 +175,6 @@ defmodule DebtCeiling.Runner.LedgerBase do
       config
       |> Map.from_struct()
       |> Map.drop([:root, :rules, :raw])
-      |> Map.put(:deadlines, Keyword.get(config.raw, :deadlines))
 
     term = Rule.stable_term({package_version, rule.name, rule.digest, settings})
 

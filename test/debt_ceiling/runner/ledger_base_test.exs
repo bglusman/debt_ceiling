@@ -354,9 +354,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
           {[led: [tier: :reviewed]], [exclude: ["lib/x"], paths: ["src"]]},
           {[led: [tier: :reviewed, source: ScopedStub]], [exclude: ["lib/x"], paths: ["src"]]},
           {[led: [tier: :reviewed, source: ScopedStub]],
-           [exclude: ["lib/x"], paths: ["src"], debt_tags: [tag: 1]]},
+           [exclude: ["lib/x"], paths: ["src"], debt_tags: [{Foo, reason: "a"}]]},
           {[led: [tier: :reviewed, source: ScopedStub]],
-           [exclude: ["lib/x"], paths: ["src"], debt_tags: [tag: 2]]}
+           [exclude: ["lib/x"], paths: ["src"], debt_tags: [{Foo, reason: "b"}]]}
         ] do
       config(repo, rules, top)
       run!(repo, base: "main")
@@ -375,7 +375,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert name.(config, "0.1.0") == name.(%{config | root: "/b", raw: [x: 1]}, "0.1.0")
     assert name.(config, "0.1.0") != name.(config, "0.1.1")
     assert name.(config, "0.1.0") != name.(%{config | warnings: :compiler}, "0.1.0")
-    assert name.(config, "0.1.0") != name.(%{config | raw: [deadlines: [x: 1]]}, "0.1.0")
+    assert name.(config, "0.1.0") != name.(%{config | deadlines: [on_due: :fail]}, "0.1.0")
     assert name.(config, "0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
   end
 
