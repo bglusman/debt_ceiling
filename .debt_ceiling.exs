@@ -1,25 +1,20 @@
 # debt_ceiling checks itself. CI runs `mix debt_ceiling --check --base` on every pull request.
 #
 # Each rule holds the code to something the package promises: a user's bad input is an error message and
-# never a crash, git runs through one module, and only the config is evaluated.
+# never a crash, git runs through one module, and only the config is evaluated. A rule counts the usual way
+# of writing a thing, not every way: `:os.cmd/1` would pass `system_commands`.
 [
   rules: [
     bang_file_calls: [
+      # Every function of File whose name ends in `!`: the config is Elixir.
       pattern:
         {:call, File,
-         [
-           :read!,
-           :write!,
-           :stat!,
-           :ls!,
-           :cp!,
-           :cp_r!,
-           :mkdir_p!,
-           :mkdir!,
-           :rm!,
-           :rm_rf!,
-           :rename!
-         ]},
+         for(
+           {name, _arity} <- File.__info__(:functions),
+           String.ends_with?(to_string(name), "!"),
+           uniq: true,
+           do: name
+         )},
       message:
         "Bad input is an error message, never a crash: use the version without `!` and return {:error, message}."
     ],
@@ -30,7 +25,17 @@
     ],
     code_evaluation: [
       pattern:
-        {:call, Code, [:eval_string, :eval_file, :eval_quoted, :compile_string, :require_file]},
+        {:call, Code,
+         [
+           :eval_string,
+           :eval_file,
+           :eval_quoted,
+           :eval_quoted_with_env,
+           :compile_string,
+           :compile_quoted,
+           :compile_file,
+           :require_file
+         ]},
       message: "Only .debt_ceiling.exs is evaluated. Read anything else as data."
     ],
     runtime_atoms: [
@@ -44,7 +49,8 @@
     ],
     application_env: [
       pattern:
-        {:call, Application, [:get_env, :fetch_env, :fetch_env!, :compile_env, :compile_env!]},
+        {:call, Application,
+         [:get_env, :fetch_env, :fetch_env!, :get_all_env, :compile_env, :compile_env!]},
       message: "Settings belong in .debt_ceiling.exs, where a user can find them."
     ],
     todos: [
@@ -60,7 +66,8 @@
       glob: "**/*.ex",
       policy: :ledger,
       tier: :reviewed,
-      message: "Check that it catches only what it means to, and that the error reaches the user."
+      message:
+        "This file has one more rescue (or catch) than before, perhaps not at this line. Check that it catches only what it means to, and that the error reaches the user."
     ]
   ]
 ]

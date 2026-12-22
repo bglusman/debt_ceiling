@@ -3,9 +3,9 @@ Looking for the Ruby gem? See the [master branch](https://github.com/bglusman/de
 # DebtCeiling
 
 `debt_ceiling` keeps technical debt in an Elixir project from growing, and makes it shrink on purpose. Its
-core is a ratchet: for each rule, the amount of debt may fall but never rise. Credo checks, structure
-analysis, git history and debt declared on functions are all sources of findings that feed the ratchet or
-an advisory.
+core is a ratchet: for each rule, the amount of debt may fall but never rise. Today it counts patterns in
+your code; Credo checks, structure analysis, git history and debt declared on functions are planned as
+further sources (see [Status](#status)).
 
 ## Status
 
@@ -38,8 +38,8 @@ It needs Elixir 1.17 or later and has no runtime dependencies. CI tests Elixir 1
 ## Configuration: `.debt_ceiling.exs`
 
 The config lives in `.debt_ceiling.exs` at the project root (the umbrella root in an umbrella). It is
-evaluated as Elixir and returns a keyword list. Without it every task stops with "No .debt_ceiling.exs
-found." A minimal config:
+evaluated as Elixir and returns a keyword list. Without it every task stops with an error. A
+minimal config:
 
 ```elixir
 [
@@ -190,11 +190,13 @@ built-in sources they compile nothing.
 - **ceiling** - findings are counted per key (the file), and the gate is the rule's total: a total above
   the baseline's total is a violation, and the report names the files whose rows rose. Moving occurrences
   between files passes; adding one does not. Ceiling rules have a [baseline file](#baseline-files).
-- **ledger** - findings are compared one by one, by fingerprint (rule, file, enclosing function and the
-  finding's text, not its line), between the base side and HEAD; new findings are violations. It needs
-  `--base`: without one, every finding is reported and none is a violation. The base side runs on a
-  temporary `git worktree` of the base commit with HEAD's config, cached under
-  `_build/debt_ceiling/cache/ledger`. No baseline file. Options:
+- **ledger** - findings are compared one by one, by fingerprint (rule, file, enclosing function and
+  message, not the line), between the base side and HEAD; new findings are violations. Findings that
+  share all of those (any two matches in a file, for a regex rule) are told apart by their order only: the
+  last one is listed as new, and replacing one with another goes unnoticed. It needs `--base`: without
+  one, every finding is reported and none is a violation. The base side runs on a temporary
+  `git worktree` of the base commit with HEAD's config, cached under `_build/debt_ceiling/cache/ledger`.
+  No baseline file. Options:
   - `scope:` - `:all` (default) or `:changed`: only findings in the files the branch changed count, on
     both sides.
   - `count_changed:` - `true` also counts a finding whose data changed as new (default `false`).
