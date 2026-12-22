@@ -233,6 +233,56 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert files(second.resolved) == ["lib/a.ex"]
   end
 
+  # Each `mix debt_ceiling --base` is a fresh VM that has not loaded the project's modules, so the
+  # atoms in a cached finding's scope (a module deleted on HEAD, say) do not exist when it is read.
+  test "a second OS process reads the cache, scopes of modules gone from HEAD included",
+       %{repo: repo} do
+    GitRepo.write(repo, ".debt_ceiling.exs", """
+    [rules: [led: [pattern: {:call, Process, :put}, policy: :ledger, tier: :hard]]]
+    """)
+
+    GitRepo.write(repo, "lib/keep.ex", """
+    defmodule DcNeonProbe.Keep do
+      def k, do: Process.put(:k, 1)
+    end
+    """)
+
+    GitRepo.write(repo, "lib/legacy.ex", """
+    defmodule DcNeonProbe.LegacyGone do
+      def dc_neon_gone_fun, do: Process.put(:g, 1)
+    end
+    """)
+
+    GitRepo.commit(repo, "main")
+    GitRepo.branch(repo, "feature")
+    File.rm!(Path.join(repo, "lib/legacy.ex"))
+    GitRepo.commit(repo, "delete the legacy module")
+
+    script = """
+    [root] = System.argv()
+    {:ok, report} = DebtCeiling.Runner.run(root, base: "main")
+    [o] = report.outcomes
+    IO.puts(inspect({o.status, o.error, Enum.map(o.resolved, & &1.scope)}))
+    """
+
+    run = fn ->
+      System.cmd(
+        System.find_executable("elixir"),
+        ["-pa", Application.app_dir(:debt_ceiling, "ebin"), "-e", script, "--", repo],
+        stderr_to_stdout: true
+      )
+    end
+
+    expected = "{:pass, nil, [{DcNeonProbe.LegacyGone, :dc_neon_gone_fun, 0}]}\n"
+    assert run.() == {expected, 0}
+    assert [_cache] = cache_files(repo)
+
+    # A checkout is now impossible, so the second process can only pass by reading the cache.
+    File.rm_rf!(worktrees(repo))
+    File.write!(worktrees(repo), "not a directory")
+    assert run.() == {expected, 0}
+  end
+
   test "a cache write deletes cache files older than 30 days and keeps newer ones", %{repo: repo} do
     config(repo, led: [tier: :hard])
     two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})

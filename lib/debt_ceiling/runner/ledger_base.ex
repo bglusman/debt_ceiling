@@ -229,8 +229,12 @@ defmodule DebtCeiling.Runner.LedgerBase do
 
   defp findings?(_), do: false
 
+  # Not `:safe`: a finding's scope holds the project's module and function atoms, which a fresh VM
+  # (each `mix debt_ceiling` run) has not loaded, and a module deleted on HEAD never will be; `:safe`
+  # would refuse every such file. The cache is written only by this package under `_build/`, so it is
+  # trusted as `.beam` files there are; its shape is still checked, and anything else is a miss.
   defp decode(binary) do
-    :erlang.binary_to_term(binary, [:safe])
+    :erlang.binary_to_term(binary)
   rescue
     ArgumentError -> :corrupt
   end
