@@ -331,8 +331,9 @@ uncommitted and untracked files.
 config :debt_ceiling, git_executable: "/opt/bin/git"
 ```
 
-Reading a file's content from git (a base side or a ledger side) runs git through a POSIX `sh`, to
-discard its stderr; every other git call runs `git` directly. So Windows is not supported in 0.1.
+Git commands whose output is parsed as data (reading a base side's files, listing changed and
+untracked files) run git through a POSIX `sh`, to discard its stderr; worktree paths are resolved
+with `sh` too. Every other git call runs `git` directly. So Windows is not supported in 0.1.
 
 The package writes under `.debt_ceiling/` (baselines), `_build/debt_ceiling/` (the ledger cache, pruned
 of files older than 30 days, and temporary worktrees) and, where you ask with `--out PATH`, that path.
