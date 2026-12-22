@@ -4,6 +4,7 @@ defmodule DebtCeiling.CallsTest do
 
   alias DebtCeiling.AtomicFile
   alias DebtCeiling.Calls
+  alias DebtCeiling.Calls.Paths
 
   setup {DebtCeiling.Test.TmpDir, :unique}
 
@@ -243,23 +244,23 @@ defmodule DebtCeiling.CallsTest do
 
   describe "relative/2" do
     test "a file inside the root is relative to it, with /", ctx do
-      assert Calls.relative(Path.join(ctx.root, "lib/a.ex"), ctx.root) == {:ok, "lib/a.ex"}
-      assert Calls.relative(Path.join(ctx.root, "lib/../lib/a.ex"), ctx.root) == {:ok, "lib/a.ex"}
+      assert Paths.relative(Path.join(ctx.root, "lib/a.ex"), ctx.root) == {:ok, "lib/a.ex"}
+      assert Paths.relative(Path.join(ctx.root, "lib/../lib/a.ex"), ctx.root) == {:ok, "lib/a.ex"}
     end
 
     test "a file outside the root, or the root itself, is not", ctx do
-      assert Calls.relative(Path.join(ctx.tmp_dir, "elsewhere.ex"), ctx.root) == :error
-      assert Calls.relative(ctx.root <> "-sibling/a.ex", ctx.root) == :error
-      assert Calls.relative(ctx.root, ctx.root) == :error
-      assert Calls.relative("nofile", ctx.root) == :error
+      assert Paths.relative(Path.join(ctx.tmp_dir, "elsewhere.ex"), ctx.root) == :error
+      assert Paths.relative(ctx.root <> "-sibling/a.ex", ctx.root) == :error
+      assert Paths.relative(ctx.root, ctx.root) == :error
+      assert Paths.relative("nofile", ctx.root) == :error
     end
   end
 
   describe "root/0 and calls_dir/0" do
     test "default to the project's directory and build path" do
-      assert Calls.root() == File.cwd!()
+      assert Paths.root() == File.cwd!()
 
-      assert Calls.calls_dir() ==
+      assert Paths.calls_dir() ==
                Path.expand(Path.join(Mix.Project.build_path(), "debt_ceiling/calls"))
     end
 
@@ -267,8 +268,8 @@ defmodule DebtCeiling.CallsTest do
       put_env(:root, ctx.root)
       put_env(:calls_dir, ctx.calls)
 
-      assert Calls.root() == ctx.root
-      assert Calls.calls_dir() == ctx.calls
+      assert Paths.root() == ctx.root
+      assert Paths.calls_dir() == ctx.calls
     end
 
     test "an umbrella child's root is the umbrella's", ctx do
@@ -300,7 +301,7 @@ defmodule DebtCeiling.CallsTest do
 
       {root, calls_dir} =
         Mix.Project.in_project(:calls_test_child, child, fn _module ->
-          {Calls.root(), Calls.calls_dir()}
+          {Paths.root(), Paths.calls_dir()}
         end)
 
       assert root == umbrella

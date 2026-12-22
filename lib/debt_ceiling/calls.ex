@@ -29,9 +29,7 @@ defmodule DebtCeiling.Calls do
   # A record is current when it is complete, its hash matches the file's content and its version the
   # package's. Content, not mtime, decides, so a CI cache restored with reset mtimes stays current.
   #
-  # Two application env keys, internal and for tests only, override where records go:
-  # `:debt_ceiling, :calls_dir` (the calls directory) and `:debt_ceiling, :root` (the directory record
-  # paths are relative to).
+  # `DebtCeiling.Calls.Paths` says where the records and the root are.
 
   alias DebtCeiling.AtomicFile
   alias DebtCeiling.Calls.Shape
@@ -86,63 +84,6 @@ defmodule DebtCeiling.Calls do
   @doc false
   @spec record_path(Path.t(), String.t()) :: Path.t()
   def record_path(calls_dir, rel), do: Path.join(calls_dir, hash(rel) <> ".etf")
-
-  @doc false
-  # The directory record paths are relative to: the `:root` env override, else the umbrella root
-  # when the current Mix project is an umbrella child (its lockfile lives in an ancestor directory),
-  # else the current directory.
-  @spec root() :: Path.t()
-  def root do
-    case Application.fetch_env(:debt_ceiling, :root) do
-      {:ok, root} when is_binary(root) -> Path.expand(root)
-      _ -> mix_root(File.cwd!())
-    end
-  end
-
-  defp mix_root(cwd) do
-    with true <- mix_project?(),
-         lockfile when is_binary(lockfile) <- Mix.Project.config()[:lockfile],
-         dir = lockfile |> Path.expand(cwd) |> Path.dirname(),
-         {:ok, _} <- relative(cwd, dir) do
-      dir
-    else
-      _ -> cwd
-    end
-  end
-
-  @doc false
-  # The calls directory: the `:calls_dir` env override, else `debt_ceiling/calls` under the current
-  # Mix project's build path, else nil (no Mix project: nothing is recorded).
-  @spec calls_dir() :: Path.t() | nil
-  def calls_dir do
-    case Application.fetch_env(:debt_ceiling, :calls_dir) do
-      {:ok, dir} when is_binary(dir) ->
-        Path.expand(dir)
-
-      _ ->
-        if mix_project?(),
-          do: Path.expand(Path.join(Mix.Project.build_path(), "debt_ceiling/calls"))
-    end
-  end
-
-  # Mix may be absent (plain `elixirc`) or not running a project.
-  defp mix_project? do
-    Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil
-  catch
-    :exit, _ -> false
-  end
-
-  @doc false
-  # `file` relative to `root`, with `/`, when it is inside it (not the root itself); `:error` otherwise.
-  @spec relative(Path.t(), Path.t()) :: {:ok, String.t()} | :error
-  def relative(file, root) do
-    file = Path.split(Path.expand(file))
-    root = Path.split(Path.expand(root))
-
-    if length(file) > length(root) and List.starts_with?(file, root),
-      do: {:ok, Enum.join(Enum.drop(file, length(root)), "/")},
-      else: :error
-  end
 
   @doc false
   # Writes a record through `AtomicFile`, creating the directory.

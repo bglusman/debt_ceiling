@@ -41,6 +41,7 @@ defmodule DebtCeiling.Tracer do
   """
 
   alias DebtCeiling.Calls
+  alias DebtCeiling.Calls.Paths
 
   @call_events [:remote_function, :imported_function, :remote_macro, :imported_macro]
   @max_errors 10
@@ -107,10 +108,10 @@ defmodule DebtCeiling.Tracer do
   # record of the old calls under the new content's hash; Mix sees the newer mtime and compiles the
   # file again next time, which replaces the record.
   defp start(file) do
-    root = Calls.root()
+    root = Paths.root()
 
-    with dir when is_binary(dir) <- Calls.calls_dir(),
-         {:ok, rel} <- Calls.relative(file, root),
+    with dir when is_binary(dir) <- Paths.calls_dir(),
+         {:ok, rel} <- Paths.relative(file, root),
          _ = File.rm(Calls.record_path(dir, rel)),
          {:ok, content} <- File.read(file) do
       %{
@@ -204,7 +205,7 @@ defmodule DebtCeiling.Tracer do
   defp at(file, _line, %{file: file}), do: nil
 
   defp at(file, line, %{root: root}) do
-    case Calls.relative(file, root) do
+    case Paths.relative(file, root) do
       {:ok, rel} -> {rel, line}
       :error -> {file, line}
     end

@@ -6,7 +6,8 @@ defmodule DebtCeiling.Compiler.App do
   # The compiler's files sit under `_build/<env>/debt_ceiling/`: the call records in `calls/`, shared by
   # an umbrella's apps, and in `apps/` each app's manifest and tag cache.
 
-  alias DebtCeiling.{Calls, Config, Files, Rule}
+  alias DebtCeiling.{Config, Files, Rule}
+  alias DebtCeiling.Calls.Paths
 
   @enforce_keys [:name, :root, :dir, :source_paths, :calls_dir, :manifest, :tags_cache]
   defstruct @enforce_keys
@@ -26,9 +27,9 @@ defmodule DebtCeiling.Compiler.App do
   # root itself); those outside the root have no call records and are left out.
   @spec current() :: t()
   def current do
-    root = Calls.root()
+    root = Paths.root()
     config = Mix.Project.config()
-    calls_dir = Calls.calls_dir()
+    calls_dir = Paths.calls_dir()
     files = Path.join([Path.dirname(calls_dir), "apps", to_string(config[:app])])
 
     %__MODULE__{
@@ -43,7 +44,7 @@ defmodule DebtCeiling.Compiler.App do
   end
 
   defp relative(path, root) do
-    case Calls.relative(path, root) do
+    case Paths.relative(path, root) do
       {:ok, rel} -> [rel]
       :error -> if Path.expand(path) == root, do: [""], else: []
     end

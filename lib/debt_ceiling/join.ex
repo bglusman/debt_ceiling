@@ -11,6 +11,7 @@ defmodule DebtCeiling.Join do
   # `(tag)` in the caller's column, so a tag nobody calls still has a ceiling.
 
   alias DebtCeiling.{Baseline, Calls}
+  alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Tags.Tag
 
   @type tags :: %{Tag.target() => Tag.t()}
@@ -103,7 +104,7 @@ defmodule DebtCeiling.Join do
   def tag_file(%Tag{file: nil}, _root), do: nil
 
   def tag_file(%Tag{file: file}, root) do
-    case Calls.relative(file, root) do
+    case Paths.relative(file, root) do
       {:ok, rel} -> rel
       :error -> nil
     end
