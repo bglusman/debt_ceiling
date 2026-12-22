@@ -3,8 +3,10 @@ defmodule DebtCeiling.TracerTest do
   # fixture modules load under fixed names.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureIO
+
   alias DebtCeiling.Calls
-  alias DebtCeiling.Fixtures.Traced.{Caller, Second, Slow, Target, Waiting}
+  alias DebtCeiling.Fixtures.Traced.{Caller, Keeper, Relocated, Second, Slow, Target, Waiting}
   alias DebtCeiling.Tracer
 
   @moduletag :tmp_dir
@@ -51,13 +53,18 @@ defmodule DebtCeiling.TracerTest do
   # Compiles the fixture files (relative to the copied project) with the tracer (and `extra`
   # tracers); the modules are unloaded and `out` leaves the code path when the test exits.
   defp compile!(ctx, files, extra \\ []) do
+    {:ok, modules, _diagnostics} = compile(ctx, files, extra)
+    modules
+  end
+
+  defp compile(ctx, files, extra \\ []) do
     out = Path.join(ctx.tmp_dir, "ebin")
     File.mkdir_p!(out)
     previous = Code.get_compiler_option(:tracers)
     Code.put_compiler_option(:tracers, [Tracer | extra])
 
     try do
-      {:ok, modules, _diagnostics} =
+      result =
         files
         |> Enum.map(&Path.join(ctx.project, &1))
         |> Kernel.ParallelCompiler.compile_to_path(out, return_diagnostics: true)
@@ -65,11 +72,11 @@ defmodule DebtCeiling.TracerTest do
       # compile_to_path/3 may leave `out` on the code path, where the next compile would find the
       # modules again and warn that it redefines them.
       on_exit(fn ->
-        Enum.each(modules, &unload/1)
+        with {:ok, modules, _diagnostics} <- result, do: Enum.each(modules, &unload/1)
         Code.delete_path(out)
       end)
 
-      modules
+      result
     after
       Code.put_compiler_option(:tracers, previous)
     end
@@ -108,6 +115,7 @@ defmodule DebtCeiling.TracerTest do
 
       expected = [
         call({Caller, :body}, {Target, :__using__, 1}, line.("use DebtCeiling"), :remote_macro),
+        call({Caller, :body}, {Target, :import}, line.("import DebtCeiling"), :import),
         call({Caller, :used, 0}, fun, line.("use DebtCeiling"), :remote_function),
         call({Caller, :body}, fun, line.("@body"), :remote_function),
         call({Caller, :remote, 0}, fun, line.("def remote,"), :remote_function),
@@ -199,14 +207,14 @@ defmodule DebtCeiling.TracerTest do
 
       events = collect_probe([])
 
-      # waiting.ex started, waited for Slow while slow.ex ran to its end, then finished, in one
-      # process throughout.
-      assert [
-               {:start, "waiting.ex", pid},
-               {:start, "slow.ex", _},
-               {:stop, "slow.ex", _},
-               {:stop, "waiting.ex", pid}
-             ] = events
+      # waiting.ex ran in one process, and slow.ex, which it needs, finished first. (Which file
+      # starts first is up to the scheduler.)
+      assert [waiting_pid] = for({:start, "waiting.ex", pid} <- events, do: pid)
+      started = Enum.find_index(events, &(&1 == {:start, "waiting.ex", waiting_pid}))
+      stopped = Enum.find_index(events, &(&1 == {:stop, "waiting.ex", waiting_pid}))
+      slow_stopped = Enum.find_index(events, &match?({:stop, "slow.ex", _}, &1))
+      assert started < stopped
+      assert slow_stopped < stopped
 
       %{"suspend/waiting.ex" => record} = Calls.read_all(ctx.calls)
       line = &line_of(ctx, "suspend/waiting.ex", &1)
@@ -231,6 +239,95 @@ defmodule DebtCeiling.TracerTest do
                line.("after_wait"),
                :remote_function
              ) in record.calls
+    end
+
+    test "calls located in another file belong to the file being compiled", ctx do
+      compile!(ctx, ["lib/target.ex", "lib/located.ex", "lib/relocated.ex"])
+      records = Calls.read_all(ctx.calls)
+      record = records["lib/relocated.ex"]
+      line = &line_of(ctx, "lib/relocated.ex", &1)
+      kept_line = line_of(ctx, "lib/located.ex", "def kept_def")
+      fun = {Target, :fun, 1}
+
+      # `@file` is resolved against the directory the compiler runs in, here outside the root.
+      template = Path.expand("templates/page.eex")
+
+      assert Enum.sort(calls_into(record, [Target, Keeper])) ==
+               Enum.sort([
+                 call(
+                   {Relocated, :body},
+                   {Keeper, :__using__, 1},
+                   line.("use Debt"),
+                   :remote_macro
+                 ),
+                 call({Relocated, :before, 0}, fun, line.("def before"), :remote_function),
+                 {Relocated, :kept_def, 0}
+                 |> call(fun, kept_line, :remote_function)
+                 |> Map.put(:at, {"lib/located.ex", kept_line}),
+                 {Relocated, :template, 0}
+                 |> call(fun, line.("def template"), :remote_function)
+                 |> Map.put(:at, {template, line.("def template")})
+               ])
+
+      assert calls_into(records["lib/located.ex"], [Target]) == []
+    end
+
+    test "leaves out the compiler's own calls", ctx do
+      compile!(ctx, ["lib/target.ex", "lib/caller.ex"])
+
+      callees =
+        for {_file, record} <- Calls.read_all(ctx.calls), call <- record.calls do
+          elem(call.callee, 0)
+        end
+
+      refute Enum.any?(callees, &(&1 in [Kernel, Kernel.SpecialForms, Module]))
+      refute Enum.any?(callees, &String.starts_with?(Atom.to_string(&1), "elixir_"))
+    end
+
+    test "a file that fails to compile has no record, not even its previous one", ctx do
+      file = Path.join(ctx.project, "lib/failing.ex")
+
+      source = fn rest ->
+        """
+        defmodule DebtCeiling.Fixtures.Traced.Failing do
+          def a, do: String.upcase("a")
+          #{rest}
+        end
+        """
+      end
+
+      for rest <- [
+            ~s(raise "boom"),
+            "def b, do: undefined_variable",
+            "defmodule In, do: raise(1)"
+          ] do
+        File.write!(file, source.("def b, do: :ok"))
+        capture_io(:stderr, fn -> compile!(ctx, ["lib/failing.ex"]) end)
+        assert %{"lib/failing.ex" => _} = Calls.read_all(ctx.calls)
+
+        File.write!(file, source.(rest))
+
+        capture_io(:stderr, fn ->
+          assert {:error, _errors, _warnings} = compile(ctx, ["lib/failing.ex"])
+        end)
+
+        assert Calls.read_all(ctx.calls) == %{}, rest
+      end
+    end
+
+    test "compiling some files again leaves the other files' records alone", ctx do
+      compile!(ctx, ["lib/target.ex", "lib/caller.ex"])
+      before = Calls.read_all(ctx.calls)
+      caller = Path.join(ctx.project, "lib/caller.ex")
+      File.write!(caller, String.replace(File.read!(caller), "Target.fun(1)", "Target.mac(1)"))
+
+      capture_io(:stderr, fn -> compile!(ctx, ["lib/caller.ex"]) end)
+      again = Calls.read_all(ctx.calls)
+
+      assert again["lib/target.ex"] == before["lib/target.ex"]
+      assert again["lib/caller.ex"].sha256 == sha256(caller)
+      assert again["lib/caller.ex"].calls != before["lib/caller.ex"].calls
+      assert Calls.stale(ctx.project, ["lib/caller.ex", "lib/target.ex"], ctx.calls) == []
     end
 
     test "skips files outside the root", ctx do
@@ -321,6 +418,33 @@ defmodule DebtCeiling.TracerTest do
       Tracer.trace(:stop, env)
 
       assert record!(ctx).calls == []
+    end
+
+    test "attributes events to the innermost file being compiled", ctx do
+      env = ctx.env
+      inner = %{env | file: "nofile"}
+      event = &{:remote_function, [line: &1], Target, :fun, 1}
+
+      Tracer.trace(:start, env)
+      Tracer.trace(:start, inner)
+      Tracer.trace(event.(1), inner)
+      Tracer.trace(:stop, inner)
+      Tracer.trace(event.(2), env)
+      Tracer.trace(:stop, env)
+
+      assert [%{line: 2} = call] = record!(ctx).calls
+      refute Map.has_key?(call, :at)
+    end
+
+    test "removes the file's record as soon as it starts compiling", ctx do
+      Tracer.trace(:start, ctx.env)
+      Tracer.trace(:stop, ctx.env)
+      assert record!(ctx)
+
+      Tracer.trace(:start, ctx.env)
+      assert Calls.read_all(ctx.calls) == %{}
+      Tracer.trace(:stop, ctx.env)
+      assert record!(ctx)
     end
 
     test "does nothing for a file it cannot read", ctx do

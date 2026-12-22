@@ -17,7 +17,10 @@ Planned, not in 0.1 yet:
 - the Credo adapter (Credo checks as a rule's source);
 - the structure pack (runtime cycles, fixed-shape maps) and hotspots (files by size and fix commits);
 - debt tags (`@doc debt: [...]` on functions, with `until:` deadlines) and the `debt_tags:` and
-  `deadlines:` config keys;
+  `deadlines:` config keys. Not counted as calls of tagged code:
+  - dynamic calls (`apply/3`, a module in a variable, `struct/2`);
+  - a struct in module-body code (e.g. `@default %S{}`);
+  - code in dependencies, test files compiled by ExUnit and files outside the rule's paths;
 - packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
 - the Markdown report and the sticky PR comment;
 - the installer, `mix igniter.install debt_ceiling`, which will write `.debt_ceiling.exs`, seed the

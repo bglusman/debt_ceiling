@@ -12,15 +12,21 @@ defmodule DebtCeiling.Tracer do
       ]
 
   It records remote and imported function and macro calls (captures, `use` and calls a macro
-  expands into included), and struct expansions inside functions, each with its caller (the
-  module's function, or the module body) and line. Calls a macro generates with `generated: true`
-  or `location: :keep` are marked as such. It ignores the `behaviour_info/1` call `@behaviour`
-  makes and structs named in typespecs. Dynamic calls (`apply/3`, a module in a variable) are not
-  seen.
+  expands into included), imports, and struct expansions inside functions, each with its caller
+  (the module's function, or the module body) and line. Calls a macro generates with
+  `generated: true` or `location: :keep` are marked as such. It ignores the `behaviour_info/1` call
+  `@behaviour` makes, structs named in typespecs, and calls to `Kernel`, `Kernel.SpecialForms`,
+  `Module` and the compiler's own `:elixir_*` modules. Dynamic calls (`apply/3`, a module in a
+  variable) and structs in module-body code (`@default %MyStruct{}`) are not seen.
+
+  A call belongs to the file being compiled, also when its code is located in another one: a
+  template embedded with `@file`, or a function a macro defines with `location: :keep`. Such a call
+  also keeps the file and line it is located at.
 
   Each file's calls are written when the file finishes compiling, to
   `_build/<env>/debt_ceiling/calls/`, with the file's SHA-256 and the package version, so a stale
-  record is found by content rather than by mtime. Paths are relative to the project root (the
+  record is found by content rather than by mtime. The previous record is removed when the file
+  starts compiling, and a file with a module that fails to compile gets none. Paths are relative to the project root (the
   umbrella's in an umbrella); files outside it are not recorded. The tracer never raises into the
   compiler: an internal error drops the event and is noted in the record, and without a Mix
   project it records nothing.
@@ -29,7 +35,14 @@ defmodule DebtCeiling.Tracer do
   alias DebtCeiling.Calls
 
   @call_events [:remote_function, :imported_function, :remote_macro, :imported_macro]
+  @compiler_modules [Kernel, Kernel.SpecialForms, Module]
   @max_errors 10
+
+  # The process dictionary holds a stack with one state per file this process is compiling, the
+  # innermost first (code evaluated while a file compiles may start another). Events go to the
+  # innermost file, never to `env.file`, which `@file` and `location: :keep` change. A file that is
+  # not recorded has `nil` on the stack, so that every `:stop` pops its own `:start`.
+  @stack {__MODULE__, :files}
 
   @doc false
   @spec trace(tuple() | atom(), Macro.Env.t()) :: :ok
@@ -38,34 +51,30 @@ defmodule DebtCeiling.Tracer do
     :ok
   catch
     kind, reason ->
-      note_error(event, env, kind, reason)
+      note_error(event, kind, reason)
       :ok
   end
 
   defp handle(:start, %Macro.Env{file: file}) do
-    with dir when is_binary(dir) <- Calls.calls_dir(),
-         {:ok, rel} <- Calls.relative(file, Calls.root()),
-         {:ok, content} <- File.read(file) do
-      state = %{dir: dir, rel: rel, sha256: Calls.hash(content), count: 0, events: [], errors: []}
-      Process.put(key(file), state)
-    end
+    Process.put(@stack, [nil | stack()])
+    put_current(start(file))
   end
 
-  defp handle(:stop, %Macro.Env{file: file}) do
-    case Process.delete(key(file)) do
-      %{} = state ->
-        Calls.write(state.dir, %{
-          file: state.rel,
-          sha256: state.sha256,
-          version: Calls.version(),
-          calls: calls(state.events),
-          errors: Enum.reverse(state.errors)
-        })
+  defp handle(:stop, _env) do
+    case stack() do
+      [state | rest] ->
+        Process.put(@stack, rest)
+        stop(state)
 
-      nil ->
+      [] ->
         :ok
     end
   end
+
+  # Every module that opens and compiles completely is reported by both events, so a difference at
+  # the file's `:stop` means that a module failed.
+  defp handle(:defmodule, _env), do: count_open(1)
+  defp handle({:on_module, _bytecode, _ignore}, _env), do: count_open(-1)
 
   defp handle({kind, meta, module, fun, arity}, env) when kind in @call_events do
     cond do
@@ -75,6 +84,8 @@ defmodule DebtCeiling.Tracer do
     end
   end
 
+  defp handle({:import, meta, module, _opts}, env), do: add(env, :import, meta, {module, :import})
+
   # With no enclosing function, a struct expansion comes from a typespec (or a module attribute).
   defp handle({:struct_expansion, _meta, _module, _keys}, %Macro.Env{function: nil}), do: :ok
 
@@ -83,43 +94,114 @@ defmodule DebtCeiling.Tracer do
 
   defp handle(_event, _env), do: :ok
 
-  defp add(%Macro.Env{file: file} = env, kind, meta, callee) do
-    case Process.get(key(file)) do
-      %{count: count, events: events} = state ->
-        event = %{
-          index: count,
-          caller: caller(env),
-          callee: callee,
-          line: Keyword.get(meta, :line) || env.line,
-          column: Keyword.get(meta, :column),
-          kind: kind,
-          via_macro: Keyword.get(meta, :generated) == true or Keyword.has_key?(meta, :keep)
-        }
+  # The old record goes first, so a failed compile or a failed write never leaves one behind.
+  #
+  # The hash is taken here, just after the compiler read the file. A save between the two gives a
+  # record of the old calls under the new content's hash; Mix sees the newer mtime and compiles the
+  # file again next time, which replaces the record.
+  defp start(file) do
+    root = Calls.root()
 
-        Process.put(key(file), %{state | count: count + 1, events: [event | events]})
+    with dir when is_binary(dir) <- Calls.calls_dir(),
+         {:ok, rel} <- Calls.relative(file, root),
+         _ = File.rm(Calls.record_path(dir, rel)),
+         {:ok, content} <- File.read(file) do
+      %{
+        file: file,
+        root: root,
+        dir: dir,
+        rel: rel,
+        sha256: Calls.hash(content),
+        open: 0,
+        count: 0,
+        events: [],
+        errors: []
+      }
+    else
+      _ -> nil
+    end
+  end
 
-      nil ->
-        :ok
+  # A failure outside any module (a `raise` at the top level, after complete modules) is not
+  # visible here; the build fails and Mix compiles the file again, which replaces the record.
+  defp stop(%{open: 0} = state) do
+    Calls.write(state.dir, %{
+      file: state.rel,
+      sha256: state.sha256,
+      version: Calls.version(),
+      calls: calls(state.events),
+      errors: Enum.reverse(state.errors)
+    })
+  end
+
+  defp stop(_state), do: :ok
+
+  defp stack, do: Process.get(@stack, [])
+
+  defp current, do: List.first(stack())
+
+  defp put_current(state), do: Process.put(@stack, [state | tl(stack())])
+
+  defp count_open(change) do
+    with %{open: open} = state <- current(), do: put_current(%{state | open: open + change})
+  end
+
+  defp add(env, kind, meta, callee) do
+    with %{count: count, events: events} = state <- current(),
+         false <- compiler_module?(elem(callee, 0)) do
+      line = Keyword.get(meta, :line) || env.line
+
+      event = %{
+        index: count,
+        caller: caller(env),
+        callee: callee,
+        line: line,
+        column: Keyword.get(meta, :column),
+        at: at(env.file, line, state),
+        kind: kind,
+        via_macro: Keyword.get(meta, :generated) == true or Keyword.has_key?(meta, :keep)
+      }
+
+      put_current(%{state | count: count + 1, events: [event | events]})
+    end
+  end
+
+  defp compiler_module?(module) when module in @compiler_modules, do: true
+  defp compiler_module?(module), do: String.starts_with?(Atom.to_string(module), "elixir_")
+
+  # Where the code is located when that is not the file being compiled: relative to the root when
+  # inside it, as given otherwise.
+  defp at(file, _line, %{file: file}), do: nil
+
+  defp at(file, line, %{root: root}) do
+    case Calls.relative(file, root) do
+      {:ok, rel} -> {rel, line}
+      :error -> {file, line}
     end
   end
 
   defp caller(%Macro.Env{module: module, function: {fun, arity}}), do: {module, fun, arity}
   defp caller(%Macro.Env{module: module}), do: {module, :body}
 
-  # Elixir may report one call site as both an imported and a remote event. Events of one site
-  # (caller, callee, line and column) are split into the imported and the remote ones and the
+  # Elixir may report one call site as both an imported and a remote event (1.17 does). Events of
+  # one site (caller, callee, line, column and location) are split into the imported and the remote ones and the
   # larger group kept, so the pair counts once while a macro expanding into one call twice keeps
   # both.
   defp calls(events) do
     events
-    |> Enum.group_by(&{&1.caller, &1.callee, &1.line, &1.column, family(&1.kind)})
+    |> Enum.group_by(&{&1.caller, &1.callee, &1.line, &1.column, &1.at, family(&1.kind)})
     |> Enum.flat_map(fn {_site, site_events} ->
       {imported, remote} = Enum.split_with(site_events, &(&1.kind in imported_events()))
       if length(remote) > length(imported), do: remote, else: imported
     end)
     |> Enum.sort_by(&{&1.line, &1.index})
-    |> Enum.map(&Map.take(&1, [:caller, :callee, :line, :kind, :via_macro]))
+    |> Enum.map(&call/1)
   end
+
+  defp call(%{at: nil} = event),
+    do: Map.take(event, [:caller, :callee, :line, :kind, :via_macro])
+
+  defp call(event), do: Map.take(event, [:caller, :callee, :line, :kind, :via_macro, :at])
 
   defp imported_events, do: [:imported_function, :imported_macro]
 
@@ -127,22 +209,18 @@ defmodule DebtCeiling.Tracer do
   defp family(kind) when kind in [:remote_macro, :imported_macro], do: :macro
   defp family(kind), do: kind
 
-  defp note_error(event, %Macro.Env{file: file}, kind, reason) do
-    with %{errors: errors} = state <- Process.get(key(file)),
+  defp note_error(event, kind, reason) do
+    with %{errors: errors} = state <- current(),
          message = error_message(event, kind, reason),
          true <- length(errors) < @max_errors and message not in errors do
-      Process.put(key(file), %{state | errors: [message | errors]})
+      put_current(%{state | errors: [message | errors]})
     end
   catch
     _kind, _reason -> :ok
   end
 
-  defp note_error(_event, _env, _kind, _reason), do: :ok
-
   defp error_message(event, kind, reason) do
     name = if is_tuple(event), do: elem(event, 0), else: event
     "#{inspect(name)}: " <> Exception.format_banner(kind, reason)
   end
-
-  defp key(file), do: {__MODULE__, file}
 end

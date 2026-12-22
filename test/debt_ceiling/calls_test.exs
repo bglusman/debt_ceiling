@@ -62,6 +62,20 @@ defmodule DebtCeiling.CallsTest do
       assert Calls.read_all(ctx.calls) == %{"lib/a.ex" => record}
     end
 
+    test "a call may carry the place it is located at, and may be an import", ctx do
+      [call] = record(ctx.root, "lib/a.ex").calls
+      located = Map.put(call, :at, {"lib/page.eex", 3})
+      import = %{call | callee: {B, :import}, kind: :import}
+      record = record(ctx.root, "lib/a.ex", calls: [located, import])
+
+      assert Calls.write(ctx.calls, record) == :ok
+      assert Calls.read_all(ctx.calls) == %{"lib/a.ex" => record}
+
+      malformed = record(ctx.root, "lib/a.ex", calls: [Map.put(call, :at, "lib/page.eex:3")])
+      assert Calls.write(ctx.calls, malformed) == :ok
+      assert Calls.read_all(ctx.calls) == %{}
+    end
+
     test "a record that cannot be written is an error naming it", ctx do
       File.write!(ctx.calls, "a file where the directory should be")
 
@@ -142,6 +156,10 @@ defmodule DebtCeiling.CallsTest do
       File.write!(corrupt, "corrupt")
       temp = AtomicFile.temp_path(Calls.record_path(ctx.calls, "lib/a.ex"))
       File.write!(temp, "half")
+      File.touch!(temp, System.os_time(:second) - 120)
+      # Another compile may be writing this one right now.
+      fresh = AtomicFile.temp_path(Calls.record_path(ctx.calls, "lib/a.ex"))
+      File.write!(fresh, "half")
       unrelated = Path.join(ctx.calls, "notes.txt")
       File.write!(unrelated, "kept")
 
@@ -151,6 +169,7 @@ defmodule DebtCeiling.CallsTest do
       refute File.exists?(Calls.record_path(ctx.calls, "lib/b.ex"))
       refute File.exists?(corrupt)
       refute File.exists?(temp)
+      assert File.exists?(fresh)
       assert File.exists?(unrelated)
     end
 

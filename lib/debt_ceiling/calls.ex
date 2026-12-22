@@ -8,7 +8,9 @@ defmodule DebtCeiling.Calls do
   #
   # where a call is `%{caller:, callee:, line:, kind:, via_macro:}`: the caller is `{module, fun,
   # arity}` or `{module, :body}` (module-body code), the callee `{module, fun, arity}` or `{module,
-  # :struct}` (a struct expansion), the kind the tracer event's name. `errors` holds what went wrong
+  # :struct}` (a struct expansion) or `{module, :import}`, the kind the tracer event's name. A call
+  # whose code is located in another file than the one compiled (`@file`, `location: :keep`) also has
+  # `at: {file, line}`, for display; its `line` is then that file's line. `errors` holds what went wrong
   # inside the tracer for that file (it never raises into the compiler).
   #
   # A record is current when its hash matches the file's content and its version the package's:
@@ -21,13 +23,14 @@ defmodule DebtCeiling.Calls do
   alias DebtCeiling.AtomicFile
 
   @type caller :: {module(), atom(), arity()} | {module(), :body}
-  @type callee :: {module(), atom(), arity()} | {module(), :struct}
+  @type callee :: {module(), atom(), arity()} | {module(), :struct | :import}
   @type call :: %{
-          caller: caller(),
-          callee: callee(),
-          line: non_neg_integer(),
-          kind: atom(),
-          via_macro: boolean()
+          required(:caller) => caller(),
+          required(:callee) => callee(),
+          required(:line) => non_neg_integer(),
+          required(:kind) => atom(),
+          required(:via_macro) => boolean(),
+          optional(:at) => {String.t(), non_neg_integer()}
         }
   @type t :: %{
           file: String.t(),
@@ -43,6 +46,9 @@ defmodule DebtCeiling.Calls do
 
   @record_keys Enum.sort([:file, :sha256, :version, :calls, :errors])
   @call_keys Enum.sort([:caller, :callee, :line, :kind, :via_macro])
+
+  # A temporary file younger than this may belong to a compile still running.
+  @temp_seconds 60
 
   @doc false
   @spec version() :: String.t()
@@ -165,7 +171,7 @@ defmodule DebtCeiling.Calls do
 
   @doc false
   # Removes the records of files no longer under `root`, corrupt records and temporary files left by
-  # an interrupted write; returns the files whose records went, sorted. Other files are left alone.
+  # an interrupted write (a minute old or more); returns the files whose records went, sorted. Other files are left alone.
   @spec prune(Path.t(), Path.t()) :: [String.t()]
   def prune(root, calls_dir) do
     temps = temp_files(calls_dir)
@@ -197,10 +203,19 @@ defmodule DebtCeiling.Calls do
         for name <- names,
             target = temp_target(name),
             target != nil and AtomicFile.temp?(target, name),
-            do: Path.join(calls_dir, name)
+            path = Path.join(calls_dir, name),
+            old?(path),
+            do: path
 
       {:error, _} ->
         []
+    end
+  end
+
+  defp old?(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{mtime: mtime}} -> System.os_time(:second) - mtime >= @temp_seconds
+      {:error, _} -> false
     end
   end
 
@@ -256,6 +271,8 @@ defmodule DebtCeiling.Calls do
 
   defp string_list?(list), do: is_list(list) and Enum.all?(list, &is_binary/1)
 
+  defp call?(%{at: at} = call), do: at?(at) and call?(Map.delete(call, :at))
+
   defp call?(%{} = call) do
     Enum.sort(Map.keys(call)) == @call_keys and caller?(call.caller) and callee?(call.callee) and
       is_integer(call.line) and call.line >= 0 and is_atom(call.kind) and
@@ -264,10 +281,13 @@ defmodule DebtCeiling.Calls do
 
   defp call?(_call), do: false
 
+  defp at?({file, line}), do: is_binary(file) and is_integer(line) and line >= 0
+  defp at?(_at), do: false
+
   defp caller?({module, :body}) when is_atom(module), do: true
   defp caller?(caller), do: mfa?(caller)
 
-  defp callee?({module, :struct}) when is_atom(module), do: true
+  defp callee?({module, use}) when is_atom(module) and use in [:struct, :import], do: true
   defp callee?(callee), do: mfa?(callee)
 
   defp mfa?({module, fun, arity}), do: is_atom(module) and is_atom(fun) and is_integer(arity)
