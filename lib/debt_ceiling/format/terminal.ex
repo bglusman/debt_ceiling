@@ -4,7 +4,7 @@ defmodule DebtCeiling.Format.Terminal do
 
   Order: report notes and the rule lifecycle, then outcomes by status (`:fail`, `:review`, `:pass`) and
   rule name. A violation (a rise, or new ledger findings) shows the keys that rose and the rule's
-  message. The baselines the run wrote are not rendered here (the Mix task prints them); the JSON
+  message. A grouped ceiling lists its groups that rose or are new, whatever its status. The baselines the run wrote are not rendered here (the Mix task prints them); the JSON
   report carries them. Output never depends on the terminal width.
   """
 
@@ -61,6 +61,7 @@ defmodule DebtCeiling.Format.Terminal do
     [header(o, ansi?)] ++
       if(o.error, do: ["  error: #{oneline(o.error)}"], else: []) ++
       if(violation?, do: Enum.map(o.rose, &rose/1), else: []) ++
+      groups(o) ++
       Enum.map(o.new, &finding("+", &1)) ++
       Enum.map(o.resolved, &finding("-", &1)) ++
       signal_findings(o) ++
@@ -82,20 +83,30 @@ defmodule DebtCeiling.Format.Terminal do
   defp counts(%Outcome{error: error, total: nil}) when is_binary(error), do: "error"
   defp counts(%Outcome{policy: :ceiling, total: nil}), do: "not counted"
 
-  defp counts(%Outcome{policy: :ceiling} = o) do
-    extras =
-      [baseline: o.baseline_total, base: o.base_total]
-      |> Enum.reject(fn {_, v} -> is_nil(v) end)
-      |> Enum.map_join(", ", fn {k, v} -> "#{k} #{v}" end)
-
-    if extras == "", do: "#{o.total}", else: "#{o.total} (#{extras})"
-  end
+  defp counts(%Outcome{policy: :ceiling} = o), do: totals(o.total, o.baseline_total, o.base_total)
 
   defp counts(%Outcome{policy: :ledger} = o),
     do:
       "#{o.total || length(o.findings)} findings (#{length(o.new)} new, #{length(o.resolved)} resolved)"
 
   defp counts(%Outcome{} = o), do: "#{o.total || length(o.findings)} findings"
+
+  # `total (baseline n, base n)`, leaving out a side that has no total.
+  defp totals(total, baseline_total, base_total) do
+    extras =
+      [baseline: baseline_total, base: base_total]
+      |> Enum.filter(fn {_, v} -> is_integer(v) end)
+      |> Enum.map_join(", ", fn {k, v} -> "#{k} #{v}" end)
+
+    if extras == "", do: "#{total}", else: "#{total} (#{extras})"
+  end
+
+  # A grouped ceiling's groups that rose or are new.
+  defp groups(%Outcome{groups: groups}) do
+    for g <- groups, g.status in [:rose, :new] do
+      "  #{g.status} #{oneline(g.group)}: #{totals(g.total, g.baseline_total, g.base_total)}"
+    end
+  end
 
   defp rose({key, old, new}), do: "  #{oneline(Enum.join(key, " "))}: #{old} -> #{new}"
 

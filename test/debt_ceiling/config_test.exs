@@ -388,5 +388,43 @@ defmodule DebtCeiling.ConfigTest do
       assert {:error, msg} = Config.from_keyword([rules: [r: spec]], dir)
       assert msg =~ "count_changed applies to ledger rules only"
     end
+
+    test "a ceiling rule takes group_by: a key column index", %{tmp_dir: dir} do
+      for column <- [0, 2] do
+        assert {:ok, %Config{rules: [r]}} =
+                 Config.from_keyword([rules: [r: [source: TestSource, group_by: column]]], dir)
+
+        assert r.opts[:group_by] == column
+      end
+
+      {:ok, %Config{rules: [ungrouped]}} =
+        Config.from_keyword([rules: [r: [source: TestSource]]], dir)
+
+      {:ok, %Config{rules: [grouped]}} =
+        Config.from_keyword([rules: [r: [source: TestSource, group_by: 1]]], dir)
+
+      refute ungrouped.digest == grouped.digest
+    end
+
+    test "a group_by: that is not a non-negative integer is an error naming the rule", %{
+      tmp_dir: dir
+    } do
+      for value <- [-1, 1.0, "2", :callee, nil] do
+        assert {:error, msg} =
+                 Config.from_keyword([rules: [r: [source: TestSource, group_by: value]]], dir)
+
+        assert msg ==
+                 "rule :r: group_by must be a non-negative integer (a key column index), " <>
+                   "got: #{inspect(value)}"
+      end
+    end
+
+    test "group_by: on another policy's rule is an error saying so", %{tmp_dir: dir} do
+      assert {:error, msg} =
+               Config.from_keyword([rules: [r: [source: TestLedgerSource, group_by: 1]]], dir)
+
+      assert msg ==
+               "rule :r: group_by applies to ceiling rules only; this rule's policy is :ledger"
+    end
   end
 end

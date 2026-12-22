@@ -11,6 +11,15 @@ defmodule DebtCeiling.Outcome do
   key whose count exceeds its row before: the base branch's row when the total rose against the base
   branch, otherwise the committed row.
 
+  A ceiling rule with `group_by:` gates each group (each value of that key column) on its own total,
+  and `groups` lists every group counted or in either baseline, sorted by name (empty for any other
+  rule): `baseline_total` is nil when the committed baseline lacks the group; `base_total` is nil when
+  no base rows were consulted and `:missing` when the base side lacks the group (or the rule). A
+  group's `status` is `:rose` when it rose against either side, `:new` when it has findings and the
+  base side (or, without base rows, the committed baseline) lacks it, and `:pass` otherwise. Such a
+  rule's `violation` is true when any group rose, and its `rose` lists only the rows of the groups
+  that rose, each against the base branch's row when its group rose there.
+
   For a ledger rule, `new`, `changed` and `resolved` split the findings against the base side:
   `changed` lists the findings present on both sides whose `data` differs (they are also in `new`
   when the rule sets `count_changed: true`).
@@ -34,8 +43,17 @@ defmodule DebtCeiling.Outcome do
     new: [],
     changed: [],
     resolved: [],
+    groups: [],
     notes: []
   ]
+
+  @type group :: %{
+          group: String.t(),
+          total: non_neg_integer(),
+          baseline_total: non_neg_integer() | nil,
+          base_total: non_neg_integer() | nil | :missing,
+          status: :pass | :rose | :new
+        }
 
   @type t :: %__MODULE__{
           rule: atom(),
@@ -50,6 +68,7 @@ defmodule DebtCeiling.Outcome do
           new: [Finding.t()],
           changed: [Finding.t()],
           resolved: [Finding.t()],
+          groups: [group()],
           notes: [String.t()],
           error: String.t() | nil,
           violation: boolean()

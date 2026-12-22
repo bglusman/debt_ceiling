@@ -272,4 +272,30 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "note: n\\nm\\x1B[0m"
     assert out =~ "error: e\\nf\\x1B[1m"
   end
+
+  test "a grouped ceiling lists only the groups that rose or are new" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      total: 9,
+      baseline_total: 7,
+      base_total: 6,
+      violation: true,
+      rose: [{["lib/a.ex", "B"], 1, 2}],
+      groups: [
+        %{group: "A", total: 1, baseline_total: 2, base_total: 2, status: :pass},
+        %{group: "B", total: 2, baseline_total: 1, base_total: 1, status: :rose},
+        %{group: "C", total: 6, baseline_total: 4, base_total: :missing, status: :new},
+        %{group: "D", total: 0, baseline_total: nil, base_total: 3, status: :pass}
+      ]
+    }
+
+    out = text(report(outcomes: [o]))
+    assert out =~ "\n  rose B: 2 (baseline 1, base 1)\n"
+    assert out =~ "\n  new C: 6 (baseline 4)\n"
+    refute out =~ " A: "
+    refute out =~ " D: "
+  end
 end

@@ -89,7 +89,7 @@ defmodule DebtCeiling.Format.JSONTest do
     [ledger, ceiling] = d["rules"]
 
     assert Map.keys(ledger) |> Enum.sort() ==
-             ~w(base_total baseline_total error findings name notes policy rose status tier total violation)
+             ~w(base_total baseline_total error findings groups name notes policy rose status tier total violation)
 
     assert ledger["name"] == "r"
     assert ledger["policy"] == "ledger"
@@ -222,5 +222,51 @@ defmodule DebtCeiling.Format.JSONTest do
     assert rule["error"] == "<<255>>"
     assert hd(rule["rose"])["key"] == ["<<255>>"]
     assert rule["violation"] == true
+  end
+
+  test "a grouped ceiling's groups, with a group the base lacks as \"missing\"" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :pass,
+      total: 3,
+      groups: [
+        %{group: "A", total: 1, baseline_total: 1, base_total: 1, status: :pass},
+        %{group: "B", total: 2, baseline_total: nil, base_total: :missing, status: :new},
+        %{group: "C", total: 0, baseline_total: 2, base_total: nil, status: :rose}
+      ]
+    }
+
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+
+    assert rule["groups"] == [
+             %{
+               "group" => "A",
+               "total" => 1,
+               "baseline_total" => 1,
+               "base_total" => 1,
+               "status" => "pass"
+             },
+             %{
+               "group" => "B",
+               "total" => 2,
+               "baseline_total" => nil,
+               "base_total" => "missing",
+               "status" => "new"
+             },
+             %{
+               "group" => "C",
+               "total" => 0,
+               "baseline_total" => 2,
+               "base_total" => nil,
+               "status" => "rose"
+             }
+           ]
+
+    [ungrouped] =
+      decode(%Report{root: "/p", mode: :local, outcomes: [%{o | groups: []}]})["rules"]
+
+    assert ungrouped["groups"] == []
   end
 end

@@ -12,6 +12,11 @@ defmodule DebtCeiling.Format.JSON do
   new, `"existing"` otherwise, and `"resolved"` for the base findings HEAD no longer has. A `rose`
   entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
   against the base branch, otherwise the committed row.
+
+  `groups` lists a grouped ceiling's groups (empty for other rules), each
+  `{"group", "total", "baseline_total", "base_total", "status"}`: `baseline_total` is null when the
+  committed baseline lacks the group, `base_total` is null when no base rows were consulted and
+  `"missing"` when the base side lacks the group, and `status` is `"pass"`, `"rose"` or `"new"`.
   """
 
   alias DebtCeiling.{Finding, Outcome, Report}
@@ -67,10 +72,21 @@ defmodule DebtCeiling.Format.JSON do
         Enum.map(o.rose, fn {key, before, counted} ->
           %{"key" => Enum.map(key, &text/1), "before" => before, "counted" => counted}
         end),
+      "groups" => Enum.map(o.groups, &group/1),
       "violation" => o.violation,
       "error" => text(o.error),
       "notes" => Enum.map(o.notes, &text/1),
       "findings" => findings(o)
+    }
+  end
+
+  defp group(g) do
+    %{
+      "group" => text(g.group),
+      "total" => g.total,
+      "baseline_total" => g.baseline_total,
+      "base_total" => if(g.base_total == :missing, do: "missing", else: g.base_total),
+      "status" => to_string(g.status)
     }
   end
 

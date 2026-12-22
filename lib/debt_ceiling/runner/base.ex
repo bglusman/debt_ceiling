@@ -1,9 +1,10 @@
 defmodule DebtCeiling.Runner.Base do
   @moduledoc false
   # The base side of a run (`--base REF`): the commit compared with, the files changed since it, the
-  # base config's rules (for the lifecycle) and the base baselines' totals.
+  # base config's rules (for the lifecycle) and the base baselines, whose rows a grouped ceiling
+  # compares group by group.
   #
-  # Base totals come from the base side's baseline files for every ceiling rule, whatever state the base
+  # Base baselines come from the base side's baseline files for every ceiling rule, whatever state the base
   # config is in: a branch can make the base config unreadable (say by deleting a module it calls), and
   # that must not turn the comparison off. The base config is used only for the lifecycle lists and to
   # see that a rule was absent (disabled) on the base side, which makes its stale baseline irrelevant.
@@ -65,7 +66,8 @@ defmodule DebtCeiling.Runner.Base do
     do: %{ref: b.ref, commit: b.commit, mode: b.mode, behind?: b.behind?}
 
   @doc false
-  # The base total of each ceiling rule (see `t:total/0`). Empty without a base.
+  # The base baseline (its rows, not only its total) of each ceiling rule (see `t:total/0`). Empty
+  # without a base.
   @spec ceiling_totals(t() | nil, String.t(), [Rule.t()]) :: %{atom() => total()}
   def ceiling_totals(nil, _root, _rules), do: %{}
 

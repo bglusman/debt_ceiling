@@ -21,6 +21,7 @@ defmodule DebtCeiling.Runner.Ceiling do
         ) :: {Outcome.t(), {atom(), non_neg_integer() | nil, non_neg_integer()} | nil}
   def run(%Rule{policy: :ceiling} = rule, mode, root, findings, base_total) do
     committed = Baseline.read(root, rule.name)
+    findings = check_keys(rule, findings)
 
     {base_total, base_error} =
       case base_total do
@@ -57,6 +58,13 @@ defmodule DebtCeiling.Runner.Ceiling do
 
     {base_failed(outcome, rule, base_error), written}
   end
+
+  # A finding key without the `group_by:` column fails the rule like a failing source.
+  defp check_keys(rule, {:ok, findings}) do
+    with :ok <- CeilingPolicy.check_keys(rule, findings), do: {:ok, findings}
+  end
+
+  defp check_keys(_rule, {:error, _message} = error), do: error
 
   # A base baseline git could not read is treated like a failing source: a failure at the tier,
   # signalled by `error` and status, not by `violation`.
@@ -118,9 +126,10 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp check_committed(rule, outcome, committed) do
     case committed do
       %Baseline{} = old ->
-        if Baseline.total(old) > outcome.total,
-          do: check_failure(outcome, fall_message(rule.name)),
-          else: outcome
+        case committed_problems(rule, outcome, old) do
+          [] -> outcome
+          notes -> %{outcome | status: :fail, notes: outcome.notes ++ notes}
+        end
 
       :missing ->
         # "no baseline yet" is the local-mode note; here the failure note says it.
@@ -130,6 +139,26 @@ defmodule DebtCeiling.Runner.Ceiling do
         )
     end
   end
+
+  # A grouped rule's committed file is judged per group: a fall, or a counted group it lacks.
+  defp committed_problems(rule, outcome, old) do
+    if Keyword.get(rule.opts, :group_by) == nil do
+      if Baseline.total(old) > outcome.total, do: [fall_message(rule.name)], else: []
+    else
+      for g <- outcome.groups, note = group_problem(rule.name, g), do: note
+    end
+  end
+
+  defp group_problem(name, %{baseline_total: nil, total: total} = g) when total > 0,
+    do: "no committed baseline for #{g.group}: run mix debt_ceiling and commit #{path(name)}"
+
+  defp group_problem(name, %{baseline_total: before, total: total} = g)
+       when is_integer(before) and before > total,
+       do: "uncommitted fall in #{g.group}: run mix debt_ceiling and commit #{path(name)}"
+
+  defp group_problem(_name, _group), do: nil
+
+  defp path(name), do: Baseline.relative_path(name)
 
   defp check_failure(outcome, note),
     do: %{outcome | status: :fail, notes: outcome.notes ++ [note]}

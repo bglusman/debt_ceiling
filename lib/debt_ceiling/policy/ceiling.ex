@@ -4,6 +4,9 @@ defmodule DebtCeiling.Policy.Ceiling do
   #
   # The count is checked against the committed baseline and, when a base total is known, against the base
   # branch, so raising the committed file to match a rise does not hide it.
+  #
+  # With `group_by: column`, each value of that key column is a group with its own total, judged the same
+  # way on both sides: a call moved from one group to another is a rise, a move within a group is not.
 
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier
@@ -25,6 +28,12 @@ defmodule DebtCeiling.Policy.Ceiling do
 
   `rose` names the keys whose count exceeds the base branch's row when the total rose against the base
   branch (and its rows are known), and otherwise the keys whose count exceeds the committed row.
+
+  A rule with `group_by:` is judged per group (see `DebtCeiling.Outcome`): a group above its committed
+  or base total is a violation, and one either side lacks is new, not a violation. A base given as a
+  total is compared with the rule's total, its rows being unknown. Baseline rows without the group
+  column belong to no group. Call `check_keys/2` first: a finding key without the column is not counted
+  in any group.
   """
   @spec evaluate(
           Rule.t(),
@@ -33,6 +42,42 @@ defmodule DebtCeiling.Policy.Ceiling do
           baseline() | non_neg_integer() | :missing | :missing_baseline | nil
         ) :: Outcome.t()
   def evaluate(%Rule{} = rule, findings, committed, base) do
+    case Keyword.get(rule.opts, :group_by) do
+      nil -> evaluate_total(rule, findings, committed, base)
+      column -> evaluate_groups(rule, column, findings, committed, base)
+    end
+  end
+
+  @doc """
+  Checks that `group_by:`, when the rule sets it, is a column index every finding's key has.
+
+  Returns `{:error, message}` naming the rule and the first key that is too short.
+  """
+  @spec check_keys(Rule.t(), [Finding.t()]) :: :ok | {:error, String.t()}
+  def check_keys(%Rule{} = rule, findings) do
+    case Keyword.get(rule.opts, :group_by) do
+      nil ->
+        :ok
+
+      column when is_integer(column) and column >= 0 ->
+        case Enum.find(findings, &(length(&1.key) <= column)) do
+          nil ->
+            :ok
+
+          short ->
+            {:error,
+             "rule #{rule.name}: group_by: #{column} needs finding keys with at least " <>
+               "#{column + 1} columns, got: #{inspect(short.key)}"}
+        end
+
+      other ->
+        {:error,
+         "rule #{rule.name}: group_by must be a non-negative integer (a key column index), " <>
+           "got: #{inspect(other)}"}
+    end
+  end
+
+  defp evaluate_total(rule, findings, committed, base) do
     counted = Baseline.from_findings(rule.name, findings)
     total = Baseline.total(counted)
 
@@ -90,10 +135,134 @@ defmodule DebtCeiling.Policy.Ceiling do
   defp judge_base_total(base, rose, _total), do: {base, rose, [], false}
 
   # `{key, before, counted}` for each key counted above its row in `before`, sorted.
-  defp rose(%Baseline{rows: rows}, %Baseline{rows: counts}) do
+  defp rose(%Baseline{rows: rows}, %Baseline{rows: counts}), do: rose_rows(rows, counts)
+
+  defp rose_rows(rows, counts) do
     counts
     |> Enum.filter(fn {key, count} -> count > Map.get(rows, key, 0) end)
     |> Enum.map(fn {key, count} -> {key, Map.get(rows, key, 0), count} end)
     |> Enum.sort()
   end
+
+  defp evaluate_groups(rule, column, findings, committed, base) do
+    counted = Baseline.from_findings(rule.name, findings)
+    total = Baseline.total(counted)
+    counted_groups = groups(counted, column)
+    committed_groups = if committed == :missing, do: nil, else: groups(committed, column)
+
+    # A base without rows (none consulted, a new rule, or a bare total) is judged on the rule's total.
+    {base_total, base_groups, rule_base_notes, rule_base_violation?} =
+      case base do
+        %Baseline{} ->
+          {Baseline.total(base), groups(base, column), [], false}
+
+        other ->
+          {base_total, _rose, notes, violation?} = judge_base(other, counted, total)
+
+          {base_total, if(other in [:missing, :missing_baseline], do: :missing), notes,
+           violation?}
+      end
+
+    judged =
+      [counted_groups, committed_groups, base_groups]
+      |> Enum.filter(&is_map/1)
+      |> Enum.flat_map(&Map.keys/1)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.map(&judge_group(&1, counted_groups, committed_groups, base_groups))
+
+    committed_notes =
+      if committed == :missing,
+        do: ["no baseline yet"],
+        else:
+          for(
+            {g, _rose, true, _} <- judged,
+            do:
+              "#{g.group} rose from #{g.baseline_total} to #{g.total} against the committed baseline"
+          )
+
+    base_notes =
+      for {g, _rose, _, base_rose?} <- judged,
+          note = group_base_note(g, base_rose?, is_map(base_groups)),
+          do: note
+
+    violation? =
+      rule_base_violation? or Enum.any?(judged, fn {_, _, c?, b?} -> c? or b? end)
+
+    %Outcome{
+      rule: rule.name,
+      policy: rule.policy,
+      tier: rule.tier,
+      status: Tier.status(rule.tier, violation?),
+      total: total,
+      baseline_total: if(committed == :missing, do: nil, else: Baseline.total(committed)),
+      base_total: base_total,
+      rose: judged |> Enum.flat_map(&elem(&1, 1)) |> Enum.sort(),
+      violation: violation?,
+      findings: findings,
+      groups: Enum.map(judged, &elem(&1, 0)),
+      notes: committed_notes ++ rule_base_notes ++ base_notes
+    }
+  end
+
+  # `%{group => rows}` for the rows that have the group column.
+  defp groups(%Baseline{rows: rows}, column) do
+    rows
+    |> Enum.filter(fn {key, _count} -> length(key) > column end)
+    |> Enum.group_by(fn {key, _count} -> Enum.at(key, column) end)
+    |> Map.new(fn {group, pairs} -> {group, Map.new(pairs)} end)
+  end
+
+  # `{group, rose, committed_rose?, base_rose?}`. `committed` is nil without a committed baseline;
+  # `base` is nil without base rows and `:missing` for a rule the base side lacks.
+  defp judge_group(name, counted, committed, base) do
+    rows = Map.get(counted, name, %{})
+    total = sum(rows)
+    committed_rows = committed && Map.get(committed, name)
+    base_rows = if is_map(base), do: Map.get(base, name, :missing), else: base
+    baseline_total = committed_rows && sum(committed_rows)
+    base_total = if is_map(base_rows), do: sum(base_rows), else: base_rows
+    committed_rose? = is_integer(baseline_total) and total > baseline_total
+    base_rose? = is_integer(base_total) and total > base_total
+
+    status =
+      cond do
+        committed_rose? or base_rose? ->
+          :rose
+
+        total > 0 and (base_total == :missing or (base_total == nil and baseline_total == nil)) ->
+          :new
+
+        true ->
+          :pass
+      end
+
+    rose =
+      cond do
+        base_rose? -> rose_rows(base_rows, rows)
+        committed_rose? -> rose_rows(committed_rows, rows)
+        true -> []
+      end
+
+    group = %{
+      group: name,
+      total: total,
+      baseline_total: baseline_total,
+      base_total: base_total,
+      status: status
+    }
+
+    {group, rose, committed_rose?, base_rose?}
+  end
+
+  defp group_base_note(g, true, _base_rows?),
+    do: "#{g.group} rose from #{g.base_total} to #{g.total} against the base branch"
+
+  # A group the base rows lack; a rule the base side lacks has its own note.
+  defp group_base_note(%{base_total: :missing, total: total} = g, false, true) when total > 0,
+    do: "new #{g.group}: #{total}"
+
+  defp group_base_note(_g, false, _base_rows?), do: nil
+
+  defp sum(rows), do: rows |> Map.values() |> Enum.sum()
 end

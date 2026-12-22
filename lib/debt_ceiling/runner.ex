@@ -18,6 +18,12 @@ defmodule DebtCeiling.Runner do
   Every finding a source returns is given a fingerprint (`DebtCeiling.Finding.assign_fingerprints/1`)
   unless it carries one.
 
+  A ceiling rule with `group_by:` applies all of this to each group (each value of that key column)
+  on its own: a group whose total rose is a violation even when the rule's total did not, so a local
+  run writes nothing for the rule; a group the committed baseline lacks is seeded by a local run, and
+  under `:check` it fails the rule, as does a group whose committed total is above its count. A finding
+  key without the column fails the rule like a failing source.
+
   In `:local` and `:check` modes a baseline with merge conflict markers, or one that does not parse,
   fails its rule whatever the tier. A source that fails is a violation at the rule's tier, with its
   message in the outcome's `error`; it is never counted as zero findings, and no baseline is written for

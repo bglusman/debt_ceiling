@@ -21,7 +21,8 @@ defmodule DebtCeiling.Config do
   names may not differ only in case.
 
   Ledger rules also take `scope:` (`:all`, the default, or `:changed`) and `count_changed:` (a
-  boolean), whatever their source; other policies refuse them.
+  boolean), and ceiling rules `group_by:` (a key column index: each value of that column gets its own
+  ceiling), whatever their source; other policies refuse them.
   """
 
   alias DebtCeiling.{Files, Packs, Rule}
@@ -31,7 +32,7 @@ defmodule DebtCeiling.Config do
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
   # Options a policy reads from the rule, accepted whatever the source declares.
-  @policy_keys %{ceiling: [], ledger: [:scope, :count_changed], signal: []}
+  @policy_keys %{ceiling: [:group_by], ledger: [:scope, :count_changed], signal: []}
   @all_policy_keys @policy_keys |> Map.values() |> Enum.concat()
   # A rule name becomes a file name under `.debt_ceiling/` and a git pathspec.
   @rule_name ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/
@@ -385,6 +386,14 @@ defmodule DebtCeiling.Config do
 
       {:count_changed, other} ->
         {:error, "rule #{inspect(name)}: count_changed must be a boolean, got: #{inspect(other)}"}
+
+      {:group_by, column} when is_integer(column) and column >= 0 ->
+        nil
+
+      {:group_by, other} ->
+        {:error,
+         "rule #{inspect(name)}: group_by must be a non-negative integer (a key column index), " <>
+           "got: #{inspect(other)}"}
     end)
   end
 
