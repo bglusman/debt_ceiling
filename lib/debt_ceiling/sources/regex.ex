@@ -11,8 +11,8 @@ defmodule DebtCeiling.Sources.Regex do
       context's `files` are ignored: they are selected for Elixir source, and this source selects its
       own with the glob, so the config's and the rule's `paths` and `exclude` still apply.
     * `allowed_in:` - files (exact paths or globs) where nothing is counted.
-    * `exempt_marker:` - a text: a match is not counted when the marker appears on the match's line
-      or on the line directly above.
+    * `exempt_marker:` - a text, read as in pattern rules: on a line where a match starts it exempts
+      that line only; on a line with no match it exempts the next line.
     * `message:` - the finding message (default: `match of regex ~r/.../`).
 
   A finding's `line` is the 1-based line where the match starts (so a match spanning lines is one
@@ -20,8 +20,9 @@ defmodule DebtCeiling.Sources.Regex do
   line are two findings.
 
   A file with a NUL byte in its first 8 KB is binary and always skipped. A file that is not valid
-  UTF-8 is skipped when the regex is unicode (a string regex, or one with the `u` flag), and
-  otherwise searched as raw bytes.
+  UTF-8 fails the rule (`"<file>: not valid UTF-8"`) when the regex is unicode (a string regex, or
+  one with the `u` flag), and is otherwise searched as raw bytes; narrow `glob:` to keep such files
+  out of a unicode rule.
   """
 
   @behaviour DebtCeiling.Source
@@ -56,8 +57,12 @@ defmodule DebtCeiling.Sources.Regex do
   def explain(opts) do
     exempt =
       case opts[:exempt_marker] do
-        nil -> "nothing (no exempt_marker)"
-        marker -> "a match on a line that contains #{inspect(marker)}, or on the line after one."
+        nil ->
+          "nothing (no exempt_marker)"
+
+        marker ->
+          "a match on a line that contains #{inspect(marker)}, or on the line after a line " <>
+            "that contains it and no match."
       end
 
     Enum.join(
@@ -139,31 +144,35 @@ defmodule DebtCeiling.Sources.Regex do
       else: :error
   end
 
+  # A unicode regex cannot search a file that is not valid UTF-8; counting it as zero would hide its
+  # matches, so it fails the rule (as an Elixir file that is not UTF-8 fails a pattern rule).
   defp file_findings(root, file, run) do
     case File.read(Path.join(root, file)) do
       {:ok, content} ->
-        if searchable?(content, run.unicode?),
-          do: {:ok, matches(content, file, run)},
-          else: {:ok, []}
+        cond do
+          binary?(content) -> {:ok, []}
+          run.unicode? and not String.valid?(content) -> {:error, "#{file}: not valid UTF-8"}
+          true -> {:ok, matches(content, file, run)}
+        end
 
       {:error, reason} ->
         {:error, "#{file}: cannot be read: #{:file.format_error(reason)}"}
     end
   end
 
-  defp searchable?(content, unicode?) do
+  defp binary?(content) do
     probe = binary_part(content, 0, min(byte_size(content), @binary_probe))
-    :binary.match(probe, <<0>>) == :nomatch and (not unicode? or String.valid?(content))
+    :binary.match(probe, <<0>>) != :nomatch
   end
 
   defp matches(content, file, run) do
     starts =
       for [{offset, _length} | _] <- Regex.scan(run.regex, content, return: :index), do: offset
 
-    exempt = exempt_lines(content, run.marker, starts)
+    lines = lines_of(starts, content)
+    exempt = exempt_lines(content, run.marker, MapSet.new(lines))
 
-    starts
-    |> lines_of(content)
+    lines
     |> Enum.reject(&(&1 in exempt))
     |> Enum.map(fn line ->
       Finding.new(
@@ -192,17 +201,22 @@ defmodule DebtCeiling.Sources.Regex do
   defp count_newlines(content, pos, len),
     do: length(:binary.matches(binary_part(content, pos, len), "\n"))
 
-  # Lines carrying the marker, plus the line below each: a match on either is exempt.
-  defp exempt_lines(_content, nil, _starts), do: MapSet.new()
-  defp exempt_lines(_content, _marker, []), do: MapSet.new()
+  # As in pattern rules: a marker on a line where a match starts exempts that line only; a marker on a
+  # line with no match exempts the next line.
+  defp exempt_lines(_content, nil, _match_lines), do: MapSet.new()
 
-  defp exempt_lines(content, marker, _starts) do
-    content
-    |> :binary.split("\n", [:global])
-    |> Enum.with_index(1)
-    |> Enum.filter(fn {text, _line} -> :binary.match(text, marker) != :nomatch end)
-    |> Enum.flat_map(fn {_text, line} -> [line, line + 1] end)
-    |> MapSet.new()
+  defp exempt_lines(content, marker, match_lines) do
+    if MapSet.size(match_lines) == 0 do
+      MapSet.new()
+    else
+      content
+      |> :binary.split("\n", [:global])
+      |> Enum.with_index(1)
+      |> Enum.filter(fn {text, _line} -> :binary.match(text, marker) != :nomatch end)
+      |> MapSet.new(fn {_text, line} ->
+        if MapSet.member?(match_lines, line), do: line, else: line + 1
+      end)
+    end
   end
 
   defp fetch_regex(opts) do

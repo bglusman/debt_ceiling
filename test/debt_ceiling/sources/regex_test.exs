@@ -56,7 +56,8 @@ defmodule DebtCeiling.Sources.RegexTest do
              Counts each match of ~r/ecom_api\\./u in files matching **/*.sql under the rule's \
              paths (one finding per match, at the line where it starts).
              Not counted in: priv/legacy/**
-             Exempt: a match on a line that contains "-- seam:", or on the line after one.\
+             Exempt: a match on a line that contains "-- seam:", or on the line after a line \
+             that contains it and no match.\
              """
 
     assert Source.explain(regex: ~r/TODO/) =~
@@ -142,11 +143,18 @@ defmodule DebtCeiling.Sources.RegexTest do
     assert found(dir, regex: ~r/TODO/) == [{"lib/late.txt", 1}]
   end
 
-  test "invalid UTF-8 is skipped for a unicode regex and read as bytes otherwise", %{tmp_dir: dir} do
-    write(dir, [{"lib/latin.txt", "caf\xE9 TODO\n"}])
-    assert found(dir, regex: ~r/TODO/u) == []
-    assert found(dir, regex: "TODO") == []
-    assert found(dir, regex: ~r/TODO/) == [{"lib/latin.txt", 1}]
+  test "invalid UTF-8 fails a unicode regex's rule and is read as bytes otherwise", %{
+    tmp_dir: dir
+  } do
+    write(dir, [{"lib/latin.txt", "caf\xE9 TODO\n"}, {"lib/ok.txt", "TODO\n"}])
+    assert run(dir, regex: ~r/TODO/u) == {:error, "lib/latin.txt: not valid UTF-8"}
+    assert run(dir, regex: "TODO") == {:error, "lib/latin.txt: not valid UTF-8"}
+    assert found(dir, regex: ~r/TODO/) == [{"lib/latin.txt", 1}, {"lib/ok.txt", 1}]
+  end
+
+  test "a binary file is skipped even when it is not valid UTF-8", %{tmp_dir: dir} do
+    write(dir, [{"lib/bin.dat", "\xFF\0TODO"}, {"lib/ok.txt", "TODO\n"}])
+    assert found(dir, regex: "TODO") == [{"lib/ok.txt", 1}]
   end
 
   test "a string regex is compiled as unicode", %{tmp_dir: dir} do
@@ -155,7 +163,7 @@ defmodule DebtCeiling.Sources.RegexTest do
   end
 
   describe "exempt_marker" do
-    test "on the match's line or the line above exempts it", %{tmp_dir: dir} do
+    test "on the match's line, or alone on the line above, exempts it", %{tmp_dir: dir} do
       write(dir, [
         {"lib/a.ex",
          "TODO a # ok:todo\n# ok:todo\nTODO b\nTODO c\n\nTODO d\n# unrelated ok:todo\n\nTODO e\n"}
@@ -163,6 +171,16 @@ defmodule DebtCeiling.Sources.RegexTest do
 
       assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") ==
                [{"lib/a.ex", 4}, {"lib/a.ex", 6}, {"lib/a.ex", 9}]
+    end
+
+    test "a marker on a line with a match exempts that line only", %{tmp_dir: dir} do
+      write(dir, [{"lib/a.ex", "# TODO 1 ok:todo\n# TODO 2\n"}])
+      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") == [{"lib/a.ex", 2}]
+    end
+
+    test "a marker on a line with no match exempts the next line only", %{tmp_dir: dir} do
+      write(dir, [{"lib/a.ex", "# ok:todo\nTODO 1\nTODO 2\n"}])
+      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") == [{"lib/a.ex", 3}]
     end
 
     test "a marker on a later line does not exempt", %{tmp_dir: dir} do
