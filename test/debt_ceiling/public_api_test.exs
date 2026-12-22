@@ -11,6 +11,7 @@ defmodule DebtCeiling.PublicAPITest do
     DebtCeiling.Rule,
     DebtCeiling.Runner,
     DebtCeiling.Source,
+    DebtCeiling.Sources.DebtTags,
     DebtCeiling.Sources.Pattern,
     DebtCeiling.Sources.Regex,
     DebtCeiling.Tags,

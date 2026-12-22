@@ -11,6 +11,9 @@ defmodule DebtCeiling.Source do
   accepts none. `validate_opts/1` is called once per rule when the config loads and may normalise the
   options; the options it returns replace the rule's options.
 
+  `default_policy/0` is the policy of a rule that sets none. A source whose findings only make sense
+  under some policies lists them in `policies/0`; a rule with another one is a config error.
+
   A finding's `key` must be a non-empty list of strings (the default, `[file]`, is); any other key
   fails the rule. A finding returned without a `fingerprint` is given one by the runner
   (`DebtCeiling.Finding.assign_fingerprints/1`); set it to choose the identity yourself.
@@ -27,6 +30,7 @@ defmodule DebtCeiling.Source do
   @callback findings(DebtCeiling.Context.t(), opts :: keyword()) ::
               {:ok, [DebtCeiling.Finding.t()]} | {:error, term()}
   @callback default_policy() :: :ceiling | :ledger | :signal
+  @callback policies() :: [:ceiling | :ledger | :signal]
   @callback version() :: pos_integer()
   @callback needs() :: :source | :compiled
   @callback explain(opts :: keyword()) :: String.t()
@@ -36,6 +40,7 @@ defmodule DebtCeiling.Source do
 
   @optional_callbacks file_glob: 1,
                       default_policy: 0,
+                      policies: 0,
                       version: 0,
                       needs: 0,
                       explain: 1,

@@ -4,28 +4,20 @@ Looking for the Ruby gem? See the [master branch](https://github.com/bglusman/de
 
 `debt_ceiling` keeps technical debt in an Elixir project from growing, and makes it shrink on purpose. Its
 core is a ratchet: for each rule, the amount of debt may fall but never rise. Today it counts patterns in
-your code; Credo checks, structure analysis, git history and debt declared on functions are planned as
-further sources (see [Status](#status)).
+your code and calls of functions you tag as debt; Credo checks, structure analysis and git history are
+planned as further sources (see [Status](#status)).
 
 ## Status
 
-Version 0.1 is the engine: the ratchet, pattern and regex rules, the `ceiling`, `ledger` and `signal`
-policies, `--base` comparison for CI, and terminal and JSON reports.
+Version 0.1 is the engine: the ratchet, pattern and regex rules, [debt tags](#debt-tags), the `ceiling`,
+`ledger` and `signal` policies, `--base` comparison for CI, and terminal and JSON reports.
 
 Planned, not in 0.1 yet:
 
 - the Credo adapter (Credo checks as a rule's source);
 - the structure pack (runtime cycles, fixed-shape maps) and hotspots (files by size and fix commits);
-- debt tags (`@doc debt: [...]` on functions, with `until:` deadlines) and the `debt_tags:` and
-  `deadlines:` config keys. The compiler that warns about new calls is there (see
-  [Debt tags](#debt-tags-in-progress)); the rule that counts them is not. Not counted as calls of tagged
-  code:
-  - dynamic calls (`apply/3`, a module in a variable, `struct/2`);
-  - a struct in module-body code (e.g. `@default %S{}`);
-  - calls in a module created in a process spawned during compilation (`Module.create/3` in `Task.async/1`);
-  - calls in code compiled during compilation with no file name (`Code.compile_string/1`);
-  - calls to `Kernel`, `Kernel.SpecialForms` and `Module` (a config tag on one is an error);
-  - code in dependencies, test files compiled by ExUnit and files outside the rule's paths;
+- deadlines for debt tags: `until:` is shown in warnings, but nothing happens when the date passes, and
+  `on_due:` and `deadlines:` have no effect yet;
 - packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
 - the Markdown report and the sticky PR comment;
 - the installer, `mix igniter.install debt_ceiling`, which will write `.debt_ceiling.exs`, seed the
@@ -73,8 +65,8 @@ the count may fall, never rise.
 | `exclude:`                 | `[]`                                            | Entries without glob characters (`*?[{`) are directory prefixes; anything else is a glob matched against the path from the project root. |
 | `rules:`                   | `[]`                                            | The rules, by name.                                                                                                                      |
 | `packs:`                   | `[]`                                            | Planned: no pack ships in 0.1.                                                                                                           |
-| `warnings:`                | `:diagnostics`                                  | `:compiler` lets new calls of tagged code fail a compile (see [Debt tags](#debt-tags-in-progress)).                                      |
-| `debt_tags:`               | `[]`                                            | Tags for code the project cannot edit (see [Debt tags](#debt-tags-in-progress)).                                                         |
+| `warnings:`                | `:diagnostics`                                  | `:compiler` lets new calls of tagged code fail a compile (see [Debt tags](#debt-tags)).                                      |
+| `debt_tags:`               | `[]`                                            | Tags for code the project cannot edit (see [Debt tags](#debt-tags)).                                                         |
 | `deadlines:`               |                                                 | Planned; accepted, no effect in 0.1.                                                                                                     |
 
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
@@ -94,9 +86,9 @@ names may not differ only in case (`alpha` and `Alpha` would share a file on mac
 
 Keys every rule takes:
 
-- `source:` - `:pattern`, `:regex`, or a module implementing `DebtCeiling.Source`. A rule with
+- `source:` - `:pattern`, `:regex`, `:debt_tags`, or a module implementing `DebtCeiling.Source`. A rule with
   `pattern:` and no `source:` is a pattern rule.
-- `policy:` - `:ceiling` (the default for both built-in sources), `:ledger` or `:signal`. See
+- `policy:` - `:ceiling` (the default for the built-in sources), `:ledger` or `:signal`. See
   [Policies](#policies).
 - `tier:` - what a violation does. See [Tiers](#tiers).
 - `paths:` - replaces the top-level `paths:` for this rule (`paths: []` selects nothing).
@@ -190,9 +182,10 @@ finding's key is a non-empty list of strings (`[file]` by default), and a findin
 fingerprint is given one. A rule names it with `source:`, as in
 `slow_queries: [source: MyApp.Debt.SlowQueries, policy: :ledger]`.
 
-When a rule's source is not a built-in one, the Mix tasks compile the project before they run, so a
-source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. With only
-built-in sources they compile nothing.
+When a rule's source is a module of your own, the Mix tasks compile the project before they run, so a
+source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. They do so for
+`:debt_tags` too. With only pattern and regex rules they compile nothing. Warnings are never errors in
+that compile, so a [strict tag](#debt-tags) cannot stop `mix debt_ceiling.update`.
 
 ### Policies
 
@@ -292,7 +285,7 @@ mix debt_ceiling.explain RULE
 Prints the rule's message, source, policy, tier, paths and excludes, and what it counts: the pattern or
 regex, where it is allowed and what exempts a line.
 
-## Debt tags (in progress)
+## Debt tags
 
 Tag the code that is debt, where it is:
 
@@ -307,7 +300,90 @@ module, the config's tag is used. A function with default arguments is one funct
 with `def compute(a, b \\ 1)`, calls of `compute/1` and `compute/2` both count for `compute/2`, and a
 config tag may name either.
 
-The `:debt_ceiling` compiler, with the `DebtCeiling.Tracer` tracer, warns when code starts to call it:
+### Setup
+
+A tracer records the calls while the project compiles, and a compiler warns about new ones. Both go in
+`mix.exs` (each app's in an umbrella), only in the environments the dependency is installed in: without
+the condition, `MIX_ENV=prod mix compile` fails. Extend the list for environments of your own.
+
+```elixir
+def project do
+  [
+    # ...
+    compilers: Mix.compilers() ++ if(Mix.env() in [:dev, :test], do: [:debt_ceiling], else: []),
+    elixirc_options: [
+      tracers: if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])
+    ]
+  ]
+end
+
+# The tasks read the environment they run in: use the one CI uses.
+def cli do
+  [
+    preferred_envs: [
+      debt_ceiling: :test,
+      "debt_ceiling.update": :test,
+      "debt_ceiling.report": :test,
+      "debt_ceiling.explain": :test
+    ]
+  ]
+end
+```
+
+In `.debt_ceiling.exs`, one rule counts the calls:
+
+```elixir
+[
+  rules: [debt_calls: [source: :debt_tags]],
+  debt_tags: [
+    {{Jason, :decode!, 1}, reason: "raises on bad input", instead: "MyApp.JSON.decode/1"}
+  ]
+]
+```
+
+Run `mix debt_ceiling` and commit `.debt_ceiling/debt_calls.txt`.
+
+### What the rule counts
+
+Each tagged function or module has a ceiling of its own: moving a call from one to another is a rise.
+The baseline has a row for each file, caller and tagged function, and a `(tag)` row for the tag itself,
+so a total is the calls plus one:
+
+```
+lib/my_app/orders.ex	MyApp.Orders.total/1	MyApp.Pricing.compute/2	1
+lib/my_app/pricing.ex	(tag)	MyApp.Pricing.compute/2	1
+```
+
+Because of the `(tag)` row, the first new call of a function nobody calls is a rise too. A new tag starts
+with the calls it has, and the report lists it. The policy is always `:ceiling`. The one option is
+`count_macro_generated: false`, which leaves out calls a macro generates with `generated: true` or
+`location: :keep`.
+
+A dependency may have tags of its own; one of those counts from your first call on. To refuse that call
+too, tag the function in `debt_tags:`.
+
+Not counted:
+
+- calls from inside a tagged module itself;
+- dynamic calls (`apply/3`, a module in a variable, `struct/2`);
+- a struct in module-body code (e.g. `@default %S{}`);
+- calls in a module created in a process spawned during compilation (`Module.create/3` in `Task.async/1`);
+- calls in code compiled during compilation with no file name (`Code.compile_string/1`);
+- calls to `Kernel`, `Kernel.SpecialForms` and `Module` (a config tag on one is an error);
+- code in dependencies, files outside the rule's paths, and every `.exs` file, even one in `paths:`: Mix
+  does not compile scripts and tests, so their calls are not recorded.
+
+A `.ex` file in the rule's paths that the current environment does not compile (`test/support` in `:dev`)
+fails the rule, as its calls are unknown: run the task in the environment that compiles it, or leave the
+file out with `paths:` or `exclude:`.
+
+The rule needs a record of each file as it is now. When one is missing or out of date, as with a `_build`
+from a CI cache, the task compiles the project once more with `--force`. If that does not help, the rule
+fails and asks for the tracer; it never counts such a file as zero.
+
+### Warnings
+
+The compiler warns when code starts to call tagged code:
 
 ```
 debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
@@ -375,7 +451,7 @@ jobs:
       - run: mix debt_ceiling --check --base origin/${{ github.base_ref }}
 ```
 
-A rule with a source of your own compiles the project first (see [Custom sources](#custom-sources)).
+A rule on [debt tags](#debt-tags) or a [source of your own](#custom-sources) compiles the project first.
 
 This repository checks itself the same way: see its
 [`.debt_ceiling.exs`](https://github.com/bglusman/debt_ceiling/blob/main/.debt_ceiling.exs) and

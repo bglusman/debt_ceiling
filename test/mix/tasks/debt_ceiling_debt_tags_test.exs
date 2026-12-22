@@ -1,0 +1,430 @@
+defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
+  # `mix debt_ceiling` with a `:debt_tags` rule, on throwaway projects with a `mix` of their own.
+  use ExUnit.Case, async: true
+
+  import DebtCeiling.Test.MixProject
+
+  alias DebtCeiling.{Baseline, Calls}
+
+  setup {DebtCeiling.Test.TmpDir, :unique}
+
+  @pricing """
+  defmodule Shop.Pricing do
+    @doc debt: [reason: "pricing v1", instead: "Shop.Pricing.quote/2"]
+    def compute(a, b \\\\ 1), do: a * b
+
+    @doc debt: [reason: "rounds twice"]
+    def round(a), do: a
+
+    def quote(a, b), do: a * b
+  end
+  """
+
+  @orders """
+  defmodule Shop.Orders do
+    def total(x), do: Shop.Pricing.compute(x, 2)
+    def tax(x), do: Shop.Pricing.compute(x)
+  end
+  """
+
+  @rule "[rules: [debt_calls: [source: :debt_tags]]]"
+
+  @compute "Shop.Pricing.compute/2"
+  @round "Shop.Pricing.round/1"
+  @compute_tag {["lib/pricing.ex", "(tag)", @compute], 1}
+  @round_tag {["lib/pricing.ex", "(tag)", @round], 1}
+  @total {["lib/orders.ex", "Shop.Orders.total/1", @compute], 1}
+  @tax {["lib/orders.ex", "Shop.Orders.tax/1", @compute], 1}
+
+  defp shop(dir, files \\ %{}) do
+    defaults = %{
+      "mix.exs" => mix_exs(:shop),
+      ".debt_ceiling.exs" => @rule,
+      "lib/pricing.ex" => @pricing,
+      "lib/orders.ex" => @orders,
+      # A file without a module has a record too.
+      "lib/empty.ex" => "# Nothing here.\n"
+    }
+
+    write(dir, Map.merge(defaults, files))
+  end
+
+  defp debt(dir, args \\ [], env \\ []), do: run(dir, ["debt_ceiling" | args], env)
+
+  defp run(dir, args, env \\ []) do
+    {output, status} = mix(dir, args, env)
+    {status, output}
+  end
+
+  defp rows(dir) do
+    {:ok, %Baseline{rows: rows}} = Baseline.read(dir, :debt_calls)
+    rows
+  end
+
+  defp calls_dir(dir, env \\ "dev"), do: Path.join(dir, "_build/#{env}/debt_ceiling/calls")
+
+  # Compiles of the project itself, a forced one included.
+  defp compiles(output), do: length(Regex.scan(~r/^Compiling \d+ files? \(\.ex\)/m, output))
+
+  describe "counting" do
+    test "seeds a ceiling for each callee, the tags' own rows included", %{tmp_dir: dir} do
+      shop(dir)
+
+      assert {0, output} = debt(dir)
+      assert rows(dir) == Map.new([@compute_tag, @round_tag, @total, @tax])
+      assert output =~ "new #{@compute}: 3"
+      assert output =~ "new #{@round}: 1"
+      assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 4). Commit this change."
+      assert compiles(output) == 1
+
+      assert {0, output} = debt(dir, ["--check"])
+      assert compiles(output) == 0
+    end
+
+    test "a call moved from one tag to another fails, as does the first call of a tag", %{
+      tmp_dir: dir
+    } do
+      shop(dir)
+      assert {0, _} = debt(dir)
+      before = rows(dir)
+
+      write(dir, %{
+        "lib/orders.ex" => """
+        defmodule Shop.Orders do
+          def total(x), do: Shop.Pricing.compute(x, 2)
+          def tax(x), do: Shop.Pricing.round(x)
+        end
+        """
+      })
+
+      for args <- [[], ["--check"]] do
+        assert {1, output} = debt(dir, args)
+        assert output =~ "FAIL debt_calls: 4 (baseline 4)"
+        assert output =~ "rose #{@round}: 2 (baseline 1)"
+        assert output =~ "lib/orders.ex Shop.Orders.tax/1 #{@round}: 0 -> 1 (line 3)"
+        assert rows(dir) == before
+      end
+
+      # An agreed rise.
+      assert {0, _} = run(dir, ["debt_ceiling.update"])
+      assert {0, _} = debt(dir, ["--check"])
+    end
+
+    test "a tag added later seeds its own ceiling and is listed", %{tmp_dir: dir} do
+      shop(dir)
+      assert {0, _} = debt(dir)
+
+      write(dir, %{
+        "lib/pricing.ex" =>
+          String.replace(@pricing, "  def quote", "  @doc debt: [reason: \"v2\"]\n  def quote"),
+        "lib/cart.ex" => """
+        defmodule Shop.Cart do
+          def price(x), do: Shop.Pricing.quote(x, 1)
+        end
+        """
+      })
+
+      assert {1, output} = debt(dir, ["--check"])
+      assert output =~ "no committed baseline for Shop.Pricing.quote/2"
+
+      assert {0, output} = debt(dir)
+      assert output =~ "new Shop.Pricing.quote/2: 2"
+      assert rows(dir)[["lib/cart.ex", "Shop.Cart.price/1", "Shop.Pricing.quote/2"]] == 1
+    end
+
+    test "config tags and module tags count, a dependency's code too", %{tmp_dir: dir} do
+      shop(dir, %{
+        ".debt_ceiling.exs" => """
+        [
+          rules: [debt_calls: [source: :debt_tags]],
+          debt_tags: [
+            {URI, reason: "use Shop.URL"},
+            {{Shop.Pricing, :compute, 1}, reason: "from the config"},
+            {{Base, :encode16, 2}, reason: "never called"}
+          ]
+        ]
+        """,
+        "lib/link.ex" => """
+        defmodule Shop.Link do
+          @moduledoc debt: [reason: "old links"]
+          def host(url), do: URI.parse(url).host
+          def self_call(url), do: __MODULE__.host(url)
+        end
+        """
+      })
+
+      assert {0, _} = debt(dir)
+
+      assert rows(dir) ==
+               Map.new([
+                 {[".debt_ceiling.exs", "(tag)", @compute], 1},
+                 {[".debt_ceiling.exs", "(tag)", "Base.encode16/2"], 1},
+                 {[".debt_ceiling.exs", "(tag)", "URI"], 1},
+                 {["lib/link.ex", "(tag)", "Shop.Link"], 1},
+                 {["lib/link.ex", "Shop.Link.host/1", "URI"], 1},
+                 @round_tag,
+                 @total,
+                 @tax
+               ])
+    end
+
+    test "count_macro_generated: false leaves out what a macro generates, as the compiler does",
+         %{
+           tmp_dir: dir
+         } do
+      shop(dir, %{
+        "lib/orders.ex" => """
+        defmodule Shop.Gen do
+          defmacro price(x) do
+            quote generated: true, do: Shop.Pricing.compute(unquote(x), 2)
+          end
+        end
+
+        defmodule Shop.Orders do
+          require Shop.Gen
+          def total(x), do: Shop.Pricing.compute(x, 2)
+          def tax(x), do: Shop.Gen.price(x)
+        end
+        """
+      })
+
+      assert {0, output} = debt(dir)
+      assert rows(dir) == Map.new([@compute_tag, @round_tag, @total, @tax])
+      assert output =~ "#{@compute} is tagged as debt (pricing v1) and has no ceiling yet: 2 call"
+
+      File.rm!(Path.join(dir, ".debt_ceiling/debt_calls.txt"))
+      config = "[rules: [debt_calls: [source: :debt_tags, count_macro_generated: false]]]"
+      write(dir, %{".debt_ceiling.exs" => config})
+
+      assert {0, output} = debt(dir)
+      assert rows(dir) == Map.new([@compute_tag, @round_tag, @total])
+      assert output =~ "#{@compute} is tagged as debt (pricing v1) and has no ceiling yet: 1 call"
+    end
+
+    test "the JSON report names the reason, the replacement and where a call is written", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{
+        "lib/orders.ex" => """
+        defmodule Shop.Orders do
+          def total(x), do: Shop.Pricing.compute(x, 2)
+          @file "lib/orders.eex"
+          def tax(x), do: Shop.Pricing.round(x)
+        end
+        """
+      })
+
+      assert {0, _} = run(dir, ["debt_ceiling.report", "--format", "json", "--out", "r.json"])
+      %{"rules" => [rule]} = dir |> Path.join("r.json") |> File.read!() |> Jason.decode!()
+
+      found =
+        for %{"kind" => "debt_call"} = finding <- rule["findings"],
+            do: {finding["file"], finding["line"], finding["message"]}
+
+      assert Enum.sort(found) == [
+               {"lib/orders.ex", 2,
+                "calls #{@compute}, tagged as debt: pricing v1 (use Shop.Pricing.quote/2)"},
+               {"lib/orders.ex", nil,
+                "calls #{@round} (at lib/orders.eex:4), tagged as debt: rounds twice"}
+             ]
+
+      tags =
+        for %{"kind" => "debt_tag"} = finding <- rule["findings"],
+            do: {finding["file"], finding["message"]}
+
+      assert Enum.sort(tags) == [
+               {"lib/pricing.ex",
+                "#{@compute} is tagged as debt: pricing v1 (use Shop.Pricing.quote/2)"},
+               {"lib/pricing.ex", "#{@round} is tagged as debt: rounds twice"}
+             ]
+    end
+  end
+
+  describe "warnings as errors" do
+    test "do not stop the update that records an agreed rise of a strict tag", %{tmp_dir: dir} do
+      strict = String.replace(@pricing, "debt: [", "debt: [strict: true, ")
+
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),
+        "lib/pricing.ex" => strict
+      })
+
+      assert {0, _} = debt(dir)
+      orders = String.replace(@orders, "compute(x)", "compute(x) + Shop.Pricing.round(x)")
+      write(dir, %{"lib/orders.ex" => orders})
+
+      assert {1, output} = run(dir, ["compile"])
+      assert output =~ "1 new call of tagged code fails this compile"
+
+      assert {1, output} = debt(dir)
+      assert output =~ "FAIL debt_calls"
+      assert {0, _} = run(dir, ["debt_ceiling.update"])
+
+      # The forced compile takes the switch too.
+      write(dir, %{
+        "lib/orders.ex" => String.replace(orders, "x, 2)", "Shop.Pricing.round(x), 2)")
+      })
+
+      File.rm_rf!(calls_dir(dir))
+      assert {0, _} = run(dir, ["debt_ceiling.update"])
+      assert {0, _} = run(dir, ["compile"])
+    end
+  end
+
+  describe "records" do
+    setup %{tmp_dir: dir} do
+      shop(dir)
+      assert {0, _} = debt(dir)
+      %{rows: rows(dir)}
+    end
+
+    test "gone or of other content: one forced compile, and the same count",
+         %{tmp_dir: dir} = ctx do
+      File.rm_rf!(calls_dir(dir))
+      assert {0, output} = debt(dir, ["--check"])
+      assert compiles(output) == 1
+      assert output =~ "3 files have no current call record; compiling again with --force"
+
+      [{path, record}] =
+        for path <- Path.wildcard(calls_dir(dir) <> "/*.etf"),
+            record = :erlang.binary_to_term(File.read!(path)),
+            record.file == "lib/orders.ex",
+            do: {path, record}
+
+      old = %{record | sha256: Calls.hash("other"), calls: []}
+      File.write!(path, :erlang.term_to_binary(old))
+
+      assert {0, output} = debt(dir)
+      assert compiles(output) == 1
+      assert output =~ "1 file has no current call record"
+      assert rows(dir) == ctx.rows
+
+      assert {0, output} = debt(dir)
+      assert compiles(output) == 0
+    end
+
+    test "never written: the tracer's absence is an error, not a count of zero", ctx do
+      dir = ctx.tmp_dir
+      no_tracer = String.replace(mix_exs(:shop), "tracers: [DebtCeiling.Tracer]", "")
+      write(dir, %{"mix.exs" => no_tracer, "lib/new.ex" => "defmodule Shop.New do\nend\n"})
+
+      for args <- [[], ["--check"]] do
+        assert {1, output} = debt(dir, args)
+        assert output =~ "FAIL debt_calls: error"
+
+        assert output =~
+                 "error: call records are missing for 1 file (lib/new.ex); is DebtCeiling.Tracer " <>
+                   "in elixirc_options[:tracers] for this environment (dev)?"
+      end
+
+      assert rows(dir) == ctx.rows
+    end
+
+    test "incomplete after a compile that succeeded: they are all there is", ctx do
+      write(ctx.tmp_dir, %{
+        "lib/rescued.ex" => """
+        try do
+          defmodule Shop.Broken do
+            def price(x), do: Shop.Pricing.round(x)
+            raise "no"
+          end
+        rescue
+          _ -> :ok
+        end
+        """
+      })
+
+      assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
+      # The compile, and the forced one that shows there is no more to have.
+      assert compiles(output) == 2
+
+      assert rows(ctx.tmp_dir) ==
+               Map.put(ctx.rows, ["lib/rescued.ex", "Shop.Broken.price/1", @round], 1)
+    end
+
+    test "with the tracer's own errors fail the rule, naming the bug", ctx do
+      # A compiler that writes an error into a record, as the tracer does when it fails on a call.
+      broken = """
+      defmodule Mix.Tasks.Compile.Broken do
+        use Mix.Task.Compiler
+
+        def run(_args) do
+          for path <- Path.wildcard("_build/dev/debt_ceiling/calls/*.etf") do
+            record = :erlang.binary_to_term(File.read!(path))
+
+            if record.file == "lib/orders.ex",
+              do: File.write!(path, :erlang.term_to_binary(%{record | errors: ["boom"]}))
+          end
+
+          {:noop, []}
+        end
+      end
+
+      """
+
+      mix_exs = String.replace(mix_exs(:shop), "[:debt_ceiling]", "[:broken]")
+      write(ctx.tmp_dir, %{"mix.exs" => broken <> mix_exs})
+
+      assert {1, output} = debt(ctx.tmp_dir)
+
+      assert output =~
+               "error: DebtCeiling.Tracer failed on some calls in 1 file (lib/orders.ex), so they " <>
+                 "cannot be counted: boom. This is a bug in debt_ceiling: please report it"
+
+      assert rows(ctx.tmp_dir) == ctx.rows
+    end
+  end
+
+  test "a project that does not compile stops the task", %{tmp_dir: dir} do
+    shop(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\n  def total(x), do: y\nend\n"})
+    assert {1, output} = debt(dir)
+    refute output =~ "FAIL debt_calls"
+    assert output =~ "undefined variable \"y\""
+  end
+
+  test "a file this environment does not compile is named with the remedy, and nothing is compiled again",
+       %{tmp_dir: dir} do
+    shop(dir, %{
+      "mix.exs" =>
+        mix_exs(
+          :shop,
+          ~s|, elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"])|
+        ),
+      ".debt_ceiling.exs" =>
+        ~s([paths: ["lib", "test"], rules: [debt_calls: [source: :debt_tags]]]),
+      "test/support/factory.ex" => """
+      defmodule Shop.Factory do
+        def order, do: Shop.Pricing.round(1)
+      end
+      """,
+      # Never compiled by Mix, so not counted.
+      "test/shop_test.exs" => "Shop.Pricing.round(1)\n"
+    })
+
+    assert {1, output} = debt(dir)
+    assert compiles(output) == 1
+
+    assert output =~
+             "error: 1 file of this rule is not compiled in this environment (dev), so its calls " <>
+               "cannot be counted: test/support/factory.ex. Run this in the environment that " <>
+               "compiles it (MIX_ENV=test, say), or leave it out with paths: or exclude:."
+
+    refute output =~ "DebtCeiling.Tracer"
+
+    assert {0, _} = debt(dir, [], [{"MIX_ENV", "test"}])
+
+    assert %{["test/support/factory.ex", "Shop.Factory.order/0", @round] => 1} = rows(dir)
+    assert map_size(rows(dir)) == 5
+  end
+
+  test "a project without docs fails, also without the compiler", %{tmp_dir: dir} do
+    mix_exs = mix_exs(:shop, "", ", docs: false")
+    shop(dir, %{"mix.exs" => mix_exs})
+    assert {1, output} = debt(dir)
+    assert output =~ "docs are disabled for shop; debt tags cannot be read"
+
+    write(dir, %{"mix.exs" => String.replace(mix_exs, "[:debt_ceiling]", "[]")})
+    assert {1, output} = debt(dir)
+    assert output =~ "error: docs are disabled for shop; debt tags cannot be read"
+  end
+end

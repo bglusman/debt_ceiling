@@ -462,6 +462,7 @@ defmodule DebtCeiling.Config do
     case source do
       :pattern -> {:ok, DebtCeiling.Sources.Pattern}
       :regex -> {:ok, DebtCeiling.Sources.Regex}
+      :debt_tags -> {:ok, DebtCeiling.Sources.DebtTags}
       nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
       mod when is_atom(mod) -> {:ok, mod}
       other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
@@ -477,7 +478,15 @@ defmodule DebtCeiling.Config do
 
     case Keyword.get(spec, :policy, default) do
       p when p in @policies ->
-        {:ok, p}
+        supported =
+          if function_exported?(source, :policies, 0), do: source.policies(), else: @policies
+
+        if p in supported,
+          do: {:ok, p},
+          else:
+            {:error,
+             "rule #{inspect(name)}: #{inspect(source)} supports only policy " <>
+               "#{Enum.map_join(supported, ", ", &inspect/1)}, got: #{inspect(p)}"}
 
       nil ->
         {:error, "rule #{inspect(name)} needs a policy: the source has no default"}
