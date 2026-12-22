@@ -23,6 +23,7 @@ defmodule DebtCeiling.CallsTest do
         file: rel,
         sha256: Calls.hash(content),
         version: Calls.version(),
+        compiled_at: System.os_time(),
         complete: true,
         calls: [
           %{
@@ -101,6 +102,7 @@ defmodule DebtCeiling.CallsTest do
         record(ctx.root, "lib/b.ex", errors: [:not_a_string]),
         record(ctx.root, "lib/b.ex", errors: ["an improper" | "list"]),
         record(ctx.root, "lib/b.ex", sha256: nil),
+        record(ctx.root, "lib/b.ex", compiled_at: nil),
         record(ctx.root, "lib/b.ex", extra: 1),
         {:not, :a, :map}
       ]
@@ -117,6 +119,33 @@ defmodule DebtCeiling.CallsTest do
 
       assert Calls.read_all(ctx.calls) == good
     end
+  end
+
+  describe "read_files/2 and delete/2" do
+    test "read the records of the given files only, without those that have none", ctx do
+      a = record(ctx.root, "lib/a.ex")
+      :ok = Calls.write(ctx.calls, a)
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex"))
+
+      assert Calls.read_files(ctx.calls, ["lib/a.ex", "lib/none.ex"]) == %{"lib/a.ex" => a}
+      assert Calls.read_files(Path.join(ctx.tmp_dir, "none"), ["lib/a.ex"]) == %{}
+    end
+
+    test "delete the records of the given files; one that has none is fine", ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex"))
+
+      assert Calls.delete(ctx.calls, ["lib/a.ex", "lib/none.ex"]) == :ok
+      assert Map.keys(Calls.read_all(ctx.calls)) == ["lib/b.ex"]
+    end
+  end
+
+  test "compiler_module?/1 names the modules whose calls are not recorded" do
+    for module <- [Kernel, Kernel.SpecialForms, Module, :elixir_def, :elixir_utils],
+        do: assert(Calls.compiler_module?(module))
+
+    for module <- [Enum, Kernel.ParallelCompiler, :elixir, :ets, Module.Types],
+        do: refute(Calls.compiler_module?(module))
   end
 
   describe "stale/3" do

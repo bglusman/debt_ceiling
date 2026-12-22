@@ -1,0 +1,50 @@
+defmodule DebtCeiling.Compiler.ManifestTest do
+  use ExUnit.Case, async: true
+
+  alias DebtCeiling.Compiler.Manifest
+  alias Mix.Task.Compiler.Diagnostic
+
+  setup {DebtCeiling.Test.TmpDir, :unique}
+
+  defp manifest do
+    %Manifest{
+      files: %{"lib/a.ex" => %{compiled_at: 7, private_tags: [{3, "one/1"}]}},
+      diagnostics: [
+        %Diagnostic{
+          compiler_name: "debt_ceiling",
+          file: "/project/lib/a.ex",
+          message: "m",
+          position: 3,
+          severity: :warning
+        }
+      ]
+    }
+  end
+
+  test "round-trips, creating the directory", %{tmp_dir: dir} do
+    path = Path.join(dir, "apps/my_app.manifest")
+    assert Manifest.write(path, manifest()) == :ok
+    assert Manifest.read(path) == manifest()
+  end
+
+  test "a missing, corrupt or foreign manifest reads as empty", %{tmp_dir: dir} do
+    path = Path.join(dir, "my_app.manifest")
+    assert Manifest.read(path) == %Manifest{}
+
+    for content <- [
+          "corrupt",
+          :erlang.term_to_binary(:other),
+          :erlang.term_to_binary({:debt_ceiling_manifest, "0.0.0-other", manifest()}),
+          :erlang.term_to_binary({:debt_ceiling_manifest, "0.1.0", %{files: 1}})
+        ] do
+      File.write!(path, content)
+      assert Manifest.read(path) == %Manifest{}
+    end
+  end
+
+  test "a manifest that cannot be written is an error, not a raise", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "file"), "")
+    assert {:error, message} = Manifest.write(Path.join(dir, "file/my_app.manifest"), manifest())
+    assert is_binary(message)
+  end
+end

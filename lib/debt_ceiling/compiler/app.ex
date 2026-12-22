@@ -1,0 +1,134 @@
+defmodule DebtCeiling.Compiler.App do
+  @moduledoc false
+  # The Mix project being compiled (in an umbrella, one of its apps), as the `:debt_ceiling` compiler
+  # sees it: where its source, its compiled modules and the compiler's own files are.
+  #
+  # The compiler's files sit under `_build/<env>/debt_ceiling/`: the call records in `calls/`, shared by
+  # an umbrella's apps, and in `apps/` each app's manifest and tag cache.
+
+  alias DebtCeiling.{Calls, Config, Files, Rule}
+
+  @enforce_keys [:name, :root, :dir, :source_paths, :calls_dir, :manifest, :tags_cache]
+  defstruct @enforce_keys
+
+  @type t :: %__MODULE__{
+          name: atom(),
+          root: Path.t(),
+          dir: Path.t(),
+          source_paths: [String.t()],
+          calls_dir: Path.t(),
+          manifest: Path.t(),
+          tags_cache: Path.t()
+        }
+
+  @doc false
+  # The current Mix project. `source_paths` are its `elixirc_paths`, relative to the root (`""` is the
+  # root itself); those outside the root have no call records and are left out.
+  @spec current() :: t()
+  def current do
+    root = Calls.root()
+    config = Mix.Project.config()
+    calls_dir = Calls.calls_dir()
+    files = Path.join([Path.dirname(calls_dir), "apps", to_string(config[:app])])
+
+    %__MODULE__{
+      name: config[:app],
+      root: root,
+      dir: File.cwd!(),
+      source_paths: Enum.flat_map(config[:elixirc_paths], &relative(&1, root)),
+      calls_dir: calls_dir,
+      manifest: files <> ".manifest",
+      tags_cache: files <> ".tags"
+    }
+  end
+
+  defp relative(path, root) do
+    case Calls.relative(path, root) do
+      {:ok, rel} -> [rel]
+      :error -> if Path.expand(path) == root, do: [""], else: []
+    end
+  end
+
+  @doc false
+  # The files the app compiles that the rule counts, relative to the root. Only the app's own
+  # directories are walked, not the whole umbrella for each of its apps.
+  @spec files(t(), Config.t(), Rule.t()) :: [String.t()]
+  def files(%__MODULE__{} = app, config, rule) do
+    counted = Enum.map(rule.paths || config.paths, &Files.normalize/1)
+
+    paths =
+      for path <- counted,
+          own <- app.source_paths,
+          both = narrower(path, own),
+          uniq: true,
+          do: both
+
+    source_files(config, %{rule | paths: paths})
+  end
+
+  # Of two directories, the one inside the other.
+  defp narrower(a, b) do
+    cond do
+      inside?(a, b) -> a
+      inside?(b, a) -> b
+      true -> nil
+    end
+  end
+
+  defp inside?(path, dir), do: List.starts_with?(Path.split(path), Path.split(dir))
+
+  @doc false
+  # The rule's files that the Elixir compiler may compile.
+  @spec source_files(Config.t(), Rule.t()) :: [String.t()]
+  def source_files(config, rule), do: Files.for_rule(config, rule, "**/*.ex")
+
+  @doc false
+  # Whether a file (relative to the root) is in the app's source paths.
+  @spec source?(t(), String.t()) :: boolean()
+  def source?(%__MODULE__{} = app, file), do: Enum.any?(app.source_paths, &inside?(file, &1))
+
+  @doc false
+  # The app's compiled modules, each with its `.beam` file.
+  @spec modules(t()) :: [{module(), Path.t()}]
+  def modules(%__MODULE__{}), do: beams(Mix.Project.compile_path(), fn _name -> true end)
+
+  @doc false
+  # Those of `modules` that belong to the app's dependencies, other apps of an umbrella included, each
+  # with its `.beam` file and the dependency's name. Elixir's and Erlang's own modules are in none.
+  @spec dep_modules(t(), [module()]) :: [{module(), Path.t(), atom()}]
+  def dep_modules(%__MODULE__{}, modules) do
+    wanted = MapSet.new(modules, &Atom.to_string/1)
+    lib = Path.join(Mix.Project.build_path(), "lib")
+
+    for {dep, _path} <- Enum.sort(Mix.Project.deps_paths()),
+        {module, beam} <- beams(Path.join([lib, to_string(dep), "ebin"]), &(&1 in wanted)),
+        do: {module, beam, dep}
+  end
+
+  defp beams(ebin, wanted?) do
+    ebin = Path.expand(ebin)
+
+    case File.ls(ebin) do
+      {:ok, names} ->
+        for file <- Enum.sort(names),
+            Path.extname(file) == ".beam",
+            name = Path.rootname(file),
+            wanted?.(name),
+            do: {String.to_atom(name), Path.join(ebin, file)}
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  @doc false
+  # The other apps of the umbrella that this one depends on.
+  @spec siblings(t()) :: [atom()]
+  def siblings(%__MODULE__{dir: root, root: root}), do: []
+
+  def siblings(%__MODULE__{dir: dir}) do
+    for {dep, path} <- Mix.Project.deps_paths(),
+        Path.dirname(Path.expand(path)) == Path.dirname(dir),
+        do: dep
+  end
+end

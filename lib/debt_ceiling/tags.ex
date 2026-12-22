@@ -12,6 +12,10 @@ defmodule DebtCeiling.Tags do
   missing `reason` are reported. A tag read from docs keeps its problems; in config they are errors.
 
   A function with default arguments is tagged at every arity it accepts.
+
+  When the config tags what a doc tag already does, the config's tag is used. A config tag on `Kernel`,
+  `Kernel.SpecialForms`, `Module` or one of the compiler's own `:elixir_*` modules is an error: calls
+  to them are not recorded (see `DebtCeiling.Tracer`).
   """
 
   defmodule Tag do
@@ -55,7 +59,7 @@ defmodule DebtCeiling.Tags do
           }
   end
 
-  alias DebtCeiling.AtomicFile
+  alias DebtCeiling.{AtomicFile, Calls}
 
   @keys [:reason, :instead, :until, :strict, :on_due]
   @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: :warn]
@@ -250,6 +254,11 @@ defmodule DebtCeiling.Tags do
         {:error,
          "debt_tags[#{index}] (#{describe(target)}): already tagged by debt_tags[#{seen[target]}]"}
 
+      Calls.compiler_module?(module_of(target)) ->
+        {:error,
+         "debt_tags[#{index}] (#{describe(target)}): calls to #{inspect(module_of(target))} are " <>
+           "not recorded, so this tag would never count one"}
+
       true ->
         case tag(target, meta, :config, @config_file, nil) do
           %Tag{problems: []} = tag ->
@@ -270,6 +279,9 @@ defmodule DebtCeiling.Tags do
   defp target?(module), do: module?(module)
 
   defp module?(module), do: is_atom(module) and module not in [nil, true, false]
+
+  defp module_of({module, _name, _arity}), do: module
+  defp module_of(module), do: module
 
   defp describe({module, name, arity}), do: Exception.format_mfa(module, name, arity)
   defp describe(module), do: inspect(module)

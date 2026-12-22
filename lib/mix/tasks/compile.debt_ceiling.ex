@@ -1,0 +1,127 @@
+defmodule Mix.Tasks.Compile.DebtCeiling do
+  @shortdoc "Warns about new calls of code tagged as debt"
+
+  @moduledoc """
+  A compiler that warns when code starts to call a function or module tagged as debt
+  (see `DebtCeiling.Tags`).
+
+  It runs after the Elixir compiler and reads the calls that `DebtCeiling.Tracer` recorded, so a project
+  needs both, in the environments the dependency is installed in:
+
+      compilers: Mix.compilers() ++ if(Mix.env() in [:dev, :test], do: [:debt_ceiling], else: []),
+      elixirc_options: [
+        tracers: if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])
+      ]
+
+  In an umbrella, both go in each app's `mix.exs`. Without a `.debt_ceiling.exs` at the project root (the
+  umbrella's in an umbrella) it does nothing.
+
+  ## What it prints
+
+  A call that is not in the debt rule's baseline (`.debt_ceiling/debt_calls.txt`, or the file of the
+  rule whose source is `:debt_tags`), on every compile until it goes away or the baseline has it:
+
+      debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
+        Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.
+
+  When as many calls went away elsewhere (a function was renamed, say), it says that the ceiling holds
+  instead. A tag that has no ceiling yet gets one message with the number of its call sites. The calls
+  the baseline has get one line, for the files just compiled:
+
+      debt: 12 known call sites of tagged code in files just compiled
+
+  It also reports a tag with unknown keys or bad values, `@doc debt:` on a private function (Elixir drops
+  the docs of private functions), files whose calls were not recorded, and a config or baseline it
+  cannot read.
+
+  ## What fails a compile
+
+  By default nothing does: the messages are warnings, and `mix debt_ceiling --check` decides in CI. When
+  warnings are errors (`mix compile --warnings-as-errors`, or `warnings_as_errors: true` in
+  `elixirc_options`), a new call that raises the ceiling fails the compile if its tag has `strict: true`
+  or `.debt_ceiling.exs` sets `warnings: :compiler`. `mix test --warnings-as-errors` does not pass the
+  switch to compilers other than Elixir's; set the option in `elixirc_options` for that.
+
+  One thing always fails it: modules of the project compiled without docs (`docs: false` in
+  `elixirc_options`), as their tags cannot be read and their calls would count as zero.
+  """
+
+  use Mix.Task.Compiler
+
+  alias DebtCeiling.{Calls, Config}
+  alias DebtCeiling.Compiler.{App, Check, Manifest, Message, Messages}
+
+  @recursive true
+
+  @impl Mix.Task.Compiler
+  def run(args) do
+    app = App.current()
+
+    case Config.load(app.root, skip_unavailable_sources: true) do
+      {:ok, config} ->
+        manifest = Manifest.read(app.manifest)
+        app |> Check.run(config, manifest, warnings_as_errors?(args)) |> finish(app)
+
+      {:error, :not_found} ->
+        _ = File.rm(app.manifest)
+        {:noop, []}
+
+      # The files stay as they were seen last, so those just compiled count as such next time.
+      {:error, message} ->
+        files = Manifest.read(app.manifest).files
+        messages = [Messages.problem(message)]
+        finish(%{messages: messages, known: 0, failed: 0, compiled?: false, files: files}, app)
+    end
+  end
+
+  # The switch wins over the option, as for the Elixir compiler. Other switches are not this one's.
+  defp warnings_as_errors?(args) do
+    {switches, _args, _unknown} =
+      OptionParser.parse(args, strict: [warnings_as_errors: :boolean])
+
+    options = Mix.Project.config()[:elixirc_options] || []
+    Keyword.get(switches, :warnings_as_errors, options[:warnings_as_errors] == true)
+  end
+
+  defp finish(result, app) do
+    diagnostics = Enum.flat_map(result.messages, &Message.diagnostics(&1, app.root))
+
+    # A manifest that cannot be written costs the next run only: every file counts as just compiled.
+    _ = Manifest.write(app.manifest, %Manifest{files: result.files, diagnostics: diagnostics})
+
+    # Mix prints nothing for a custom compiler's diagnostics.
+    shell = Mix.shell()
+    Enum.each(result.messages, &shell.error(&1.text))
+    if result.failed > 0, do: shell.error(Messages.failed(result.failed))
+    if result.known > 0, do: shell.info(Messages.known(result.known))
+
+    status =
+      cond do
+        Enum.any?(result.messages, &(&1.severity == :error)) -> :error
+        result.compiled? -> :ok
+        true -> :noop
+      end
+
+    {status, diagnostics}
+  end
+
+  @impl Mix.Task.Compiler
+  def manifests, do: [App.current().manifest]
+
+  # A callback since Elixir 1.18; on 1.17 nothing calls it, and `@impl` would warn.
+  if {:diagnostics, 0} in Mix.Task.Compiler.behaviour_info(:callbacks),
+    do: @impl(Mix.Task.Compiler)
+
+  @doc false
+  def diagnostics, do: Manifest.read(App.current().manifest).diagnostics
+
+  # The app's call records go too: the next compile writes them again.
+  @impl Mix.Task.Compiler
+  def clean do
+    app = App.current()
+    _ = File.rm(app.manifest)
+    _ = File.rm(app.tags_cache)
+    recorded = app.calls_dir |> Calls.read_all() |> Map.keys()
+    Calls.delete(app.calls_dir, Enum.filter(recorded, &App.source?(app, &1)))
+  end
+end

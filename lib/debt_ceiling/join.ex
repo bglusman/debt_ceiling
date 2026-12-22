@@ -1,0 +1,132 @@
+defmodule DebtCeiling.Join do
+  @moduledoc false
+  # Joins the recorded calls (`DebtCeiling.Calls`) with the debt tags (`DebtCeiling.Tags`): which call
+  # sites are calls of tagged code, and which baseline row each one counts in.
+  #
+  # The compiler and the `:debt_tags` source both take tags, call sites and keys from here, so a call
+  # the compiler calls new is one the source counts.
+  #
+  # A debt rule's baseline key has three columns: the file, the caller and the tagged callee, which is
+  # also the group each ceiling is for (`group_column/0`). Each tag has a row of its own as well, with
+  # `(tag)` in the caller's column, so a tag nobody calls still has a ceiling.
+
+  alias DebtCeiling.{Baseline, Calls}
+  alias DebtCeiling.Tags.Tag
+
+  @type tags :: %{Tag.target() => Tag.t()}
+
+  @typedoc """
+  One call of tagged code. `file` is the compiled file the call counts in and `at` the place it is
+  written, when that is another one (see `DebtCeiling.Calls`).
+  """
+  @type site :: %{
+          caller: Calls.caller(),
+          callee_tag: Tag.t(),
+          file: String.t(),
+          line: non_neg_integer(),
+          at: {String.t(), non_neg_integer()} | nil,
+          via_macro: boolean()
+        }
+
+  @tag_caller "(tag)"
+  @outside_root "(outside the project)"
+  @group_column 2
+
+  @doc false
+  # The tags in force: those read from docs, and those of the config. For a target tagged by both,
+  # the config's wins, as the project wrote it on purpose for code that may not be its own.
+  @spec tags(tags(), [Tag.t()]) :: tags()
+  def tags(doc_tags, config_tags), do: Map.merge(doc_tags, Map.new(config_tags, &{&1.target, &1}))
+
+  @doc false
+  # The calls of tagged code in `records`, by file and line.
+  #
+  # A function's tag matches its calls (as a macro too); a module's tag matches every call into the
+  # module, its struct and its `import`. A call of a tagged function in a tagged module is a call site
+  # of both tags, each with its own ceiling. Calls from the tagged module itself are left out; those
+  # from a module nested in it are not. `count_macro_generated: false` drops the calls marked
+  # `via_macro`.
+  @spec call_sites([Calls.t()], tags(), keyword()) :: [site()]
+  def call_sites(records, tags, opts \\ []) do
+    generated? = Keyword.get(opts, :count_macro_generated, true)
+
+    sites =
+      for %{file: file, calls: calls} <- records,
+          %{caller: caller, callee: callee} = call <- calls,
+          generated? or not call.via_macro,
+          elem(caller, 0) != elem(callee, 0),
+          target <- targets(callee),
+          tag = tags[target] do
+        %{
+          caller: caller,
+          callee_tag: tag,
+          file: file,
+          line: call.line,
+          at: Map.get(call, :at),
+          via_macro: call.via_macro
+        }
+      end
+
+    Enum.sort_by(sites, &{&1.file, &1.line})
+  end
+
+  defp targets({module, _fun, _arity} = mfa), do: [mfa, module]
+  defp targets({module, _use}), do: [module]
+
+  @doc false
+  # The key column that holds the callee, for the ceiling policy's `group_by:`.
+  @spec group_column() :: non_neg_integer()
+  def group_column, do: @group_column
+
+  @doc false
+  # A call site's baseline key: `[file, caller, callee]`.
+  @spec site_key(site()) :: [String.t()]
+  def site_key(%{file: file, caller: caller, callee_tag: tag}),
+    do: [file, caller_name(caller), callee_name(tag.target)]
+
+  @doc false
+  # The baseline key of the tag's own row: `[file, "(tag)", callee]`.
+  @spec tag_key(Tag.t(), Path.t()) :: [String.t()]
+  def tag_key(%Tag{} = tag, root),
+    do: [tag_file(tag, root) || @outside_root, @tag_caller, callee_name(tag.target)]
+
+  @doc false
+  # Whether a baseline key is a tag's own row, not a call site's.
+  @spec tag_key?([String.t()]) :: boolean()
+  def tag_key?(key), do: match?([_file, @tag_caller, _callee], key)
+
+  @doc false
+  # The file a tag is declared in, relative to `root`; nil when it is unknown or outside `root` (a
+  # dependency kept elsewhere), where its path would differ between machines.
+  @spec tag_file(Tag.t(), Path.t()) :: String.t() | nil
+  def tag_file(%Tag{source: :config, file: file}, _root), do: file
+  def tag_file(%Tag{file: nil}, _root), do: nil
+
+  def tag_file(%Tag{file: file}, root) do
+    case Calls.relative(file, root) do
+      {:ok, rel} -> rel
+      :error -> nil
+    end
+  end
+
+  @doc false
+  # `MyApp.Pricing.compute/2`, or `MyApp.Pricing` for a module tag.
+  @spec callee_name(Tag.target()) :: String.t()
+  def callee_name({module, fun, arity}), do: Exception.format_mfa(module, fun, arity)
+  def callee_name(module), do: inspect(module)
+
+  @doc false
+  # `MyApp.Orders.total/1`, or `MyApp.Orders (body)` for code in the module's body.
+  @spec caller_name(Calls.caller()) :: String.t()
+  def caller_name({module, :body}), do: "#{inspect(module)} (body)"
+  def caller_name({module, fun, arity}), do: Exception.format_mfa(module, fun, arity)
+
+  @doc false
+  # Each callee's committed total, its tag's row included. A callee without a row has no ceiling yet.
+  @spec ceilings(Baseline.t()) :: %{String.t() => pos_integer()}
+  def ceilings(%Baseline{rows: rows}) do
+    for {[_file, _caller, callee], count} <- rows, reduce: %{} do
+      totals -> Map.update(totals, callee, count, &(&1 + count))
+    end
+  end
+end

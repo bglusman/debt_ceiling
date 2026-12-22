@@ -428,6 +428,38 @@ defmodule DebtCeiling.ConfigTest do
     end
   end
 
+  describe "skip_unavailable_sources: true" do
+    test "leaves out the rules whose source module is not there, and only those" do
+      config = [
+        rules: [
+          own: [source: NotCompiled.Yet, policy: :ledger, anything: 1],
+          todo: [source: :regex, regex: ~r/TODO/]
+        ]
+      ]
+
+      assert {:error, message} = Config.from_keyword(config, "/project")
+      assert message == "rule :own: source module NotCompiled.Yet is not available"
+
+      assert {:ok, %Config{rules: [%{name: :todo}]}} =
+               Config.from_keyword(config, "/project", skip_unavailable_sources: true)
+    end
+
+    test "any other problem with a rule is still an error" do
+      for {rule, message} <- [
+            {[policy: :ceiling], "rule :own has no source"},
+            {[source: "x"], "rule :own has an invalid source"},
+            {:nonsense, "rule :own must be a keyword list"}
+          ] do
+        assert {:error, error} =
+                 Config.from_keyword([rules: [own: rule]], "/project",
+                   skip_unavailable_sources: true
+                 )
+
+        assert error =~ message
+      end
+    end
+  end
+
   describe "debt_tags" do
     test "are validated and built into tags at load", %{tmp_dir: dir} do
       File.write!(

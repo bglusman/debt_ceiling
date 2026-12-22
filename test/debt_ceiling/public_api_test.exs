@@ -18,6 +18,7 @@ defmodule DebtCeiling.PublicAPITest do
     DebtCeiling.Tracer,
     DebtCeiling.Format.JSON,
     DebtCeiling.Format.Terminal,
+    Mix.Tasks.Compile.DebtCeiling,
     Mix.Tasks.DebtCeiling,
     Mix.Tasks.DebtCeiling.Explain,
     Mix.Tasks.DebtCeiling.Report,

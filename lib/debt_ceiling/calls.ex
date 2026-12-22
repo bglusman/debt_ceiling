@@ -8,6 +8,7 @@ defmodule DebtCeiling.Calls do
   #       file: rel,
   #       sha256: content hash,
   #       version: package version,
+  #       compiled_at: when the record was written,
   #       complete: boolean,
   #       calls: [call],
   #       errors: [String.t()]
@@ -19,6 +20,9 @@ defmodule DebtCeiling.Calls do
   # whose code is located in another file than the one compiled (`@file`, `location: :keep`) also has
   # `at: {file, line}`, for display; its `line` is then that file's line. `errors` holds what went wrong
   # inside the tracer for that file (it never raises into the compiler).
+  #
+  # `compiled_at` (`System.os_time/0`) only tells one compile of a file from the next, for a reader that
+  # keeps the one it saw last.
   #
   # `complete` is false when a module of the file failed to compile, so later calls may be missing.
   #
@@ -46,10 +50,14 @@ defmodule DebtCeiling.Calls do
           file: String.t(),
           sha256: String.t(),
           version: String.t(),
+          compiled_at: integer(),
           complete: boolean(),
           calls: [call()],
           errors: [String.t()]
         }
+
+  # Every module calls these, and the compiler adds calls to them of its own.
+  @compiler_modules [Kernel, Kernel.SpecialForms, Module]
 
   @type stale_reason :: :missing | :outdated | :incomplete
 
@@ -63,6 +71,12 @@ defmodule DebtCeiling.Calls do
   @doc false
   @spec version() :: String.t()
   def version, do: @version
+
+  @doc false
+  # Whether calls to `module` are left out of the records, as the compiler's own.
+  @spec compiler_module?(module()) :: boolean()
+  def compiler_module?(module) when module in @compiler_modules, do: true
+  def compiler_module?(module), do: String.starts_with?(Atom.to_string(module), "elixir_")
 
   @doc false
   # Lower-case hex SHA-256 of a file's content.
@@ -159,6 +173,20 @@ defmodule DebtCeiling.Calls do
   def read_all(calls_dir) do
     for {_path, {:ok, record}} <- scan(calls_dir), into: %{}, do: {record.file, record}
   end
+
+  @doc false
+  # The records of `files` (relative to the root), by file; a file without a readable record is left out.
+  @spec read_files(Path.t(), [String.t()]) :: %{String.t() => t()}
+  def read_files(calls_dir, files) do
+    for rel <- files, {:ok, record} <- [read(record_path(calls_dir, rel))], into: %{} do
+      {rel, record}
+    end
+  end
+
+  @doc false
+  # Removes the records of `files` (relative to the root).
+  @spec delete(Path.t(), [String.t()]) :: :ok
+  def delete(calls_dir, files), do: Enum.each(files, &File.rm(record_path(calls_dir, &1)))
 
   @doc false
   # The files (relative to `root`, as `DebtCeiling.Files` lists them) without a current record, sorted,

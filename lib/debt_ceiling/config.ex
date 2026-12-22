@@ -69,21 +69,27 @@ defmodule DebtCeiling.Config do
           raw: keyword()
         }
 
-  @doc "Loads `.debt_ceiling.exs` from `root`."
-  @spec load(String.t()) :: {:ok, t()} | {:error, :not_found} | {:error, String.t()}
-  def load(root) do
+  @doc """
+  Loads `.debt_ceiling.exs` from `root`.
+
+  With `skip_unavailable_sources: true`, a rule whose source module cannot be loaded is left out
+  instead of being an error. The compiler uses it: the module may be in an app that is not compiled
+  yet.
+  """
+  @spec load(String.t(), keyword()) :: {:ok, t()} | {:error, :not_found} | {:error, String.t()}
+  def load(root, opts \\ []) do
     path = Path.join(root, @file_name)
 
     if File.regular?(path) do
-      with {:ok, keyword} <- eval(path), do: from_keyword(keyword, root)
+      with {:ok, keyword} <- eval(path), do: from_keyword(keyword, root, opts)
     else
       {:error, :not_found}
     end
   end
 
-  @doc "Validates a config keyword list and builds the config."
-  @spec from_keyword(term(), String.t()) :: {:ok, t()} | {:error, String.t()}
-  def from_keyword(keyword, root) do
+  @doc "Validates a config keyword list and builds the config. The options are those of `load/2`."
+  @spec from_keyword(term(), String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
+  def from_keyword(keyword, root, opts \\ []) do
     with :ok <- check_keyword(keyword, "config"),
          :ok <- check_duplicate_keys(keyword, "config"),
          :ok <- check_keys(keyword, @top_keys, "config"),
@@ -95,7 +101,7 @@ defmodule DebtCeiling.Config do
          {:ok, packs} <- atom_list(keyword, :packs),
          {:ok, warnings} <- warnings(keyword),
          {:ok, rule_specs} <- rule_specs(keyword, packs),
-         {:ok, rules} <- build_rules(rule_specs),
+         {:ok, rules} <- rule_specs |> available(opts) |> build_rules(),
          {:ok, debt_tags} <- Tags.from_config(Keyword.get(keyword, :debt_tags, [])),
          {:ok, deadlines} <- deadlines(keyword) do
       {:ok,
@@ -320,6 +326,21 @@ defmodule DebtCeiling.Config do
     end)
   end
 
+  defp available(specs, opts) do
+    if Keyword.get(opts, :skip_unavailable_sources, false) do
+      Enum.reject(specs, fn {name, spec} ->
+        with true <- Keyword.keyword?(spec),
+             {:ok, module} <- source_module(name, spec) do
+          not Code.ensure_loaded?(module)
+        else
+          _ -> false
+        end
+      end)
+    else
+      specs
+    end
+  end
+
   defp build_rules(specs) do
     Enum.reduce_while(specs, {:ok, []}, fn {name, spec}, {:ok, acc} ->
       case build_rule(name, spec) do
@@ -424,25 +445,26 @@ defmodule DebtCeiling.Config do
   end
 
   defp resolve_source(name, spec) do
+    with {:ok, mod} <- source_module(name, spec) do
+      if Code.ensure_loaded?(mod),
+        do: {:ok, mod},
+        else: {:error, "rule #{inspect(name)}: source module #{inspect(mod)} is not available"}
+    end
+  end
+
+  defp source_module(name, spec) do
     source =
       case Keyword.fetch(spec, :source) do
         {:ok, s} -> s
         :error -> if Keyword.has_key?(spec, :pattern), do: :pattern, else: nil
       end
 
-    module =
-      case source do
-        :pattern -> {:ok, DebtCeiling.Sources.Pattern}
-        :regex -> {:ok, DebtCeiling.Sources.Regex}
-        nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
-        mod when is_atom(mod) -> {:ok, mod}
-        other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
-      end
-
-    with {:ok, mod} <- module do
-      if Code.ensure_loaded?(mod),
-        do: {:ok, mod},
-        else: {:error, "rule #{inspect(name)}: source module #{inspect(mod)} is not available"}
+    case source do
+      :pattern -> {:ok, DebtCeiling.Sources.Pattern}
+      :regex -> {:ok, DebtCeiling.Sources.Regex}
+      nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
+      mod when is_atom(mod) -> {:ok, mod}
+      other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
     end
   end
 

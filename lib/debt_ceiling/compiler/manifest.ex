@@ -1,0 +1,50 @@
+defmodule DebtCeiling.Compiler.Manifest do
+  @moduledoc false
+  # What the `:debt_ceiling` compiler keeps for an app between runs: for each file the compile it saw
+  # last (so that it knows which files were just compiled) and the private definitions tagged in it, and
+  # the diagnostics of the last run, for editors.
+  #
+  # It is a cache: one that is missing, corrupt or written by another package version reads as empty,
+  # and every file then counts as just compiled.
+
+  alias DebtCeiling.{AtomicFile, Calls}
+
+  defstruct files: %{}, diagnostics: []
+
+  @type file :: %{compiled_at: integer(), private_tags: [{pos_integer(), String.t()}]}
+  @type t :: %__MODULE__{
+          files: %{String.t() => file()},
+          diagnostics: [Mix.Task.Compiler.Diagnostic.t()]
+        }
+
+  @tag :debt_ceiling_manifest
+
+  @doc false
+  @spec read(Path.t()) :: t()
+  def read(path) do
+    version = Calls.version()
+
+    with {:ok, binary} <- File.read(path),
+         {@tag, ^version, %__MODULE__{} = manifest} <- decode(binary) do
+      manifest
+    else
+      _ -> %__MODULE__{}
+    end
+  end
+
+  # Not `:safe`: written only by this package under `_build/`, and it may name atoms not loaded yet.
+  defp decode(binary) do
+    :erlang.binary_to_term(binary)
+  rescue
+    ArgumentError -> :corrupt
+  end
+
+  @doc false
+  @spec write(Path.t(), t()) :: :ok | {:error, String.t()}
+  def write(path, %__MODULE__{} = manifest) do
+    case File.mkdir_p(Path.dirname(path)) do
+      :ok -> AtomicFile.write(path, :erlang.term_to_binary({@tag, Calls.version(), manifest}))
+      {:error, reason} -> {:error, to_string(:file.format_error(reason))}
+    end
+  end
+end

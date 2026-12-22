@@ -43,7 +43,6 @@ defmodule DebtCeiling.Tracer do
   alias DebtCeiling.Calls
 
   @call_events [:remote_function, :imported_function, :remote_macro, :imported_macro]
-  @compiler_modules [Kernel, Kernel.SpecialForms, Module]
   @max_errors 10
 
   # The process dictionary holds a stack with one state per file this process is compiling, the
@@ -163,6 +162,7 @@ defmodule DebtCeiling.Tracer do
       file: state.rel,
       sha256: state.sha256,
       version: Calls.version(),
+      compiled_at: System.os_time(),
       complete: state.open == 0,
       calls: calls(state.events),
       errors: Enum.reverse(state.errors)
@@ -181,7 +181,7 @@ defmodule DebtCeiling.Tracer do
 
   defp add(env, kind, meta, callee) do
     with %{count: count, events: events} = state <- current(),
-         false <- compiler_module?(elem(callee, 0)) do
+         false <- Calls.compiler_module?(elem(callee, 0)) do
       line = Keyword.get(meta, :line) || env.line
 
       event = %{
@@ -198,9 +198,6 @@ defmodule DebtCeiling.Tracer do
       put_current(%{state | count: count + 1, events: [event | events]})
     end
   end
-
-  defp compiler_module?(module) when module in @compiler_modules, do: true
-  defp compiler_module?(module), do: String.starts_with?(Atom.to_string(module), "elixir_")
 
   # Where the code is located when that is not the file being compiled: relative to the root when
   # inside it, as given otherwise.

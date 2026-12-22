@@ -338,6 +338,21 @@ defmodule DebtCeiling.TagsTest do
                 "debt_tags[0] (DebtCeiling.Fixtures.Tagged.Legacy): debt tag must be a keyword list"}
     end
 
+    test "a tag on a module whose calls are not recorded is an error, not a count of zero" do
+      for {target, name, module} <- [
+            {Kernel, "Kernel", "Kernel"},
+            {{Kernel, :apply, 3}, "Kernel.apply/3", "Kernel"},
+            {Kernel.SpecialForms, "Kernel.SpecialForms", "Kernel.SpecialForms"},
+            {{Module, :create, 3}, "Module.create/3", "Module"},
+            {:elixir_eval, ":elixir_eval", ":elixir_eval"}
+          ] do
+        assert Tags.from_config([{Legacy, reason: "ok"}, {target, reason: "r"}]) ==
+                 {:error,
+                  "debt_tags[1] (#{name}): calls to #{module} are not recorded, so " <>
+                    "this tag would never count one"}
+      end
+    end
+
     test "a malformed entry or target is an error naming the entry" do
       shape = "expected {Module, opts} or {{Module, :fun, arity}, opts}"
 

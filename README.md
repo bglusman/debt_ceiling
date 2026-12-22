@@ -17,11 +17,14 @@ Planned, not in 0.1 yet:
 - the Credo adapter (Credo checks as a rule's source);
 - the structure pack (runtime cycles, fixed-shape maps) and hotspots (files by size and fix commits);
 - debt tags (`@doc debt: [...]` on functions, with `until:` deadlines) and the `debt_tags:` and
-  `deadlines:` config keys. Not counted as calls of tagged code:
+  `deadlines:` config keys. The compiler that warns about new calls is there (see
+  [Debt tags](#debt-tags-in-progress)); the rule that counts them is not. Not counted as calls of tagged
+  code:
   - dynamic calls (`apply/3`, a module in a variable, `struct/2`);
   - a struct in module-body code (e.g. `@default %S{}`);
   - calls in a module created in a process spawned during compilation (`Module.create/3` in `Task.async/1`);
   - calls in code compiled during compilation with no file name (`Code.compile_string/1`);
+  - calls to `Kernel`, `Kernel.SpecialForms` and `Module` (a config tag on one is an error);
   - code in dependencies, test files compiled by ExUnit and files outside the rule's paths;
 - packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
 - the Markdown report and the sticky PR comment;
@@ -70,8 +73,9 @@ the count may fall, never rise.
 | `exclude:`                 | `[]`                                            | Entries without glob characters (`*?[{`) are directory prefixes; anything else is a glob matched against the path from the project root. |
 | `rules:`                   | `[]`                                            | The rules, by name.                                                                                                                      |
 | `packs:`                   | `[]`                                            | Planned: no pack ships in 0.1.                                                                                                           |
-| `warnings:`                | `:diagnostics`                                  | `:diagnostics` or `:compiler`; read for planned sources, no effect in 0.1.                                                               |
-| `debt_tags:`, `deadlines:` |                                                 | Planned (debt tags); accepted, no effect in 0.1.                                                                                         |
+| `warnings:`                | `:diagnostics`                                  | `:compiler` lets new calls of tagged code fail a compile (see [Debt tags](#debt-tags-in-progress)).                                      |
+| `debt_tags:`               | `[]`                                            | Tags for code the project cannot edit (see [Debt tags](#debt-tags-in-progress)).                                                         |
+| `deadlines:`               |                                                 | Planned; accepted, no effect in 0.1.                                                                                                     |
 
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
 same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories
@@ -286,6 +290,35 @@ mix debt_ceiling.explain RULE
 Prints the rule's message, source, policy, tier, paths and excludes, and what it counts: the pattern or
 regex, where it is allowed and what exempts a line.
 
+## Debt tags (in progress)
+
+Tag the code that is debt, where it is:
+
+```elixir
+@doc debt: [reason: "pricing v1", instead: "MyApp.Pricing.quote/2", until: ~D[2027-06-30]]
+def compute(product, market), do: ...
+```
+
+`@moduledoc debt: [...]` tags a module, and `debt_tags:` in `.debt_ceiling.exs` tags code the project
+cannot edit, such as `debt_tags: [{HTTPoison, reason: "use Req"}]`. When both tag the same function or
+module, the config's tag is used.
+
+The `:debt_ceiling` compiler, with the `DebtCeiling.Tracer` tracer, warns when code starts to call it:
+
+```
+debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
+  Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.
+```
+
+These are warnings; a compile still succeeds. With `mix compile --warnings-as-errors`, or
+`warnings_as_errors: true` in `elixirc_options`, a new call that raises the ceiling fails it if its tag
+has `strict: true`, or whatever its tag if the config sets `warnings: :compiler`.
+`mix test --warnings-as-errors` does not pass the switch to the compiler, so set the option for the test
+environment if you want that. A project compiled with `docs: false` always fails, as its tags cannot be
+read.
+
+`mix help compile.debt_ceiling` has the setup and every message.
+
 ## Baseline files
 
 Each ceiling rule has `.debt_ceiling/<rule>.txt`, committed with the code:
@@ -366,7 +399,8 @@ untracked files) run git through a POSIX `sh`, to discard its stderr; worktree p
 with `sh` too. Every other git call runs `git` directly. So Windows is not supported in 0.1.
 
 The package writes under `.debt_ceiling/` (baselines), `_build/debt_ceiling/` (the ledger cache, pruned
-of files older than 30 days, and temporary worktrees) and, where you ask with `--out PATH`, that path.
+of files older than 30 days, and temporary worktrees), `_build/<env>/debt_ceiling/` (the debt tag compiler's records and caches) and, where
+you ask with `--out PATH`, that path.
 While a ledger base side is computed, git itself registers the temporary worktree under
 `.git/worktrees/`; it is removed afterwards. The package makes no network calls.
 
