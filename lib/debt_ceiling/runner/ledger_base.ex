@@ -5,14 +5,16 @@ defmodule DebtCeiling.Runner.LedgerBase do
   # the whole project (`changed_files: nil`); a rule's `scope: :changed` is applied to both sides by the
   # ledger policy, so the base findings depend only on the base tree and the rule and can be cached.
   #
-  # Findings are cached as ETF at `_build/debt_ceiling/cache/<tree>-<version>-<digest>.etf`: the base
-  # commit's tree, the source's `version/0` (1 without one) and a digest of the package version, the
-  # rule's name and definition (`Rule.digest`, which leaves out the name that findings carry) and the
-  # config apart from its root and rules (paths, exclude, packs, warnings, debt tags, deadlines). `today`
-  # is not in the key: ledger findings must not depend on it (see `DebtCeiling.Source`). One checkout
-  # serves every rule that misses the cache, and none is made when every rule hits. Findings are cached
-  # only when the checkout is unchanged after the sources ran; otherwise they are used for this run and
-  # a note says they were not cached. Each cache write deletes cache files older than 30 days.
+  # Findings are cached as ETF at `_build/debt_ceiling/cache/ledger/<tree>-<version>-<digest>.etf`:
+  # the base commit's tree, the source's `version/0` (1 without one) and a digest of the package
+  # version, the rule's name and definition (`Rule.digest`, which leaves out the name that findings
+  # carry) and the config apart from its root and rules (paths, exclude, packs, warnings, debt tags,
+  # deadlines). `today` is not in the key: ledger findings must not depend on it (see
+  # `DebtCeiling.Source`). One checkout serves every rule that misses the cache, and none is made when
+  # every rule hits. Findings are cached only when the checkout is unchanged after the sources ran;
+  # otherwise they are used for this run and a note says they were not cached. Each cache write deletes
+  # ledger cache files older than 30 days (only under `cache/ledger`: the rest of `cache_dir` belongs
+  # to sources).
 
   alias DebtCeiling.{Config, Context, Finding, Git, Rule, Worktree}
   alias DebtCeiling.Runner.Base, as: RunnerBase
@@ -62,7 +64,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
 
     if cache? do
       for {name, {:ok, findings}} <- computed, do: write_cache(paths[name], findings)
-      prune_cache(context.cache_dir)
+      prune_cache(cache_dir(context))
     end
 
     {Map.merge(cached, computed), notes}
@@ -138,13 +140,16 @@ defmodule DebtCeiling.Runner.LedgerBase do
       case {tree, version(rule.source)} do
         {tree, version} when is_binary(tree) and is_integer(version) and version > 0 ->
           name = cache_name(tree, version, rule, context.config)
-          {rule.name, Path.join(context.cache_dir, name)}
+          {rule.name, Path.join(cache_dir(context), name)}
 
         _ ->
           {rule.name, nil}
       end
     end)
   end
+
+  # The ledger's own directory under the shared `cache_dir`, so its pruning touches nothing else.
+  defp cache_dir(%Context{cache_dir: dir}), do: Path.join(dir, "ledger")
 
   defp version(source) do
     if Code.ensure_loaded?(source) and function_exported?(source, :version, 0),

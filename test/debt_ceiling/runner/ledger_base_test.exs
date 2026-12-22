@@ -142,7 +142,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
   defp outcome(%Report{outcomes: outcomes}, rule), do: Enum.find(outcomes, &(&1.rule == rule))
 
   defp worktrees(root), do: Path.join(root, "_build/debt_ceiling/worktrees")
-  defp cache_files(root), do: Path.wildcard(Path.join(root, "_build/debt_ceiling/cache/*.etf"))
+
+  defp cache_files(root),
+    do: Path.wildcard(Path.join(root, "_build/debt_ceiling/cache/ledger/*.etf"))
 
   # The roots the stub ran on for `rule`, in call order; empties the mailbox of those messages.
   defp stub_roots(rule, acc \\ []) do
@@ -234,7 +236,8 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
   test "a cache write deletes cache files older than 30 days and keeps newer ones", %{repo: repo} do
     config(repo, led: [tier: :hard])
     two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})
-    dir = Path.join(repo, "_build/debt_ceiling/cache")
+    shared = Path.join(repo, "_build/debt_ceiling/cache")
+    dir = Path.join(shared, "ledger")
     File.mkdir_p!(dir)
     now = System.os_time(:second)
 
@@ -243,6 +246,10 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
       File.touch!(Path.join(dir, name), now - age_days * 86_400)
     end
 
+    # Another consumer's file in the shared cache dir is not the ledger's to prune.
+    File.write!(Path.join(shared, "other.etf"), "x")
+    File.touch!(Path.join(shared, "other.etf"), now - 31 * 86_400)
+
     run!(repo, base: "main")
 
     names = dir |> File.ls!() |> Enum.sort()
@@ -250,6 +257,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     refute ".old.etf.1.tmp" in names
     assert "recent.etf" in names
     assert length(cache_files(repo)) == 2
+    assert File.exists?(Path.join(shared, "other.etf"))
   end
 
   test "an unreadable cache file is ignored and rewritten", %{repo: repo} do

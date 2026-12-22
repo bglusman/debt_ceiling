@@ -176,7 +176,7 @@ without `u` reads it as bytes. Narrow `glob:` to leave such files out.
   finding's text, not its line), between the base side and HEAD; new findings are violations. It needs
   `--base`: without one, every finding is reported and none is a violation. The base side runs on a
   temporary `git worktree` of the base commit with HEAD's config, cached under
-  `_build/debt_ceiling/cache`. No baseline file. Options:
+  `_build/debt_ceiling/cache/ledger`. No baseline file. Options:
   - `scope:` - `:all` (default) or `:changed`: only findings in the files the branch changed count, on
     both sides.
   - `count_changed:` - `true` also counts a finding whose data changed as new (default `false`).

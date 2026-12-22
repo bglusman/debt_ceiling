@@ -5,7 +5,8 @@ defmodule DebtCeiling.Context do
   `files` are relative to `root` with `/` separators. `changed_files` is `nil` without a base, and with
   `--base` the files changed since the base side: on a merge ref (CI) the PR's commits, and locally the
   working tree's changes since the merge base, uncommitted and untracked files included. `cache_dir`
-  is under `_build/debt_ceiling/`.
+  is `_build/debt_ceiling/cache`, shared by sources: keep a source's files in a subdirectory named
+  after it (the ledger's base-side cache is `cache_dir/ledger`).
   """
 
   alias DebtCeiling.{Config, Rule}

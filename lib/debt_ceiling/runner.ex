@@ -28,7 +28,7 @@ defmodule DebtCeiling.Runner do
 
   With `base:`, ledger rules compare HEAD's findings with the base side's, found by running the same
   source with HEAD's config on a temporary `git worktree` of the base commit under
-  `_build/debt_ceiling/worktrees` (removed afterwards) and cached under `_build/debt_ceiling/cache`. A
+  `_build/debt_ceiling/worktrees` (removed afterwards) and cached under `_build/debt_ceiling/cache/ledger`. A
   source that fails there, or a checkout that cannot be made, is a violation at the rule's tier. Ledger
   sources that need compiled code (`needs: :compiled`) are refused, with or without a base.
 
