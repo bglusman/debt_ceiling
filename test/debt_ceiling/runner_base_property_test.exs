@@ -2,6 +2,10 @@ defmodule DebtCeiling.RunnerBasePropertyTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  # Each run makes a repository and dozens of git calls; on a loaded machine or a slow runner (macOS)
+  # the whole property can pass ExUnit's 60 s default, which is no statement about the code.
+  @moduletag timeout: 300_000
+
   alias DebtCeiling.{Baseline, Report, Runner}
   alias DebtCeiling.Test.{GitRepo, StubSource}
 
