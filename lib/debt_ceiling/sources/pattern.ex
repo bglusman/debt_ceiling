@@ -5,19 +5,23 @@ defmodule DebtCeiling.Sources.Pattern do
   Pattern forms (`pattern:`):
 
     * `{:call, Module, :fun | [:fun] | :any}` and `{:call, Module, :fun | [:fun] | :any, arity}` - a
-      remote call after alias expansion, a piped call (the piped value counts in the arity) or a
-      capture (`&Module.fun/2`). An unqualified call counts when `Module` is imported and the import's
+      remote call after alias expansion, a piped call (the piped value counts in the arity, with or
+      without parentheses) or a capture (`&Module.fun/2`). An unqualified call counts when `Module` is imported and the import's
       `only:`/`except:` allow that name and arity. The AST alone does not say what a module exports,
       so with `:any` an unqualified call counts only when `only:` names it. Calls inside typespecs do
       not count.
-    * `{:module, Module}` - each reference to the module (aliases expanded), including `import`, `use`
-      and typespecs, but not the `alias` line itself.
+    * `{:module, Module}` - each reference to the module (aliases expanded), including `import`, `use`,
+      typespecs and the module written as an atom (`apply(:ets, :new, [])`,
+      `:"Elixir.My.Mod"`), but not the `alias` line itself or a module's own name. A module held in a
+      variable (`apply(mod, :go, [])`) cannot be seen without running the code.
     * `{:struct, Module}` - `%Module{}` construction, match or update. Structs inside typespecs do
       not count: a type is not a runtime use.
     * `{:attribute, :name}` - each `@name`, set or read.
     * `{:match, quoted}` - a structural match of the quoted pattern: metadata is ignored, `_` and any
       variable match any subtree, and aliases in the source are expanded while aliases in the pattern
-      are taken as written (full names).
+      are taken as written (full names); a remote call's module in the pattern, Elixir or Erlang,
+      matches an alias of it in the source. Pipes are read as calls on both sides, so
+      `quote(do: Process.put(_, _))` matches `:k |> Process.put(:v)`.
 
   `allowed_in:` lists files (exact paths or globs) where nothing is counted. `exempt_marker:` is a
   comment text: a comment containing it after code on a line exempts that line only; a comment
@@ -76,7 +80,7 @@ defmodule DebtCeiling.Sources.Pattern do
 
       run = %{
         rule: ctx.rule.name,
-        pattern: opts[:pattern],
+        pattern: prepare_pattern(opts[:pattern]),
         marker: opts[:exempt_marker],
         message: opts[:message] || Options.describe(opts[:pattern])
       }
@@ -107,7 +111,10 @@ defmodule DebtCeiling.Sources.Pattern do
       ast
       |> prepare(run.pattern)
       |> Scope.walk([], fn node, env, acc ->
-        if matches?(run.pattern, node, env), do: [{line(node), env.scope} | acc], else: acc
+        case occurrences(run.pattern, node, env) do
+          0 -> acc
+          n -> List.duplicate({line(node), env.scope}, n) ++ acc
+        end
       end)
       |> Enum.reverse()
       |> Enum.reject(fn {line, _scope} -> line in exempt end)
@@ -169,27 +176,70 @@ defmodule DebtCeiling.Sources.Pattern do
   defp line(_node), do: nil
 
   # Typespecs are dropped for call and struct patterns (`String.t()` in a spec is not a call, nor
-  # `%M{}` in a type a use). For call patterns, pipes become ordinary calls and captures carry their
-  # arity.
-  defp prepare(ast, pattern) when elem(pattern, 0) in [:call, :struct],
-    do: Macro.prewalk(ast, &normalize(&1, pattern))
+  # `%M{}` in a type a use). For call and match patterns, pipes become ordinary calls (`x |> f` and
+  # `x |> f()` are `f(x)`), and for call patterns captures carry their arity.
+  defp prepare(ast, {:call, mod, names}), do: prepare(ast, {:call, mod, names, nil})
 
+  defp prepare(ast, {:call, _, _, _}),
+    do: Macro.prewalk(ast, &(&1 |> drop_typespec() |> unpipe() |> capture()))
+
+  defp prepare(ast, {:struct, _}), do: Macro.prewalk(ast, &drop_typespec/1)
+  defp prepare(ast, {:match, _}), do: Macro.prewalk(ast, &unpipe/1)
   defp prepare(ast, _pattern), do: ast
 
-  defp normalize({:@, meta, [{kind, kind_meta, args}]}, _pattern)
+  # A match pattern written with a pipe matches the same calls as one written without.
+  defp prepare_pattern({:match, quoted}), do: {:match, Macro.prewalk(quoted, &unpipe/1)}
+  defp prepare_pattern(pattern), do: pattern
+
+  defp drop_typespec({:@, meta, [{kind, kind_meta, args}]})
        when kind in @typespecs and is_list(args),
        do: {:@, meta, [{kind, kind_meta, nil}]}
 
-  defp normalize({:|>, _, [left, {call, meta, args}]}, {:call, _, _, _})
-       when is_list(args) and call != :__aliases__,
-       do: {call, meta, [left | args]}
+  defp drop_typespec(node), do: node
 
-  defp normalize({:&, _, [{:/, _, [{call, meta, args}, arity]}]}, {:call, _, _, _})
+  defp unpipe({:|>, _, [left, {call, meta, args}]}) when is_list(args) and call != :__aliases__,
+    do: {call, meta, [left | args]}
+
+  # `x |> f` without parentheses: `f` is a call, not a variable.
+  defp unpipe({:|>, _, [left, {call, meta, ctx}]})
+       when is_atom(call) and is_atom(ctx) and call != :__aliases__,
+       do: {call, meta, [left]}
+
+  defp unpipe(node), do: node
+
+  defp capture({:&, _, [{:/, _, [{call, meta, args}, arity]}]})
        when is_integer(arity) and (args == [] or is_atom(args)),
        do: {call, [capture_arity: arity] ++ meta, []}
 
-  defp normalize(node, {:call, mod, names}), do: normalize(node, {:call, mod, names, nil})
-  defp normalize(node, _pattern), do: node
+  defp capture(node), do: node
+
+  # How many findings `node` is. A module pattern also counts the bare module atoms among a node's
+  # arguments (`apply(:ets, :new, [])`, `mod = :"Elixir.My.Mod"`), at that node's line.
+  defp occurrences({:module, mod} = pattern, node, env),
+    do: if(matches?(pattern, node, env), do: 1, else: 0) + bare_atoms(mod, node)
+
+  defp occurrences(pattern, node, env), do: if(matches?(pattern, node, env), do: 1, else: 0)
+
+  # The `alias` line is not a use, nor a module's own name; a remote call counts its target, not the
+  # function name; an alias's parts are not atoms of their own.
+  defp bare_atoms(_mod, {:alias, _, _}), do: 0
+  defp bare_atoms(_mod, {:__aliases__, _, _}), do: 0
+
+  defp bare_atoms(mod, {kind, _, [_name | rest]}) when kind in [:defmodule, :defprotocol],
+    do: atoms_in(mod, rest)
+
+  defp bare_atoms(mod, {:., _, [target, fun]}) when is_atom(fun), do: atoms_in(mod, target)
+
+  defp bare_atoms(mod, {_form, meta, args}) when is_list(meta) and is_list(args),
+    do: atoms_in(mod, args)
+
+  defp bare_atoms(_mod, _node), do: 0
+
+  # Through lists and two-element tuples (keyword pairs), not into nodes: each is visited itself.
+  defp atoms_in(mod, atom) when atom === mod, do: 1
+  defp atoms_in(mod, list) when is_list(list), do: Enum.reduce(list, 0, &(atoms_in(mod, &1) + &2))
+  defp atoms_in(mod, {left, right}), do: atoms_in(mod, left) + atoms_in(mod, right)
+  defp atoms_in(_mod, _other), do: 0
 
   defp matches?({:call, mod, names}, node, env), do: matches?({:call, mod, names, nil}, node, env)
 
@@ -207,10 +257,6 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp matches?({:module, mod}, {:__aliases__, _, _} = node, env),
     do: Scope.expand(node, env) == mod
-
-  defp matches?({:module, mod}, {{:., _, [target, _fun]}, _, args}, _env)
-       when is_atom(target) and is_list(args),
-       do: target == mod
 
   defp matches?({:struct, mod}, {:%, _, [name, {:%{}, _, _}]}, env),
     do: Scope.expand(name, env) == mod
@@ -245,6 +291,19 @@ defmodule DebtCeiling.Sources.Pattern do
        when is_atom(name) and is_list(meta) and is_atom(ctx),
        do: true
 
+  # A remote call's module in the pattern (an alias as written, or an Erlang module) matches the
+  # source's target after alias expansion, so `:ets.new(_, _)` matches `E.new(t, o)` under
+  # `alias :ets, as: E`.
+  defp same?({:., _, [p_target, p_fun]}, {:., _, [n_target, n_fun]}, env) do
+    target? =
+      case pattern_module(p_target) do
+        nil -> same?(p_target, n_target, env)
+        mod -> Scope.expand(n_target, env) == mod
+      end
+
+    target? and same?(p_fun, n_fun, env)
+  end
+
   defp same?({:__aliases__, _, parts}, node, env) when is_list(parts) do
     Enum.all?(parts, &is_atom/1) and Scope.expand(node, env) == Module.concat(parts)
   end
@@ -260,4 +319,11 @@ defmodule DebtCeiling.Sources.Pattern do
   end
 
   defp same?(literal, node, _env), do: literal === node
+
+  defp pattern_module({:__aliases__, _, parts}) when is_list(parts) do
+    if Enum.all?(parts, &is_atom/1), do: Module.concat(parts)
+  end
+
+  defp pattern_module(atom) when is_atom(atom) and atom not in [nil, true, false], do: atom
+  defp pattern_module(_target), do: nil
 end

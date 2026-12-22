@@ -103,18 +103,19 @@ compiled, and aliases and imports are resolved.
 ```elixir
 [
   rules: [
-    # Remote calls (also piped calls and captures). Give one function name, a list, or :any, and
+    # Remote calls (also piped calls, with or without parentheses, and captures). Give one function name, a list, or :any, and
     # optionally an arity.
     config_reads: [pattern: {:call, Application, [:get_env, :fetch_env]}],
     sleeps: [pattern: {:call, Process, :sleep, 1}, tier: :reviewed],
-    # Each reference to a module, aliases expanded (not the alias line itself).
+    # Each reference to a module, aliases expanded, the module written as an atom included (not the
+    # alias line itself; a module held in a variable cannot be seen).
     legacy_client: [pattern: {:module, MyApp.LegacyClient}],
     # %Module{} construction, match or update.
     raw_uris: [pattern: {:struct, URI}],
     # Each @name, set or read.
     compile_env: [pattern: {:attribute, :compile_env}],
     # A structural match: `_` and variables match anything, metadata is ignored, aliases in the
-    # pattern are taken as full names.
+    # pattern are taken as full names, and pipes are read as calls (`:k |> Process.put(:v)` matches).
     process_dictionary: [
       pattern: {:match, quote(do: Process.put(_, _))},
       exempt_marker: "debt_ceiling:ok",

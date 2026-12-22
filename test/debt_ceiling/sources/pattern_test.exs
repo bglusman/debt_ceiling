@@ -125,6 +125,83 @@ defmodule DebtCeiling.Sources.PatternTest do
     end
   end
 
+  describe "evasions" do
+    @describetag :tmp_dir
+
+    defp lines_in(dir, source, pattern) do
+      File.mkdir_p!(Path.join(dir, "lib"))
+      File.write!(Path.join(dir, "lib/evasion.ex"), source)
+      assert {:ok, findings} = run(["lib/evasion.ex"], [pattern: pattern], dir)
+      Enum.map(findings, & &1.line)
+    end
+
+    test "a parenless pipe into an imported function is a call", %{tmp_dir: dir} do
+      source = """
+      defmodule P04 do
+        import Process, only: [sleep: 1]
+        def a, do: 0 |> sleep
+        def b, do: 0 |> Process.sleep
+      end
+      """
+
+      assert lines_in(dir, source, {:call, Process, :sleep}) == [3, 4]
+      assert lines_in(dir, source, {:call, Process, :sleep, 1}) == [3, 4]
+    end
+
+    test "a match pattern matches piped calls, and a piped pattern matches calls", %{
+      tmp_dir: dir
+    } do
+      source = """
+      defmodule P04 do
+        def a, do: :k |> Process.put(:v)
+        def b, do: Process.put(:k, :v)
+        def c, do: :k |> Process.put(:v) |> elem(0)
+      end
+      """
+
+      assert lines_in(dir, source, {:match, quote(do: Process.put(_, _))}) == [2, 3, 4]
+      assert lines_in(dir, source, {:match, quote(do: _ |> Process.put(_))}) == [2, 3, 4]
+    end
+
+    test "a match pattern's Erlang module matches an alias of it", %{tmp_dir: dir} do
+      source = """
+      defmodule P04 do
+        alias :ets, as: E
+        def a, do: E.new(:t, [:set])
+        def b, do: :ets.new(:t, [:set])
+        def c(mod), do: mod.new(:t, [:set])
+      end
+      """
+
+      assert lines_in(dir, source, {:match, quote(do: :ets.new(_, _))}) == [3, 4]
+      assert lines_in(dir, source, {:match, quote(do: E.new(_, _))}) == []
+    end
+
+    test "a bare module atom counts as a module reference, but not a module's name", %{
+      tmp_dir: dir
+    } do
+      source = """
+      defmodule P04.Legacy do
+        def go, do: :ok
+      end
+
+      defmodule :"Elixir.P04.Named" do
+        alias :"Elixir.P04.Legacy", as: L
+        def a, do: apply(:"Elixir.P04.Legacy", :go, [])
+        def b, do: [mod: P04.Legacy, other: :"Elixir.P04.Legacy"]
+        def c, do: P04.Legacy.go()
+        def d, do: &:ets.new/2
+        def e, do: apply(:ets, :new, [:t, []])
+        def f(mod), do: apply(mod, :go, [])
+      end
+      """
+
+      assert lines_in(dir, source, {:module, P04.Legacy}) == [7, 8, 8, 9]
+      assert lines_in(dir, source, {:module, :ets}) == [10, 11]
+      assert lines_in(dir, source, {:module, P04.Named}) == []
+    end
+  end
+
   describe "modules and nesting" do
     test "nested modules join names, resolve __MODULE__ and keep their aliases inside" do
       inner = Fixture.Outer.Inner
