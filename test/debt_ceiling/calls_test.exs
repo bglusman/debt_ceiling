@@ -99,6 +99,7 @@ defmodule DebtCeiling.CallsTest do
         %{file: "lib/a.ex"},
         record(ctx.root, "lib/b.ex", calls: [%{caller: :x}]),
         record(ctx.root, "lib/b.ex", errors: [:not_a_string]),
+        record(ctx.root, "lib/b.ex", errors: ["an improper" | "list"]),
         record(ctx.root, "lib/b.ex", sha256: nil),
         record(ctx.root, "lib/b.ex", extra: 1),
         {:not, :a, :map}

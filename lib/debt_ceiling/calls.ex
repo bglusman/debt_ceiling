@@ -30,6 +30,7 @@ defmodule DebtCeiling.Calls do
   # paths are relative to).
 
   alias DebtCeiling.AtomicFile
+  alias DebtCeiling.Calls.Shape
 
   @type caller :: {module(), atom(), arity()} | {module(), :body}
   @type callee :: {module(), atom(), arity()} | {module(), :struct | :import}
@@ -55,9 +56,6 @@ defmodule DebtCeiling.Calls do
   # The package's own version, fixed when it is compiled: a record written by another version may
   # hold calls of another shape.
   @version Mix.Project.config()[:version]
-
-  @record_keys Enum.sort([:file, :sha256, :version, :complete, :calls, :errors])
-  @call_keys Enum.sort([:caller, :callee, :line, :kind, :via_macro])
 
   # A temporary file younger than this may belong to a compile still running.
   @temp_seconds 60
@@ -285,8 +283,8 @@ defmodule DebtCeiling.Calls do
   # own file's name.
   defp read(path) do
     with {:ok, binary} <- File.read(path),
-         record when is_map(record) <- decode(binary),
-         true <- record?(record),
+         record = decode(binary),
+         true <- Shape.record?(record),
          true <- Path.basename(path) == Path.basename(record_path("", record.file)) do
       {:ok, record}
     else
@@ -299,35 +297,4 @@ defmodule DebtCeiling.Calls do
   rescue
     ArgumentError -> :corrupt
   end
-
-  defp record?(record) do
-    Enum.sort(Map.keys(record)) == @record_keys and is_binary(record.file) and
-      is_binary(record.sha256) and is_binary(record.version) and is_boolean(record.complete) and
-      string_list?(record.errors) and
-      is_list(record.calls) and Enum.all?(record.calls, &call?/1)
-  end
-
-  defp string_list?(list), do: is_list(list) and Enum.all?(list, &is_binary/1)
-
-  defp call?(%{at: at} = call), do: at?(at) and call?(Map.delete(call, :at))
-
-  defp call?(%{} = call) do
-    Enum.sort(Map.keys(call)) == @call_keys and caller?(call.caller) and callee?(call.callee) and
-      is_integer(call.line) and call.line >= 0 and is_atom(call.kind) and
-      is_boolean(call.via_macro)
-  end
-
-  defp call?(_call), do: false
-
-  defp at?({file, line}), do: is_binary(file) and is_integer(line) and line >= 0
-  defp at?(_at), do: false
-
-  defp caller?({module, :body}) when is_atom(module), do: true
-  defp caller?(caller), do: mfa?(caller)
-
-  defp callee?({module, use}) when is_atom(module) and use in [:struct, :import], do: true
-  defp callee?(callee), do: mfa?(callee)
-
-  defp mfa?({module, fun, arity}), do: is_atom(module) and is_atom(fun) and is_integer(arity)
-  defp mfa?(_term), do: false
 end
