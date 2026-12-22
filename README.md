@@ -67,7 +67,7 @@ the count may fall, never rise.
 | `debt_tags:`, `deadlines:` |                                                 | Planned (debt tags); accepted, no effect in 0.1.                                                                                         |
 
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
-same). Dot files and dot directories are skipped when a directory is walked. An unknown key, in the
+same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories are skipped when a directory is walked. An unknown key, in the
 config or in a rule, is an error naming the known ones.
 
 A path you name in `paths:` (top-level or a rule's) that does not exist fails the rule at its tier

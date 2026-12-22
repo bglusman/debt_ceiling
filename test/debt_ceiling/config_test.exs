@@ -234,6 +234,41 @@ defmodule DebtCeiling.ConfigTest do
     assert msg =~ "lib/[z-a].ex"
   end
 
+  describe "paths and excludes stay inside the project" do
+    test "an absolute path or a .. segment in paths: or exclude: is an error naming it", %{
+      tmp_dir: dir
+    } do
+      for entry <- ["/etc", "../outside", "lib/../../x", "lib/..", "..", "/"] do
+        assert {:error, msg} = Config.from_keyword([paths: [entry]], dir)
+        assert msg =~ "paths: #{inspect(entry)}", msg
+
+        assert {:error, msg} = Config.from_keyword([exclude: [entry]], dir)
+        assert msg =~ "exclude: #{inspect(entry)}", msg
+
+        for key <- [:paths, :exclude] do
+          rules = [r: [{:source, TestSource}, {key, [entry]}]]
+          assert {:error, msg} = Config.from_keyword([rules: rules], dir)
+          assert msg =~ "rule :r: #{key}: #{inspect(entry)}", msg
+        end
+      end
+    end
+
+    test "the error says what is wrong", %{tmp_dir: dir} do
+      assert Config.from_keyword([paths: ["/etc"]], dir) ==
+               {:error,
+                ~s(config: paths: "/etc" is absolute; paths are relative to the project root)}
+
+      assert Config.from_keyword([exclude: ["**/../x"]], dir) ==
+               {:error,
+                ~s(config: exclude: "**/../x" has a .. segment; paths stay inside the project root)}
+    end
+
+    test "names that only contain dots, and ./ prefixes, are accepted", %{tmp_dir: dir} do
+      assert {:ok, %Config{paths: ["./lib", "lib/..x", "a..b"]}} =
+               Config.from_keyword([paths: ["./lib", "lib/..x", "a..b"]], dir)
+    end
+  end
+
   describe "rule names" do
     test "a name that could leave .debt_ceiling/ or is not a plain file name is an error", %{
       tmp_dir: dir

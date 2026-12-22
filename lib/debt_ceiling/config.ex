@@ -8,6 +8,9 @@ defmodule DebtCeiling.Config do
   matched against the path relative to the project root. Paths and excludes are normalized (`./lib`,
   `lib/` and `lib//` are `lib`); dot files and dot directories are skipped when walking a directory.
 
+  Paths and excludes are relative to the project root: an absolute one, or one with a `..` segment,
+  is a config error.
+
   `default_paths?` is true when the config gives no `paths:` (so `paths` holds the defaults: `lib`, or
   `apps/*/lib` in an umbrella). A path the config or a rule names that does not exist fails the rule
   when it runs; a default path may be missing.
@@ -75,7 +78,9 @@ defmodule DebtCeiling.Config do
     with :ok <- check_keyword(keyword, "config"),
          :ok <- check_keys(keyword, @top_keys, "config"),
          {:ok, paths} <- string_list(keyword, :paths, default_paths(root)),
+         :ok <- check_inside(paths, :paths, "config"),
          {:ok, exclude} <- string_list(keyword, :exclude, []),
+         :ok <- check_inside(exclude, :exclude, "config"),
          :ok <- validate_globs(exclude, "config"),
          {:ok, packs} <- atom_list(keyword, :packs),
          {:ok, warnings} <- warnings(keyword),
@@ -186,6 +191,25 @@ defmodule DebtCeiling.Config do
     end
   end
 
+  # Paths and excludes are relative to the project root and stay under it: a finding, a baseline row
+  # and a report name files relative to the root.
+  defp check_inside(entries, key, what) do
+    Enum.find_value(entries, :ok, fn entry ->
+      cond do
+        String.starts_with?(entry, "/") ->
+          {:error,
+           "#{what}: #{key}: #{inspect(entry)} is absolute; paths are relative to the project root"}
+
+        ".." in String.split(entry, "/") ->
+          {:error,
+           "#{what}: #{key}: #{inspect(entry)} has a .. segment; paths stay inside the project root"}
+
+        true ->
+          nil
+      end
+    end)
+  end
+
   defp validate_globs(entries, what) do
     Enum.reduce_while(entries, :ok, fn entry, :ok ->
       case Files.validate_glob(entry) do
@@ -268,7 +292,9 @@ defmodule DebtCeiling.Config do
          :ok <- check_rule_keys(spec, name, policy, source_keys),
          {:ok, tier} <- tier(name, policy, spec),
          {:ok, paths} <- optional_string_list(name, spec, :paths, nil),
+         :ok <- check_inside(paths || [], :paths, what),
          {:ok, exclude} <- optional_string_list(name, spec, :exclude, []),
+         :ok <- check_inside(exclude, :exclude, what),
          :ok <- validate_globs(exclude, what),
          # Policy options the source does not declare are the policy's alone: checked here, kept out
          # of the source's validate_opts/1 and added back to the rule's opts for the policy to read.
