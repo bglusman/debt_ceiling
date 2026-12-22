@@ -58,8 +58,8 @@ defmodule DebtCeiling.Baseline do
 
   A count must be a non-negative integer (a zero row is dropped by `format/1`).
 
-  A key column may not contain a tab, newline or carriage return; a key may not be empty, and its first
-  column may not start with `#` (a comment) or a merge-conflict marker.
+  A key is a non-empty list of strings. A key column may not contain a tab, newline or carriage
+  return, and its first column may not start with `#` (a comment) or a merge-conflict marker.
   """
   @spec validate(t()) :: :ok | {:error, String.t()}
   def validate(%__MODULE__{rule: rule, rows: rows}) do
@@ -83,8 +83,13 @@ defmodule DebtCeiling.Baseline do
 
   defp key_problem([]), do: "is empty"
 
+  defp key_problem(key) when not is_list(key), do: "is not a non-empty list of strings"
+
   defp key_problem([first | _] = key) do
     cond do
+      List.improper?(key) or not Enum.all?(key, &is_binary/1) ->
+        "is not a non-empty list of strings"
+
       Enum.any?(key, &String.contains?(&1, ["\t", "\n", "\r"])) ->
         "contains a tab or line break, which the baseline format cannot hold"
 

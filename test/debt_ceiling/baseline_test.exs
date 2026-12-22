@@ -135,6 +135,14 @@ defmodule DebtCeiling.BaselineTest do
     assert Baseline.validate(baseline(%{["a\tb"] => 0})) == :ok
   end
 
+  test "validate rejects a key that is not a non-empty list of strings, without raising" do
+    for key <- [[:atom], "lib/a.ex", [1], ["a", :b], nil, ["a" | "b"]] do
+      assert Baseline.validate(baseline(%{key => 1})) ==
+               {:error,
+                "baseline for rule r: key #{inspect(key)} is not a non-empty list of strings"}
+    end
+  end
+
   test "write creates the directory and read returns what was written", %{tmp_dir: root} do
     b = baseline(%{["lib/a.ex"] => 3})
     assert Baseline.read(root, :r) == :missing

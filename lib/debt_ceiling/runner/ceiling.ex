@@ -106,6 +106,15 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp check(rule, findings, committed, base_total) do
     outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
 
+    # Counts a local run could not write fail here too, so they cannot pass CI and then break every
+    # later local run.
+    case {Baseline.validate(Baseline.from_findings(rule.name, findings)), committed} do
+      {{:error, message}, _committed} -> %{outcome | status: :fail, error: message}
+      {:ok, committed} -> check_committed(rule, outcome, committed)
+    end
+  end
+
+  defp check_committed(rule, outcome, committed) do
     case committed do
       %Baseline{} = old ->
         if Baseline.total(old) > outcome.total,

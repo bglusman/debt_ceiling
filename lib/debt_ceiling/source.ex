@@ -11,7 +11,8 @@ defmodule DebtCeiling.Source do
   accepts none. `validate_opts/1` is called once per rule when the config loads and may normalise the
   options; the options it returns replace the rule's options.
 
-  A finding returned without a `fingerprint` is given one by the runner
+  A finding's `key` must be a non-empty list of strings (the default, `[file]`, is); any other key
+  fails the rule. A finding returned without a `fingerprint` is given one by the runner
   (`DebtCeiling.Finding.assign_fingerprints/1`); set it to choose the identity yourself.
 
   For a ledger rule under `--base`, the source also runs on a checkout of the base commit, and those

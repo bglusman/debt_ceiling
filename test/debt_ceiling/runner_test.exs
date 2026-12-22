@@ -330,6 +330,20 @@ defmodule DebtCeiling.RunnerTest do
       end
     end
 
+    test "a key the baseline format cannot hold fails the rule, as a local write would",
+         %{repo: repo} do
+      config(repo, debt: [])
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{debt: [[file: "lib/has\ttab.ex"]]}))
+
+      assert %Outcome{status: :fail, error: error, total: 1} =
+               outcome(run!(repo, mode: :check), :debt)
+
+      assert error =~ ~s(baseline for rule debt: key ["lib/has\\ttab.ex"] contains a tab)
+
+      assert %Outcome{status: :fail, error: ^error} = outcome(run!(repo, mode: :local), :debt)
+    end
+
     test "a rise fails", %{repo: repo} do
       config(repo, debt: [])
       baseline(repo, :debt, %{"lib/a.ex" => 1})
@@ -559,6 +573,34 @@ defmodule DebtCeiling.RunnerTest do
           ] do
         GitRepo.write(repo, "stub_findings.exs", inspect(%{debt: {:raw, raw}}))
         assert %Outcome{status: :fail, error: ^error} = outcome(run!(repo, []), :debt)
+      end
+    end
+  end
+
+  describe "finding keys" do
+    test "a key that is not a non-empty list of strings fails the rule, not the run", %{
+      repo: repo
+    } do
+      config(repo, debt: [], led: [policy: :ledger], sig: [policy: :signal])
+
+      for key <- [[:atom], "lib/a.ex", [], [1], ["a" | "b"]] do
+        findings = [[file: "lib/a.ex", key: key]]
+
+        GitRepo.write(
+          repo,
+          "stub_findings.exs",
+          inspect(%{debt: findings, led: findings, sig: findings})
+        )
+
+        report = run!(repo, mode: :check)
+
+        for rule <- [:debt, :led, :sig] do
+          assert %Outcome{error: error} = outcome(report, rule)
+
+          assert error ==
+                   "DebtCeiling.Test.StubSource.findings/2 returned a finding whose key is not " <>
+                     "a non-empty list of strings: #{inspect(key)}"
+        end
       end
     end
   end

@@ -265,11 +265,21 @@ defmodule DebtCeiling.Runner do
       {:error, "#{inspect(source)}.findings/2 failed: #{Exception.format_banner(kind, value)}"}
   end
 
-  # Every finding leaves here with a fingerprint (one the source gave is kept), whatever the policy.
+  # Every finding leaves here with a key the policies can count (a non-empty list of strings) and a
+  # fingerprint (one the source gave is kept), whatever the policy.
   defp check_findings({:ok, findings}, source) when is_list(findings) do
-    if Enum.all?(findings, &is_struct(&1, Finding)),
-      do: {:ok, Finding.assign_fingerprints(findings)},
-      else: {:error, "#{inspect(source)}.findings/2 returned something other than findings"}
+    cond do
+      not Enum.all?(findings, &is_struct(&1, Finding)) ->
+        {:error, "#{inspect(source)}.findings/2 returned something other than findings"}
+
+      bad = Enum.find(findings, &(not key?(&1.key))) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned a finding whose key is not a non-empty list of " <>
+           "strings: #{inspect(bad.key)}"}
+
+      true ->
+        {:ok, Finding.assign_fingerprints(findings)}
+    end
   end
 
   defp check_findings({:error, message}, _source) when is_binary(message), do: {:error, message}
@@ -279,6 +289,9 @@ defmodule DebtCeiling.Runner do
     {:error,
      "#{inspect(source)}.findings/2 returned #{inspect(other)}; expected {:ok, findings} or {:error, message}"}
   end
+
+  defp key?([_ | _] = key), do: not List.improper?(key) and Enum.all?(key, &is_binary/1)
+  defp key?(_key), do: false
 
   defp base_outcome(rule, status, error) do
     %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
