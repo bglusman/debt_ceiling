@@ -56,6 +56,27 @@ defmodule DebtCeiling.Compiler.AppTest do
     refute App.source?(app, "apps/ab/lib/other.ex")
   end
 
+  test "siblings/1 are the umbrella's other apps", %{tmp_dir: root} do
+    File.write!(Path.join(root, "apps/ab/mix.exs"), "")
+    File.write!(Path.join(root, "apps/a/mix.exs"), "")
+    File.mkdir_p!(Path.join(root, "apps/not_an_app"))
+
+    app = app(root, ["apps/a/lib"])
+    assert App.siblings(app) == ["ab"]
+
+    manifest = Path.join(root, "manifests/a.manifest")
+    File.mkdir_p!(Path.dirname(manifest))
+    assert App.other_manifests(%{app | manifest: manifest}) == []
+
+    for name <- ["a", "ab", "gone"],
+        do: File.write!(Path.join(root, "manifests/#{name}.manifest"), "")
+
+    assert App.other_manifests(%{app | manifest: manifest}) ==
+             [Path.join(root, "manifests/ab.manifest")]
+
+    assert App.siblings(%{app | dir: root}) == []
+  end
+
   test "current/0 is the Mix project, with its files under _build", %{} do
     app = App.current()
     assert %App{name: :debt_ceiling, source_paths: ["lib", "test/support"]} = app
@@ -65,6 +86,6 @@ defmodule DebtCeiling.Compiler.AppTest do
     assert App.siblings(app) == []
     assert {App, beam} = List.keyfind(App.modules(app), App, 0)
     assert File.regular?(beam)
-    assert [{Jason, _beam, :jason}] = App.dep_modules(app, [Jason, Enum, :lists, App])
+    assert [{Jason, _beam, "jason"}] = App.dep_modules(app, [Jason, Enum, :lists, App])
   end
 end

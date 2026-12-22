@@ -5,9 +5,14 @@ defmodule DebtCeiling.Compiler.Check do
   #
   # Every run judges all of the app's files, not only those just compiled: a tag added in another app
   # makes calls debt in files that did not change.
+  #
+  # In an umbrella each app is checked right after it is compiled, before the apps that depend on it. So
+  # a new call may depend on files of those apps that changed and are about to be compiled: it is then
+  # undecided. Its key is kept in the app's manifest, and the check of the app that compiles the last of
+  # those files decides it.
 
-  alias DebtCeiling.{Baseline, Calls, Config, Join, Rule, Tags}
-  alias DebtCeiling.Compiler.{App, Manifest, Message, Messages, NewCalls, PrivateTags}
+  alias DebtCeiling.{Baseline, Calls, Config, Join, Rule}
+  alias DebtCeiling.Compiler.{App, AppTags, Manifest, Message, Messages, NewCalls, PrivateTags}
 
   @type result :: %{
           messages: [Message.t()],
@@ -15,7 +20,8 @@ defmodule DebtCeiling.Compiler.Check do
           failed: non_neg_integer(),
           compiled?: boolean(),
           files: %{String.t() => Manifest.file()},
-          missing: %{String.t() => integer() | nil}
+          missing: %{String.t() => integer() | nil},
+          undecided: [[String.t()]]
         }
 
   # The debt rule's source, by name: a config without such a rule gets the default name.
@@ -28,7 +34,8 @@ defmodule DebtCeiling.Compiler.Check do
 
   @doc false
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
-  # that fail the compile (only with `warnings_as_errors?`), and `files` and `missing` what the manifest keeps.
+  # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing` and
+  # `undecided` what the manifest keeps.
   @spec run(App.t(), Config.t(), Manifest.t(), boolean()) :: result()
   def run(%App{} = app, %Config{} = config, %Manifest{} = manifest, warnings_as_errors?) do
     {rule, tier} = rule(config)
@@ -45,6 +52,8 @@ defmodule DebtCeiling.Compiler.Check do
       files: files,
       records: records,
       missing: missing,
+      unsure: for({file, reason} <- stale, reason != :incomplete, do: file),
+      pending: pending(app),
       compiled: compiled(records, manifest),
       fail?: fn tag -> warnings_as_errors? and (tag.strict or config.warnings == :compiler) end
     }
@@ -55,17 +64,22 @@ defmodule DebtCeiling.Compiler.Check do
       failed: 0,
       compiled?: context.compiled != MapSet.new(),
       files: manifest_files(app, records, manifest, context.compiled),
-      missing: Map.new(missing, &{&1, mtime(app, &1)})
+      missing: Map.new(missing, &{&1, mtime(app, &1)}),
+      undecided: []
     }
 
-    case read_tags(context) do
+    calling = Map.values(records) ++ Map.values(context.pending.records)
+
+    case AppTags.read(app, config.debt_tags, calling) do
       {:ok, tags, tag_messages} ->
         judged = judge(context, tags)
 
         messages =
-          unrecorded(stale) ++ tag_messages ++ private_tags(result.files) ++ judged.messages
+          unrecorded(stale) ++
+            dropped(stale, records) ++
+            tag_messages ++ private_tags(result.files) ++ judged.messages
 
-        %{result | messages: messages, known: judged.known, failed: judged.failed}
+        Map.merge(result, %{judged | messages: messages})
 
       {:error, messages} ->
         %{result | messages: messages}
@@ -121,10 +135,26 @@ defmodule DebtCeiling.Compiler.Check do
   # A file with a module that failed to compile, in a compile that succeeded, rescued the failure: its
   # record is all there is.
   defp unrecorded(stale) do
-    case for {file, reason} <- stale, reason != :incomplete, do: file do
+    case for {file, reason} <- stale, reason in [:missing, :outdated], do: file do
       [] -> []
       files -> [Messages.unrecorded(Enum.sort(files))]
     end
+  end
+
+  defp dropped(stale, records) do
+    case for {file, :errors} <- stale, do: {file, records[file].errors} do
+      [] -> []
+      files -> [Messages.dropped(Enum.sort(files))]
+    end
+  end
+
+  # The undecided new calls of the umbrella's other apps: their keys, and the records of their files.
+  # A file that changed again is left to its own app's next check.
+  defp pending(app) do
+    keys = app |> App.other_manifests() |> Enum.flat_map(&Manifest.read(&1).undecided)
+    {records, stale} = Calls.load(app.root, Enum.uniq(Enum.map(keys, &hd/1)), app.calls_dir)
+    changed = for {file, :outdated} <- stale, do: file
+    %{keys: MapSet.new(keys), records: Map.drop(records, changed)}
   end
 
   defp deleted?(app, manifest) do
@@ -160,65 +190,6 @@ defmodule DebtCeiling.Compiler.Check do
         do: Messages.private_tag(file, line, name)
   end
 
-  # The tags in force: the doc tags of the app's modules and of the dependencies' modules it calls, and
-  # the config's; with the messages about the doc tags. Modules of the project (the app and the umbrella apps it calls) without docs are an
-  # error: their tags would read as none, and their calls as zero.
-  defp read_tags(%{app: app, config: config} = context) do
-    own = App.modules(app)
-    named = callee_modules(context.records) ++ Enum.map(config.debt_tags, &module(&1.target))
-    deps = App.dep_modules(app, named -- Enum.map(own, &elem(&1, 0)))
-    beams = own ++ Enum.map(deps, fn {module, beam, _dep} -> {module, beam} end)
-
-    with {:ok, index} <- Tags.index(beams, app.tags_cache),
-         [] <- no_docs(app, own, deps, MapSet.new(index.no_docs)),
-         {:ok, tags} <- Join.tags(index, config.debt_tags) do
-      {:ok, tags, tag_problems(app, index.tags, own)}
-    else
-      {:error, message} -> {:error, [Messages.problem(message)]}
-      messages -> {:error, messages}
-    end
-  end
-
-  defp callee_modules(records) do
-    for {_file, %{calls: calls}} <- records, %{callee: callee} <- calls, uniq: true do
-      elem(callee, 0)
-    end
-  end
-
-  defp no_docs(app, own, deps, no_docs) do
-    own = for {module, _beam} <- own, elixir?(module), do: module
-    own_missing = Enum.filter(own, &(&1 in no_docs))
-    siblings = App.siblings(app)
-
-    sibling_messages =
-      deps
-      |> Enum.filter(fn {module, _beam, dep} ->
-        dep in siblings and module in no_docs and elixir?(module)
-      end)
-      |> Enum.group_by(&elem(&1, 2), &elem(&1, 0))
-      |> Enum.map(fn {dep, modules} -> Messages.no_docs(dep, modules) end)
-
-    case own_missing do
-      [] -> sibling_messages
-      ^own -> [Messages.no_docs(app.name, :all) | sibling_messages]
-      modules -> [Messages.no_docs(app.name, modules) | sibling_messages]
-    end
-  end
-
-  # An Erlang module may have no docs whatever the options.
-  defp elixir?(module), do: String.starts_with?(Atom.to_string(module), "Elixir.")
-
-  defp tag_problems(app, tags, own) do
-    own = MapSet.new(own, &elem(&1, 0))
-
-    for({_target, %{problems: [_ | _]} = tag} <- tags, module(tag.target) in own, do: tag)
-    |> Enum.sort_by(&{&1.file, &1.line})
-    |> Enum.map(&Messages.tag_problems(&1, app.root))
-  end
-
-  defp module({module, _fun, _arity}), do: module
-  defp module(module), do: module
-
   defp judge(%{app: app, rule: rule} = context, tags) do
     case Baseline.read(app.root, rule.name) do
       {:ok, committed} ->
@@ -236,21 +207,36 @@ defmodule DebtCeiling.Compiler.Check do
             else: reason
 
         message = Messages.problem("#{problem} (new calls of tagged code are not checked)")
-        %{messages: [message], known: 0, failed: 0}
+        %{messages: [message], known: 0, failed: 0, undecided: []}
     end
   end
 
-  defp judge(%{named: named} = context, tags, committed) do
-    %{new: new, known: known, unset: unset} =
-      context.records
-      |> call_sites(context, tags)
-      |> NewCalls.judge(committed, &totals(&1, context, tags, committed))
+  defp judge(%{named: named, pending: pending} = context, tags, committed) do
+    others =
+      Enum.filter(sites(pending.records, context, tags), &(Join.site_key(&1) in pending.keys))
 
-    # A call that only moved never fails a compile.
+    %{new: new, known: known, unset: unset} =
+      NewCalls.judge(
+        sites(context.records, context, tags) ++ others,
+        committed,
+        &totals(&1, context, tags, committed)
+      )
+
+    own? = fn site -> is_map_key(context.records, site.file) end
+    undecided = for %{verdict: {:undecided, _}, sites: [site | _]} <- new, own?.(site), do: site
+
+    # Another app's call is only taken up to say what it said it could not.
+    new =
+      Enum.filter(new, fn %{sites: [site | _], verdict: verdict} ->
+        own?.(site) or not match?({kind, _files} when kind in [:undecided, :unknown], verdict)
+      end)
+
+    # A call that does not certainly raise the ceiling never fails a compile.
     new = Enum.map(new, &{&1, NewCalls.rise?(&1) and context.fail?.(&1.tag)})
 
     unset_messages =
       unset
+      |> Enum.filter(own?)
       |> Enum.group_by(& &1.callee_tag)
       |> Enum.sort_by(fn {tag, _sites} -> Join.callee_name(tag.target) end)
       |> Enum.map(fn {tag, sites} -> Messages.unset(tag, sites, named, context.app.name) end)
@@ -260,31 +246,32 @@ defmodule DebtCeiling.Compiler.Check do
         unset_messages ++
           Enum.map(new, fn {new, fails?} -> Messages.new_call(new, named, fails?) end),
       known: Enum.count(known, &(&1.file in context.compiled)),
-      failed: Enum.sum(for {%{sites: sites}, true} <- new, do: length(sites))
+      failed: Enum.sum(for {%{sites: sites}, true} <- new, do: length(sites)),
+      undecided: Enum.map(undecided, &Join.site_key/1)
     }
   end
 
-  defp call_sites(records, %{rule: rule}, tags),
-    do:
-      Join.call_sites(
-        Map.values(records),
-        tags,
-        Keyword.take(rule.opts, [:count_macro_generated])
-      )
+  defp sites(records, %{rule: rule}, tags) do
+    options = Keyword.take(rule.opts, [:count_macro_generated])
+    records |> Map.values() |> Join.call_sites(tags, options)
+  end
 
-  # The whole project's totals. Other apps' files are read only here, when this app has a new call.
-  # One that changed since its record was written is about to be compiled again; its calls are left out,
-  # so that a call moved out of it to this app is not taken for a rise.
+  # The whole project's totals. Other apps' files are read only here, when there is a new call.
   defp totals(callees, %{app: app, config: config, rule: rule} = context, tags, committed) do
     others = App.source_files(config, rule) -- context.files
     {recorded, stale} = Calls.load(app.root, others, app.calls_dir)
-    outdated = for {file, :outdated} <- stale, do: file
-    missing = for {file, :missing} <- stale, do: file
+    with_reason = fn reason -> for {file, ^reason} <- stale, do: file end
+    {changed, settled} = Map.split(recorded, with_reason.(:outdated))
 
-    recorded
-    |> Map.drop(outdated)
-    |> Map.merge(context.records)
-    |> call_sites(context, tags)
-    |> then(&NewCalls.totals(callees, &1, committed, missing ++ context.missing))
+    NewCalls.totals(
+      callees,
+      settled |> Map.merge(context.records) |> sites(context, tags),
+      committed,
+      %{
+        changed: sites(changed, context, tags),
+        unrecorded: with_reason.(:missing) ++ context.missing,
+        unsure: with_reason.(:errors) ++ context.unsure
+      }
+    )
   end
 end

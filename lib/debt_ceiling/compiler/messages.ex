@@ -38,14 +38,29 @@ defmodule DebtCeiling.Compiler.Messages do
   # A heredoc has line breaks.
   defp one_line(text), do: text |> String.split() |> Enum.join(" ")
 
-  defp effect(new, rule) do
-    if NewCalls.rise?(new) do
-      "This raises its ceiling #{new.ceiling} -> #{new.total}" <>
-        if(rule.tier == :hard, do: "; CI refuses the rise.", else: ".")
-    else
-      "Its ceiling of #{new.ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}."
+  defp effect(%{ceiling: ceiling, verdict: verdict}, rule) do
+    case verdict do
+      {:rises, total} ->
+        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}"
+
+      {:rises_at_least, total} ->
+        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}"
+
+      :holds ->
+        "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}."
+
+      {:undecided, files} ->
+        "Whether this raises its ceiling of #{ceiling} is not decided until #{some(files)} " <>
+          if(length(files) == 1, do: "compiles.", else: "compile.")
+
+      {:unknown, files} ->
+        "Whether its ceiling of #{ceiling} holds is not known: not every call in #{some(files)} is " <>
+          "recorded."
     end
   end
+
+  defp refused(%{tier: :hard}), do: "; CI refuses the rise."
+  defp refused(_rule), do: "."
 
   defp baseline(rule), do: Baseline.relative_path(rule.name)
 
@@ -123,9 +138,20 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   @doc false
+  # Files the tracer failed on, with what went wrong.
+  @spec dropped([{String.t(), [String.t(), ...]}, ...]) :: Message.t()
+  def dropped([{_file, [error | _]} | _] = files) do
+    problem(
+      "some calls in #{count(files, "file")} are not counted, as DebtCeiling.Tracer failed on them: " <>
+        "#{some(Enum.map(files, &elem(&1, 0)))} (#{error}). This is a bug in debt_ceiling: please " <>
+        "report it at https://github.com/bglusman/debt_ceiling/issues."
+    )
+  end
+
+  @doc false
   # The project's own modules without docs: their tags cannot be read. `modules` is `:all` when no
   # module of the app has docs.
-  @spec no_docs(atom(), [module(), ...] | :all) :: Message.t()
+  @spec no_docs(atom() | String.t(), [module(), ...] | :all) :: Message.t()
   def no_docs(app, :all),
     do: problem("docs are disabled for #{app}; debt tags cannot be read", :error)
 

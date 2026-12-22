@@ -209,6 +209,18 @@ defmodule DebtCeiling.CallsTest do
       assert %{"lib/a.ex" => %{complete: false}} = Calls.read_all(ctx.calls)
     end
 
+    test "a record the tracer dropped a call from is stale, whatever compiles again", ctx do
+      errors = [":remote_function: ** (RuntimeError) boom"]
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex", errors: errors))
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex", errors: errors, complete: false))
+
+      assert {%{"lib/a.ex" => %{errors: ^errors}}, [{"lib/a.ex", :errors}, {"lib/b.ex", :errors}]} =
+               Calls.load(ctx.root, ["lib/a.ex", "lib/b.ex"], ctx.calls)
+
+      File.write!(Path.join(ctx.root, "lib/a.ex"), "defmodule A do\n  # edited\nend\n")
+      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == [{"lib/a.ex", :outdated}]
+    end
+
     test "a record that does not say whether it is complete is missing", ctx do
       unsaid = Map.delete(record(ctx.root, "lib/a.ex"), :complete)
       :ok = Calls.write(ctx.calls, unsaid)

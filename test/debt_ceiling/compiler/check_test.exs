@@ -129,6 +129,27 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config))
   end
 
+  test "a file the tracer dropped a call of is reported, and no ceiling holds on its account", %{
+    app: app,
+    config: config
+  } do
+    # As many calls as the baseline has, at another place.
+    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.before/0", "Old"] => 2}
+    :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
+    :ok = Calls.write(app.calls_dir, record(app))
+    assert [holds] = texts(run(app, config))
+    assert holds =~ "Its ceiling of 3 holds"
+
+    :ok = Calls.write(app.calls_dir, record(app, errors: ["boom"]))
+    result = Check.run(app, %{config | warnings: :compiler}, %Manifest{}, true)
+    assert ["debt: some calls in 1 file are not counted" <> _, new] = texts(result)
+
+    assert new =~
+             "Whether its ceiling of 3 holds is not known: not every call in lib/a.ex is recorded."
+
+    assert result.failed == 0
+  end
+
   test "a record of another package version is reported", %{app: app, config: config} do
     :ok = Calls.write(app.calls_dir, record(app, version: "0.0.0-other"))
     assert ["debt: the calls in 1 file are not counted" <> _ | _] = texts(run(app, config))

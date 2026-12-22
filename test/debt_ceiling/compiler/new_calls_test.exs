@@ -18,8 +18,13 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
 
   defp baseline(rows), do: %Baseline{rule: :debt_calls, rows: Map.new(rows)}
 
-  defp judge(sites, committed),
-    do: NewCalls.judge(sites, committed, &NewCalls.totals(&1, sites, committed, []))
+  defp judge(sites, committed, more \\ []) do
+    more = Map.merge(%{changed: [], unrecorded: [], unsure: []}, Map.new(more))
+
+    NewCalls.judge(sites, committed, fn callees ->
+      NewCalls.totals(callees, sites, committed, more)
+    end)
+  end
 
   test "a call without a row is new; a call its row covers is known" do
     known = site("lib/a.ex", :known, 3)
@@ -29,8 +34,7 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
       baseline([{["lib/old.ex", "(tag)", "Old"], 1}, {["lib/a.ex", "A.known/0", "Old"], 1}])
 
     assert %{new: [entry], known: [^known], unset: []} = judge([known, new], committed)
-    assert entry == %{tag: new.callee_tag, sites: [new], ceiling: 2, total: 3}
-    assert NewCalls.rise?(entry)
+    assert entry == %{tag: new.callee_tag, sites: [new], ceiling: 2, verdict: {:rises, 3}}
   end
 
   test "one more call than the row has is new" do
@@ -39,7 +43,7 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
     committed =
       baseline([{["lib/old.ex", "(tag)", "Old"], 1}, {["lib/a.ex", "A.run/0", "Old"], 2}])
 
-    assert %{new: [%{sites: [%{line: 5}], ceiling: 3, total: 4}], known: [_, _]} =
+    assert %{new: [%{sites: [%{line: 5}], ceiling: 3, verdict: {:rises, 4}}], known: [_, _]} =
              judge(sites, committed)
   end
 
@@ -47,8 +51,41 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
     committed =
       baseline([{["lib/old.ex", "(tag)", "Old"], 1}, {["lib/a.ex", "A.before/0", "Old"], 1}])
 
-    assert %{new: [entry]} = judge([site("lib/a.ex", :renamed, 3)], committed)
-    refute NewCalls.rise?(entry)
+    assert %{new: [%{verdict: :holds}]} = judge([site("lib/a.ex", :renamed, 3)], committed)
+  end
+
+  describe "with files that are about to be compiled again" do
+    @committed [{["lib/old.ex", "(tag)", "Old"], 1}, {["lib/b.ex", "A.run/0", "Old"], 1}]
+
+    defp verdict(sites, more) do
+      assert %{new: [%{verdict: verdict}]} = judge(sites, baseline(@committed), more)
+      verdict
+    end
+
+    test "a rise that depends on their old calls is undecided" do
+      changed = [site("lib/b.ex", :run, 1), site("lib/b.ex", :run, 2), site("lib/c.ex", :x, 1)]
+      new = [site("lib/a.ex", :new, 3)]
+
+      assert verdict(new, changed: changed) == {:undecided, ["lib/b.ex", "lib/c.ex"]}
+      # Those of another callee do not matter.
+      assert verdict(new, changed: [site("lib/b.ex", :run, 1, Other)]) == :holds
+    end
+
+    test "a rise without them is a rise, by at least that much" do
+      new = [site("lib/a.ex", :new, 3), site("lib/a.ex", :new, 4)]
+      assert verdict(new, changed: [site("lib/b.ex", :run, 1)]) == {:rises_at_least, 3}
+    end
+  end
+
+  test "a file whose calls are not all recorded leaves it unknown whether a ceiling holds" do
+    committed = baseline([{["lib/old.ex", "(tag)", "Old"], 1}, {["lib/b.ex", "A.x/0", "Old"], 1}])
+    new = [site("lib/a.ex", :new, 3)]
+    assert %{new: [%{verdict: verdict}]} = judge(new, committed, unsure: ["lib/c.ex"])
+    assert verdict == {:unknown, ["lib/c.ex"]}
+
+    # What is recorded is enough for a rise.
+    new = [site("lib/a.ex", :new, 3), site("lib/a.ex", :more, 3)]
+    assert %{new: [%{verdict: {:rises, 3}} | _]} = judge(new, committed, unsure: ["lib/c.ex"])
   end
 
   test "a tag with no row has no ceiling, so its calls are not new" do
@@ -71,10 +108,8 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
       ])
 
     # The call of Old became one of Other: Other rises although the rule's total does not.
-    assert %{new: [%{tag: %{target: Other}, ceiling: 1, total: 2} = entry]} =
+    assert %{new: [%{tag: %{target: Other}, ceiling: 1, verdict: {:rises, 2}}]} =
              judge([site("lib/a.ex", :run, 3, Other)], committed)
-
-    assert NewCalls.rise?(entry)
   end
 
   test "new calls come in file and line order" do
@@ -83,7 +118,7 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
 
     assert %{new: new} = judge(sites, committed)
     assert Enum.map(new, &hd(&1.sites)) == sites
-    assert Enum.map(new, & &1.total) == [4, 4, 4]
+    assert Enum.all?(new, &(&1.verdict == {:rises, 4}))
   end
 
   test "totals/4 takes the committed rows of files not compiled yet" do
@@ -95,11 +130,13 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
       ])
 
     sites = [site("apps/b/lib/b.ex", :run, 1)]
+    none = %{changed: [], unrecorded: [], unsure: []}
     unrecorded = ["apps/a/lib/a.ex", "apps/b/lib/old.ex"]
+    total = fn callee, more -> NewCalls.totals([callee], sites, committed, more)[callee].least end
 
-    assert NewCalls.totals(["Old"], sites, committed, unrecorded) == %{"Old" => 1 + 1 + 3}
-    assert NewCalls.totals(["Old"], sites, committed, []) == %{"Old" => 2}
-    assert NewCalls.totals(["Unknown"], sites, committed, []) == %{"Unknown" => 1}
+    assert total.("Old", %{none | unrecorded: unrecorded}) == 1 + 1 + 3
+    assert total.("Old", none) == 2
+    assert total.("Unknown", none) == 1
   end
 
   test "a tag's key and its call sites' keys share the callee" do

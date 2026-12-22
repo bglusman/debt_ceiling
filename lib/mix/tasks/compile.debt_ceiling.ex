@@ -25,7 +25,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
         Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.
 
   When as many calls went away elsewhere (a function was renamed, say), it says that the ceiling holds
-  instead. A tag that has no ceiling yet gets one message with the number of its call sites. The calls
+  instead. In an umbrella it may depend on an app that is compiled later: it says so, and that app's
+  compile decides. A tag that has no ceiling yet gets one message with the number of its call sites. The calls
   the baseline has get one line, for the files just compiled:
 
       debt: 12 known call sites of tagged code in files just compiled
@@ -53,11 +54,14 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
   @recursive true
 
+  # What a run's result has for the manifest.
+  @kept [:files, :missing, :undecided]
+
   @impl Mix.Task.Compiler
   def run(args) do
     app = App.current()
 
-    case Config.load(app.root, skip_unavailable_sources: true) do
+    case load_config(app.root) do
       {:ok, config} ->
         manifest = Manifest.read(app.manifest)
         app |> Check.run(config, manifest, warnings_as_errors?(args)) |> finish(app)
@@ -68,10 +72,17 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       # The files stay as they were seen last, so those just compiled count as such next time.
       {:error, message} ->
-        kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
+        kept = Map.take(Manifest.read(app.manifest), @kept)
         problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
         kept |> Map.merge(problem) |> finish(app)
     end
+  end
+
+  # A config may read a file: it is evaluated in the root, as the other tasks do, though Mix compiles an
+  # umbrella's app in the app's directory. The current directory is the whole VM's, but nothing else
+  # runs between two compilers.
+  defp load_config(root) do
+    File.cd!(root, fn -> Config.load(root, skip_unavailable_sources: true) end)
   end
 
   # The switch wins over the option, as for the Elixir compiler. Other switches are not this one's.
@@ -87,7 +98,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     diagnostics = Enum.flat_map(result.messages, &Message.diagnostics(&1, app.root))
 
     # A manifest that cannot be written costs the next run only: every file counts as just compiled.
-    kept = Map.take(result, [:files, :missing])
+    kept = Map.take(result, @kept)
     _ = Manifest.write(app.manifest, struct!(%Manifest{diagnostics: diagnostics}, kept))
 
     # Mix prints nothing for a custom compiler's diagnostics.

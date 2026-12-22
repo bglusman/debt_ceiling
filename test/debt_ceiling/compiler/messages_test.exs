@@ -35,7 +35,11 @@ defmodule DebtCeiling.Compiler.MessagesTest do
   end
 
   defp new(tag, overrides \\ []),
-    do: Map.merge(%{tag: tag, sites: [site(tag)], ceiling: 14, total: 15}, Map.new(overrides))
+    do:
+      Map.merge(
+        %{tag: tag, sites: [site(tag)], ceiling: 14, verdict: {:rises, 15}},
+        Map.new(overrides)
+      )
 
   defp text(new, rule \\ @rule), do: Messages.new_call(new, rule, false).text
 
@@ -62,10 +66,29 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     end
 
     test "a moved call says that the ceiling holds" do
-      assert text(new(tag(), total: 14)) == """
+      assert text(new(tag(), verdict: :holds)) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
                Use MyApp.Pricing.quote/2. Its ceiling of 14 holds; run mix debt_ceiling to update .debt_ceiling/debt_calls.txt.\
              """
+    end
+
+    test "a rise that is larger if files that changed keep their calls" do
+      assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15})) =~
+               "\n  This raises its ceiling 14 -> 15 or more; CI refuses the rise."
+    end
+
+    test "a ceiling it cannot judge yet, or at all" do
+      files = ["apps/a/lib/a.ex", "apps/b/lib/b.ex"]
+
+      assert text(new(tag(), verdict: {:undecided, files})) =~
+               "\n  Use MyApp.Pricing.quote/2. Whether this raises its ceiling of 14 is not decided until " <>
+                 "apps/a/lib/a.ex, apps/b/lib/b.ex compile."
+
+      assert text(new(tag(instead: nil), verdict: {:undecided, ["lib/a.ex"]})) =~
+               "\n  Whether this raises its ceiling of 14 is not decided until lib/a.ex compiles."
+
+      assert text(new(tag(instead: nil), verdict: {:unknown, ["lib/a.ex"]})) =~
+               "\n  Whether its ceiling of 14 holds is not known: not every call in lib/a.ex is recorded."
     end
 
     test "a module tag, a call in a module body, a reason over several lines, no reason" do
@@ -156,6 +179,19 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     assert Messages.private_tag("lib/a.ex", 3, "one/1").text ==
              "debt: @doc debt: on the private one/1 (lib/a.ex:3) has no effect: Elixir drops the docs " <>
                "of private functions. Tag a public function or the module."
+  end
+
+  test "dropped/1 names the files and the first error" do
+    assert Messages.dropped([{"lib/a.ex", ["boom", "bang"]}]).text ==
+             "debt: some calls in 1 file are not counted, as DebtCeiling.Tracer failed on them: " <>
+               "lib/a.ex (boom). This is a bug in debt_ceiling: please report it at " <>
+               "https://github.com/bglusman/debt_ceiling/issues."
+
+    files = for i <- 1..4, do: {"lib/#{i}.ex", ["e#{i}"]}
+
+    assert Messages.dropped(files).text =~
+             "in 4 files are not counted, as DebtCeiling.Tracer failed on them: lib/1.ex, lib/2.ex, " <>
+               "lib/3.ex and 1 more (e1). This"
   end
 
   test "unrecorded/1 names the first files" do

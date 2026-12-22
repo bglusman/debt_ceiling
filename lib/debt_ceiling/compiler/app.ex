@@ -94,15 +94,17 @@ defmodule DebtCeiling.Compiler.App do
   def modules(%__MODULE__{}), do: beams(Mix.Project.compile_path(), fn _name -> true end)
 
   @doc false
-  # Those of `modules` that belong to the app's dependencies, other apps of an umbrella included, each
-  # with its `.beam` file and the dependency's name. Elixir's and Erlang's own modules are in none.
-  @spec dep_modules(t(), [module()]) :: [{module(), Path.t(), atom()}]
-  def dep_modules(%__MODULE__{}, modules) do
+  # Those of `modules` that belong to the app's dependencies or to another app of the umbrella, declared
+  # as a dependency or not, each with its `.beam` file and that app's name. Elixir's and Erlang's own
+  # modules are in none.
+  @spec dep_modules(t(), [module()]) :: [{module(), Path.t(), String.t()}]
+  def dep_modules(%__MODULE__{} = app, modules) do
     wanted = MapSet.new(modules, &Atom.to_string/1)
     lib = Path.join(Mix.Project.build_path(), "lib")
+    deps = for {dep, _path} <- Mix.Project.deps_paths(), do: to_string(dep)
 
-    for {dep, _path} <- Enum.sort(Mix.Project.deps_paths()),
-        {module, beam} <- beams(Path.join([lib, to_string(dep), "ebin"]), &(&1 in wanted)),
+    for dep <- Enum.sort(Enum.uniq(deps ++ siblings(app))),
+        {module, beam} <- beams(Path.join([lib, dep, "ebin"]), &(&1 in wanted)),
         do: {module, beam, dep}
   end
 
@@ -124,13 +126,34 @@ defmodule DebtCeiling.Compiler.App do
   end
 
   @doc false
-  # The other apps of the umbrella that this one depends on.
-  @spec siblings(t()) :: [atom()]
+  # The other apps of the umbrella, by name (their directories').
+  @spec siblings(t()) :: [String.t()]
   def siblings(%__MODULE__{dir: root, root: root}), do: []
 
   def siblings(%__MODULE__{dir: dir}) do
-    for {dep, path} <- Mix.Project.deps_paths(),
-        Path.dirname(Path.expand(path)) == Path.dirname(dir),
-        do: dep
+    apps = Path.dirname(dir)
+
+    case File.ls(apps) do
+      {:ok, names} ->
+        for name <- Enum.sort(names),
+            name != Path.basename(dir),
+            File.regular?(Path.join([apps, name, "mix.exs"])),
+            do: String.downcase(name)
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  @doc false
+  # The manifests of the umbrella's other apps.
+  @spec other_manifests(t()) :: [Path.t()]
+  def other_manifests(%__MODULE__{manifest: own} = app) do
+    dir = Path.dirname(own)
+
+    for name <- siblings(app),
+        path = Path.join(dir, name <> Path.extname(own)),
+        File.regular?(path),
+        do: path
   end
 end

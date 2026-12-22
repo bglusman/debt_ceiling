@@ -26,7 +26,7 @@ defmodule DebtCeiling.Calls do
   #
   # `complete` is false when a module of the file failed to compile, so later calls may be missing.
   #
-  # A record is current when it is complete, its hash matches the file's content and its version the
+  # A record is current when it is complete and without errors, its hash matches the file's content and its version the
   # package's. Content, not mtime, decides, so a CI cache restored with reset mtimes stays current.
   #
   # `DebtCeiling.Calls.Paths` says where the records and the root are.
@@ -57,7 +57,7 @@ defmodule DebtCeiling.Calls do
   # Every module calls these, and the compiler adds calls to them of its own.
   @compiler_modules [Kernel, Kernel.SpecialForms, Module]
 
-  @type stale_reason :: :missing | :outdated | :incomplete
+  @type stale_reason :: :missing | :outdated | :errors | :incomplete
 
   # The package's own version, fixed when it is compiled: a record written by another version may
   # hold calls of another shape.
@@ -150,6 +150,8 @@ defmodule DebtCeiling.Calls do
   #   * `:missing`: no readable record;
   #   * `:outdated`: the record is of other content (or the file cannot be read) or was written by
   #     another package version;
+  #   * `:errors`: the record is of this content, but the tracer failed on some of its calls (the
+  #     record's `errors`), which are therefore not in it. Compiling the file again gives the same;
   #   * `:incomplete`: the record is of this content, but a module of the file failed to compile. After
   #     a compile that succeeded, the file rescued that failure, and compiling it again gives the same.
   #
@@ -162,6 +164,7 @@ defmodule DebtCeiling.Calls do
   defp stale_reason(record, root) do
     cond do
       not matches?(record, root) -> :outdated
+      record.errors != [] -> :errors
       not record.complete -> :incomplete
       true -> nil
     end

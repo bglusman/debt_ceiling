@@ -5,6 +5,8 @@ defmodule DebtCeiling.Compiler.Manifest do
   #   * `files`: for each file the compile it saw last (so that it knows which files were just compiled)
   #     and the private definitions tagged in it;
   #   * `missing`: the files that had no call record, with their mtimes;
+  #   * `undecided`: the baseline keys of its new calls that files of apps compiled later decide, for
+  #     those apps to take up (see `DebtCeiling.Compiler.Check`);
   #   * `diagnostics`: those of the last run, for editors.
   #
   # It is a cache: one that is missing, corrupt or written by another package version reads as empty,
@@ -12,12 +14,13 @@ defmodule DebtCeiling.Compiler.Manifest do
 
   alias DebtCeiling.{AtomicFile, Calls}
 
-  defstruct files: %{}, missing: %{}, diagnostics: []
+  defstruct files: %{}, missing: %{}, undecided: [], diagnostics: []
 
   @type file :: %{compiled_at: integer(), private_tags: [{pos_integer(), String.t()}]}
   @type t :: %__MODULE__{
           files: %{String.t() => file()},
           missing: %{String.t() => integer() | nil},
+          undecided: [[String.t()]],
           diagnostics: [Mix.Task.Compiler.Diagnostic.t()]
         }
 

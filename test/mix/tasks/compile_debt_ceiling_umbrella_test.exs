@@ -106,20 +106,102 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     assert {0, [^raised], _} = compile(dir)
   end
 
-  test "a strict call moved to an app compiled earlier does not fail the compile", %{tmp_dir: dir} do
-    strict = String.replace(@tagged, "[reason", "[strict: true, reason")
-    umbrella(dir, %{"apps/back/lib/pricing.ex" => strict})
-    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
-    assert {0, _, _} = compile(dir)
+  describe "a new strict call while a file of an app compiled later changed" do
+    @strict String.replace(@tagged, "[reason", "[strict: true, reason")
+    @report String.replace(@caller, "Front.Orders", "Back.Report")
+    @new "debt: Back.Report.total/1 now calls #{@callee} (v1).\n  "
+    @undecided @new <>
+                 "Whether this raises its ceiling of 2 is not decided until " <>
+                 "apps/front/lib/orders.ex compiles."
 
-    write(dir, %{
-      "apps/front/lib/orders.ex" => "defmodule Front.Orders do\nend\n",
-      "apps/back/lib/report.ex" => String.replace(@caller, "Front.Orders", "Back.Report")
+    setup %{tmp_dir: dir} do
+      umbrella(dir, %{"apps/back/lib/pricing.ex" => @strict})
+      baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+      assert {0, _, _} = compile(dir)
+      write(dir, %{"apps/back/lib/report.ex" => @report})
+      :ok
+    end
+
+    test "is a rise when that file keeps its call: the later app says so", %{tmp_dir: dir} do
+      write(dir, %{"apps/front/lib/orders.ex" => "# Changed.\n" <> @caller})
+      raised = @new <> "This raises its ceiling 2 -> 3."
+
+      assert {1, [@undecided, ^raised, "debt: 1 new call of tagged code fails" <> _ | _], output} =
+               compile(dir, ["--warnings-as-errors"])
+
+      assert output =~ "==> front"
+
+      # Everything is compiled now, so the app of the call decides, and says it once.
+      assert {0, [^raised], _} = compile(dir)
+
+      assert {1, [^raised, "debt: 1 new call of tagged code fails" <> _], _} =
+               compile(dir, ["--warnings-as-errors"])
+    end
+
+    test "is a move when that file lost its call", %{tmp_dir: dir} do
+      write(dir, %{"apps/front/lib/orders.ex" => "defmodule Front.Orders do\nend\n"})
+      assert {0, [@undecided, holds], _} = compile(dir, ["--warnings-as-errors"])
+
+      assert holds ==
+               @new <>
+                 "Its ceiling of 2 holds; run mix debt_ceiling to update .debt_ceiling/debt_calls.txt."
+
+      assert {0, [^holds], _} = compile(dir, ["--warnings-as-errors"])
+    end
+
+    test "stays undecided while that app is not compiled", %{tmp_dir: dir} do
+      write(dir, %{"apps/front/lib/orders.ex" => "# Changed.\n" <> @caller})
+      back = Path.join(dir, "apps/back")
+
+      assert {0, [@undecided], _} = compile(back, ["--warnings-as-errors"])
+      assert {0, [@undecided], _} = compile(back, ["--warnings-as-errors"])
+      assert {1, [@undecided, _raised, _failed | _], _} = compile(dir, ["--warnings-as-errors"])
+    end
+  end
+
+  # From nothing, the calls of the apps compiled later are not known, and the committed rows stand in
+  # for them. Committing the moved rows settles it.
+  test "a strict call moved to an earlier app fails a compile from nothing until its row moves",
+       %{
+         tmp_dir: dir
+       } do
+    umbrella(dir, %{
+      "apps/back/lib/pricing.ex" => @strict,
+      "apps/back/lib/report.ex" => @report,
+      "apps/front/lib/orders.ex" => "defmodule Front.Orders do\nend\n"
     })
 
-    assert {0, [line], _} = compile(dir, ["--warnings-as-errors"])
-    assert line =~ "debt: Back.Report.total/1 now calls"
-    assert line =~ "Its ceiling of 2 holds"
+    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    raised = @new <> "This raises its ceiling 2 -> 3."
+    assert {1, [^raised, _failed], _} = compile(dir, ["--warnings-as-errors"])
+
+    baseline(dir, [
+      {@tag_row, 1},
+      {["apps/back/lib/report.ex", "Back.Report.total/1", @callee], 1}
+    ])
+
+    assert {0, _, _} = compile(dir, ["--warnings-as-errors"])
+  end
+
+  test "a call into an app that the calling app does not declare is found", %{tmp_dir: dir} do
+    umbrella(dir, %{"apps/front/mix.exs" => mix_exs(:front, @shared)})
+    # The undeclared app may be compiled later, so the first compile may not see its tags.
+    assert {0, _, _} = compile(dir)
+
+    assert {0, [line], _} = compile(dir)
+
+    assert line =~
+             "debt: #{@callee} is tagged as debt (v1) and has no ceiling yet: 1 call site in front"
+  end
+
+  test "the config is evaluated in the umbrella's root, as mix debt_ceiling does", %{tmp_dir: dir} do
+    umbrella(dir, %{
+      ".debt_ceiling.exs" => ~S|[debt_tags: [{Back.Pricing, reason: File.read!("reason.txt")}]]|,
+      "reason.txt" => "from a file"
+    })
+
+    assert {0, lines, _} = compile(dir)
+    assert Enum.any?(lines, &(&1 =~ "debt: Back.Pricing is tagged as debt (from a file)"))
   end
 
   test "a config naming a source of an app not compiled yet is not a problem", %{tmp_dir: dir} do
