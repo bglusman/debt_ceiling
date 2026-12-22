@@ -33,6 +33,8 @@ def deps do
 end
 ```
 
+It needs Elixir 1.17 or later and has no runtime dependencies. CI tests Elixir 1.17, 1.18, 1.19 and 1.20.
+
 ## Configuration: `.debt_ceiling.exs`
 
 The config lives in `.debt_ceiling.exs` at the project root (the umbrella root in an umbrella). It is

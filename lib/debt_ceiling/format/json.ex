@@ -19,7 +19,7 @@ defmodule DebtCeiling.Format.JSON do
   @doc "Renders `report` as a JSON string."
   @spec render(Report.t()) :: String.t()
   def render(%Report{} = report) do
-    report |> to_term() |> JSON.encode!(&encode_sorted/2)
+    report |> to_term() |> encode() |> IO.iodata_to_binary()
   end
 
   defp to_term(%Report{} = r) do
@@ -145,16 +145,46 @@ defmodule DebtCeiling.Format.JSON do
 
   defp key(k, _strings), do: inspect(k)
 
-  # Writes maps with their keys in alphabetical order; everything else as the default encoder does.
-  defp encode_sorted(map, encoder) when is_map(map) and not is_struct(map) do
+  # Elixir's own `JSON` is new in 1.18, and Erlang's `:json` in OTP 27. `to_term/1` leaves only the types
+  # below, so this short encoder keeps older versions working without a dependency. It writes maps with
+  # their keys in alphabetical order.
+  defp encode(nil), do: "null"
+  defp encode(value) when is_boolean(value), do: Atom.to_string(value)
+  defp encode(value) when is_atom(value), do: value |> Atom.to_string() |> encode()
+  defp encode(value) when is_integer(value), do: Integer.to_string(value)
+  defp encode(value) when is_float(value), do: Float.to_string(value)
+  defp encode(value) when is_binary(value), do: [?", escape(value, value, 0, 0), ?"]
+  defp encode(list) when is_list(list), do: [?[, list |> Enum.map(&encode/1) |> commas(), ?]]
+
+  defp encode(map) when is_map(map) do
     pairs =
       map
       |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.map(fn {k, v} -> [JSON.encode!(k), ?:, encoder.(v, encoder)] end)
-      |> Enum.intersperse(?,)
+      |> Enum.map(fn {k, v} -> [encode(k), ?:, encode(v)] end)
 
-    [?{, pairs, ?}]
+    [?{, commas(pairs), ?}]
   end
 
-  defp encode_sorted(other, encoder), do: JSON.protocol_encode(other, encoder)
+  defp commas(items), do: Enum.intersperse(items, ?,)
+
+  # JSON requires escapes for the quote, the backslash and the control characters below U+0020 only.
+  # Those are single bytes in UTF-8, so the runs between them are copied as they are.
+  defp escape(<<byte, rest::binary>>, all, start, len) when byte in [?", ?\\] or byte < 0x20 do
+    [binary_part(all, start, len), escape_byte(byte) | escape(rest, all, start + len + 1, 0)]
+  end
+
+  defp escape(<<_, rest::binary>>, all, start, len), do: escape(rest, all, start, len + 1)
+  defp escape(<<>>, all, start, len), do: [binary_part(all, start, len)]
+
+  defp escape_byte(?"), do: ~S(\")
+  defp escape_byte(?\\), do: ~S(\\)
+  defp escape_byte(?\n), do: ~S(\n)
+  defp escape_byte(?\r), do: ~S(\r)
+  defp escape_byte(?\t), do: ~S(\t)
+
+  defp escape_byte(byte),
+    do: [
+      "\\u00",
+      byte |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(2, "0")
+    ]
 end

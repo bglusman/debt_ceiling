@@ -309,7 +309,7 @@ defmodule Mix.Tasks.DebtCeilingTest do
                run("debt_ceiling.report", ["--format", "json", "--out", "tmp/out/report.json"])
 
       assert text(lines) =~ "tmp/out/report.json"
-      decoded = JSON.decode!(File.read!(Path.join(repo, "tmp/out/report.json")))
+      decoded = Jason.decode!(File.read!(Path.join(repo, "tmp/out/report.json")))
       assert decoded["schema"] == 1
       refute File.exists?(Path.join(repo, ".debt_ceiling"))
     end

@@ -20,9 +20,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The minimum supported pair.
+          # Every supported Elixir version, each tested on its own. The oldest runs on the oldest OTP it
+          # supports, the others on the newest OTP of their time.
+          - elixir: "1.17"
+            otp: "25"
+            os: ubuntu-24.04
           - elixir: "1.18"
             otp: "27"
+            os: ubuntu-24.04
+          - elixir: "1.19"
+            otp: "28"
             os: ubuntu-24.04
           # The latest pair; formatting is checked here only, since the formatter's output differs
           # between Elixir versions.
