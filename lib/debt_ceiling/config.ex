@@ -77,6 +77,7 @@ defmodule DebtCeiling.Config do
   @spec from_keyword(term(), String.t()) :: {:ok, t()} | {:error, String.t()}
   def from_keyword(keyword, root) do
     with :ok <- check_keyword(keyword, "config"),
+         :ok <- check_duplicate_keys(keyword, "config"),
          :ok <- check_keys(keyword, @top_keys, "config"),
          {:ok, paths} <- string_list(keyword, :paths, default_paths(root)),
          :ok <- check_inside(paths, :paths, "config"),
@@ -140,8 +141,18 @@ defmodule DebtCeiling.Config do
       else: {:error, "#{what} must be a keyword list, got: #{inspect(value)}"}
   end
 
+  # A repeated key would be read once (the first) and reported as unknown on the next check.
+  defp check_duplicate_keys(keyword, what) do
+    keys = Keyword.keys(keyword)
+
+    case keys -- Enum.uniq(keys) do
+      [] -> :ok
+      [key | _] -> {:error, "duplicate key #{inspect(key)} in #{what}"}
+    end
+  end
+
   defp check_keys(keyword, known, what) do
-    case Keyword.keys(keyword) -- known do
+    case Enum.uniq(Keyword.keys(keyword)) -- known do
       [] ->
         :ok
 
@@ -304,6 +315,7 @@ defmodule DebtCeiling.Config do
 
     with :ok <- check_name(name),
          :ok <- check_keyword(spec, what),
+         :ok <- check_duplicate_keys(spec, what),
          {:ok, source} <- resolve_source(name, spec),
          source_keys = source_option_keys(source),
          {:ok, policy} <- policy(name, source, spec),
@@ -347,7 +359,7 @@ defmodule DebtCeiling.Config do
   defp check_rule_keys(spec, name, policy, source_keys) do
     known = @rule_keys ++ source_keys ++ @policy_keys[policy]
 
-    case Enum.find(Keyword.keys(spec) -- known, &(&1 in @all_policy_keys)) do
+    case Enum.find(Enum.uniq(Keyword.keys(spec)) -- known, &(&1 in @all_policy_keys)) do
       nil ->
         check_keys(spec, known, "rule #{inspect(name)}")
 

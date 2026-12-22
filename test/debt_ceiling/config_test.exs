@@ -33,6 +33,28 @@ defmodule DebtCeiling.ConfigTest do
     assert msg =~ "paths"
   end
 
+  test "a key given twice is an error, in the config or in a rule", %{tmp_dir: dir} do
+    assert Config.from_keyword([paths: ["lib"], paths: ["web"]], dir) ==
+             {:error, "duplicate key :paths in config"}
+
+    for spec <- [
+          [source: TestSource, tier: :advisory, tier: :hard],
+          [source: TestSource, paths: ["lib"], paths: ["web"]],
+          [source: TestSource, source: TestSource],
+          [source: TestLedgerSource, scope: :all, scope: :changed]
+        ] do
+      assert {:error, msg} = Config.from_keyword([rules: [proc_dict: spec]], dir)
+      assert msg =~ "duplicate key", msg
+      assert msg =~ "in rule :proc_dict", msg
+      refute msg =~ "unknown key", msg
+    end
+
+    assert Config.from_keyword(
+             [rules: [proc_dict: [source: TestSource, tier: :advisory, tier: :hard]]],
+             dir
+           ) == {:error, "duplicate key :tier in rule :proc_dict"}
+  end
+
   test "an unknown rule key is an error naming the rule and the known keys", %{tmp_dir: dir} do
     assert {:error, msg} = Config.from_keyword([rules: [r1: [source: TestSource, bogus: 1]]], dir)
     assert msg =~ "r1"

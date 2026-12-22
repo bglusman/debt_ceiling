@@ -68,7 +68,7 @@ the count may fall, never rise.
 
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
 same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories are skipped when a directory is walked. An unknown key, in the
-config or in a rule, is an error naming the known ones.
+config or in a rule, is an error naming the known ones, and so is a key given twice.
 
 A path you name in `paths:` (top-level or a rule's) that does not exist fails the rule at its tier
 with `configured path <path> does not exist`, so a typo or a renamed directory is never counted as a
