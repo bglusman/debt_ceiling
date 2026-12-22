@@ -57,14 +57,14 @@ the count may fall, never rise.
 
 ### Top-level keys
 
-| Key        | Default                                       | Meaning                                                                                                                                   |
-| ---------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `paths:`   | `["lib"]`, or every `apps/*/lib` in an umbrella | Directories (searched recursively) and single files the rules read.                                                                       |
-| `exclude:` | `[]`                                          | Entries without glob characters (`*?[{`) are directory prefixes; anything else is a glob matched against the path from the project root. |
-| `rules:`   | `[]`                                          | The rules, by name.                                                                                                                       |
-| `packs:`   | `[]`                                          | Planned: no pack ships in 0.1.                                                                                                            |
-| `warnings:` | `:diagnostics`                               | `:diagnostics` or `:compiler`; read for planned sources, no effect in 0.1.                                                                |
-| `debt_tags:`, `deadlines:` |                               | Planned (debt tags); accepted, no effect in 0.1.                                                                                          |
+| Key                        | Default                                         | Meaning                                                                                                                                  |
+| -------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `paths:`                   | `["lib"]`, or every `apps/*/lib` in an umbrella | Directories (searched recursively) and single files the rules read.                                                                      |
+| `exclude:`                 | `[]`                                            | Entries without glob characters (`*?[{`) are directory prefixes; anything else is a glob matched against the path from the project root. |
+| `rules:`                   | `[]`                                            | The rules, by name.                                                                                                                      |
+| `packs:`                   | `[]`                                            | Planned: no pack ships in 0.1.                                                                                                           |
+| `warnings:`                | `:diagnostics`                                  | `:diagnostics` or `:compiler`; read for planned sources, no effect in 0.1.                                                               |
+| `debt_tags:`, `deadlines:` |                                                 | Planned (debt tags); accepted, no effect in 0.1.                                                                                         |
 
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
 same). Dot files and dot directories are skipped when a directory is walked. An unknown key, in the
@@ -225,7 +225,8 @@ never raises a total.
 - `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC).
 
 Exit status: 1 when any rule fails (a hard violation, a hard rule whose source failed, a baseline in
-conflict or unreadable, or a `--check` failure) or on a usage error; otherwise 0, whatever the reviewed and advisory rules found.
+conflict or unreadable, or a `--check` failure) or on a usage error; otherwise 0, whatever the
+reviewed and advisory rules found.
 
 ### `mix debt_ceiling.update`
 
@@ -330,10 +331,13 @@ uncommitted and untracked files.
 config :debt_ceiling, git_executable: "/opt/bin/git"
 ```
 
-Reading files from git goes through a POSIX `sh`, so Windows is not supported in 0.1.
+Reading a file's content from git (a base side or a ledger side) runs git through a POSIX `sh`, to
+discard its stderr; every other git call runs `git` directly. So Windows is not supported in 0.1.
 
-The package writes only under `.debt_ceiling/` (baselines) and `_build/debt_ceiling/` (the ledger cache,
-pruned of files older than 30 days, and temporary worktrees), and makes no network calls.
+The package writes under `.debt_ceiling/` (baselines), `_build/debt_ceiling/` (the ledger cache, pruned
+of files older than 30 days, and temporary worktrees) and, where you ask with `--out PATH`, that path.
+While a ledger base side is computed, git itself registers the temporary worktree under
+`.git/worktrees/`; it is removed afterwards. The package makes no network calls.
 
 ## License
 
