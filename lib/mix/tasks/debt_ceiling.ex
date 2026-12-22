@@ -6,8 +6,9 @@ defmodule Mix.Tasks.DebtCeiling do
 
       mix debt_ceiling [--check] [--base REF] [--rule NAME]... [--today YYYY-MM-DD]
 
-  Without `--check` (the local run) a ceiling rule's baseline is rewritten when its rows differ from the
-  counts and its total did not rise; each file written is printed as
+  Without `--check` (the local run) a ceiling rule's baseline is rewritten (or a missing one written)
+  when its rows differ from the counts and its total did not rise, against the committed baseline or,
+  with `--base`, the base side; each file written is printed as
   `Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.`
 
   Switches:

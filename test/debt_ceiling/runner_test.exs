@@ -163,6 +163,55 @@ defmodule DebtCeiling.RunnerTest do
       assert Report.exit_status(report) == 1
     end
 
+    test "with --base, a rise against the base seeds no missing baseline", %{repo: repo} do
+      config(repo, debt: [])
+      baseline(repo, :debt, %{"lib/a.ex" => 3})
+      stub(repo, %{debt: %{"lib/a.ex" => 3}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      File.rm!(Path.join(repo, ".debt_ceiling/debt.txt"))
+      stub(repo, %{debt: %{"lib/a.ex" => 3, "lib/b.ex" => 2}})
+
+      for tier <- [:hard, :reviewed, :advisory] do
+        config(repo, debt: [tier: tier])
+        report = run!(repo, mode: :local, base: "main")
+
+        assert report.written == []
+        assert Baseline.read(repo, :debt) == :missing
+        assert %Outcome{violation: true, total: 5, base_total: 3} = outcome(report, :debt)
+      end
+
+      # Without --base nothing is known of the base, so the count seeds the file; CI's --base still
+      # compares it with the base's 3.
+      config(repo, debt: [])
+      assert %Outcome{status: :pass} = outcome(run!(repo, mode: :local), :debt)
+      assert Baseline.total(committed(repo, :debt)) == 5
+    end
+
+    test "with --base, a committed baseline above the base is not rewritten while the rule rises",
+         %{repo: repo} do
+      config(repo, debt: [])
+      baseline(repo, :debt, %{"lib/a.ex" => 3})
+      stub(repo, %{debt: %{"lib/a.ex" => 3}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      baseline(repo, :debt, %{"lib/a.ex" => 10})
+      before = baseline_text(repo, :debt)
+      stub(repo, %{debt: %{"lib/a.ex" => 2, "lib/b.ex" => 3}})
+
+      report = run!(repo, mode: :local, base: "main")
+
+      assert report.written == []
+      assert baseline_text(repo, :debt) == before
+
+      assert %Outcome{status: :fail, violation: true, total: 5, base_total: 3} =
+               outcome(report, :debt)
+
+      # At or below the base, the fall is written.
+      stub(repo, %{debt: %{"lib/a.ex" => 2}})
+      assert run!(repo, mode: :local, base: "main").written == [{:debt, 10, 2}]
+    end
+
     test "rewrites rows that moved without changing the total", %{repo: repo} do
       config(repo, debt: [])
       baseline(repo, :debt, %{"lib/a.ex" => 2})

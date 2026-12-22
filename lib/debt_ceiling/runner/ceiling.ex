@@ -81,19 +81,22 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp also({:error, message}), do: ["the source also failed: #{message}"]
   defp also({:ok, _findings}), do: []
 
+  # Never raises a total: nothing is written for a violation (a rise against the committed baseline
+  # or, with a base, against the base side), so a missing file is not seeded above the base total.
   defp local(rule, findings, committed, base_total, root) do
     outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
     counted = Baseline.from_findings(rule.name, findings)
 
     case committed do
+      _ when outcome.violation ->
+        {outcome, nil}
+
       :missing ->
         write(outcome, counted, nil, root)
 
       %Baseline{rows: rows} = old ->
-        old_total = Baseline.total(old)
-
-        if rows != counted.rows and outcome.total <= old_total,
-          do: write(outcome, counted, old_total, root),
+        if rows != counted.rows,
+          do: write(outcome, counted, Baseline.total(old), root),
           else: {outcome, nil}
     end
   end

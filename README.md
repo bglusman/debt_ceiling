@@ -216,9 +216,10 @@ mix debt_ceiling [--check] [--base REF] [--rule NAME]... [--today YYYY-MM-DD]
 ```
 
 The local run counts every rule and prints the report. It rewrites a ceiling rule's baseline when the
-rows differ from the counts and the total did not rise (so a fall is kept and rows follow moved code), and
-prints each file it wrote: `Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.` It
-never raises a total.
+rows differ from the counts and the total did not rise, against the committed baseline or, with
+`--base`, the base side (so a fall is kept and rows follow moved code), and prints each file it wrote:
+`Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.` It never raises a total, and
+does not seed a missing baseline above the base side's total.
 
 - `--check` - CI mode: writes nothing. Also fails a rule whose committed total is above its count (a fall
   nobody committed) and a ceiling rule with no committed baseline, whatever the tier. Stale rows with an
