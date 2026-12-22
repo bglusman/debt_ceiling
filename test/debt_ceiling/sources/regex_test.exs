@@ -187,9 +187,11 @@ defmodule DebtCeiling.Sources.RegexTest do
       assert msg =~ "regex is required"
     end
 
+    # PCRE's wording differs between OTP versions ("missing )" on OTP 27, "missing closing
+    # parenthesis" on PCRE2), so only the string and the position are pinned.
     test "an invalid regex string names the string and the problem" do
       assert {:error, msg} = Source.validate_opts(regex: "foo(")
-      assert msg =~ ~s("foo(") and msg =~ "missing closing parenthesis" and msg =~ "position"
+      assert msg =~ ~s(regex "foo(" does not compile: ) and msg =~ "position"
     end
 
     test "a non-regex, non-string value is an error" do
