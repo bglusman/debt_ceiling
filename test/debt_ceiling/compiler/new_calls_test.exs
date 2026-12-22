@@ -19,8 +19,8 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
   defp baseline(rows), do: %Baseline{rule: :debt_calls, rows: Map.new(rows)}
 
   defp judge(sites, committed, more \\ []) do
-    project = %{sites: sites, waiting: [], unsure: []}
-    NewCalls.judge(sites, committed, fn -> Map.merge(project, Map.new(more)) end)
+    project = %{sites: sites, waiting: [], unsure: [], late: %{}}
+    NewCalls.judge(sites, committed, fn _tags -> Map.merge(project, Map.new(more)) end)
   end
 
   test "a call without a row is new; a call its row covers is known" do
@@ -74,6 +74,12 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
       assert NewCalls.final?(entry)
       assert NewCalls.rise?(entry)
     end
+
+    test "a call of a tag that may be gone is undecided, whatever the total" do
+      new = [site("lib/a.ex", :new, 3), site("lib/a.ex", :new, 4)]
+      assert entry(new, late: %{"Old" => "lib/old.ex"}).verdict == {:undecided, ["lib/old.ex"]}
+      assert entry(new, late: %{"Other" => "lib/other.ex"}).verdict == {:rises, 3}
+    end
   end
 
   test "a file whose calls are not all recorded leaves it unknown whether a ceiling holds" do
@@ -93,7 +99,7 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
     other = baseline([{["lib/other.ex", "(tag)", "Other"], 1}])
 
     for committed <- [:missing, baseline([]), other] do
-      unused = fn -> flunk("the project is only read for new calls") end
+      unused = fn _tags -> flunk("the project is only read for new calls") end
 
       assert NewCalls.judge([site], committed, unused) == %{new: [], known: [], unset: [site]}
     end

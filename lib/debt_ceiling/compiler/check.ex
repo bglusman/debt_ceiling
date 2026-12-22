@@ -77,8 +77,8 @@ defmodule DebtCeiling.Compiler.Check do
     calling = Map.values(records) ++ Map.values(context.pending.records)
 
     case AppTags.read(app, config.debt_tags, calling) do
-      {:ok, tags, tag_messages} ->
-        judged = judge(context, tags)
+      {:ok, tags, late, tag_messages} ->
+        judged = context |> Map.put(:late, late) |> judge(tags)
 
         messages =
           unrecorded(stale) ++
@@ -248,7 +248,7 @@ defmodule DebtCeiling.Compiler.Check do
       NewCalls.judge(
         sites(context.records, context, tags) ++ others,
         committed,
-        fn -> project(context, tags) end
+        &project(&1, context, tags)
       )
 
     own? = fn site -> is_map_key(context.records, site.file) end
@@ -294,27 +294,31 @@ defmodule DebtCeiling.Compiler.Check do
     records |> Map.values() |> Join.call_sites(tags, options)
   end
 
-  # What is known of the whole project's calls. Other apps' files are read only here, when there is a new
-  # call.
-  defp project(%{app: app} = context, tags) do
+  # What is known of the whole project's calls, for new calls of `new_tags`. Other apps' files are read
+  # only here, when there is a new call.
+  defp project(new_tags, %{app: app} = context, tags) do
     others = App.source_files(context.config, context.rule) -- context.files
-    {recorded, stale} = Calls.load(app.root, others, app.calls_dir)
+    late = Map.take(context.late, Enum.map(new_tags, &Join.callee_name(&1.target)))
+    files = Enum.uniq(others ++ for({_callee, {file, _name}} <- late, do: file))
+    {recorded, stale} = Calls.load(app.root, files, app.calls_dir)
 
     waiting =
       for {file, reason} <- stale,
           reason in [:missing, :outdated] or
             (reason == :incomplete and not accepted?(recorded[file], context.pending.manifests)),
+          into: MapSet.new(),
           do: file
 
-    current = Map.drop(recorded, waiting)
+    current = recorded |> Map.take(others) |> Map.drop(MapSet.to_list(waiting))
 
     %{
       sites:
         current
         |> Map.merge(Map.drop(context.records, context.outdated))
         |> sites(context, tags),
-      waiting: waiting,
-      unsure: context.unsure ++ for({file, :errors} <- stale, do: file)
+      waiting: Enum.filter(others, &(&1 in waiting)),
+      unsure: context.unsure ++ for({file, :errors} <- stale, file in others, do: file),
+      late: for({callee, {file, name}} <- late, file in waiting, into: %{}, do: {callee, name})
     }
   end
 

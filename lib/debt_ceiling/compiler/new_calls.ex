@@ -24,7 +24,7 @@ defmodule DebtCeiling.Compiler.NewCalls do
     * `{:rises, total}`: the callee's total is above it;
     * `{:rises_at_least, total}`: so it is even without the calls of files not compiled yet;
     * `:holds`: the total is not above it, as the calls moved: as many went away elsewhere;
-    * `{:undecided, names}`: it depends on these files, which are not compiled yet;
+    * `{:undecided, names}`: it depends on these files (or apps), which are not compiled yet;
     * `{:unknown, files}`: it seems to hold, but not every call in these files is recorded.
   """
   @type verdict ::
@@ -34,13 +34,14 @@ defmodule DebtCeiling.Compiler.NewCalls do
 
   @typedoc """
   What is known of the whole project's calls: the call `sites` in the files with a current record, the
-  files still `waiting` to be compiled, and the compiled files with calls that were not recorded
-  (`unsure`).
+  files still `waiting` to be compiled, the compiled files with calls that were not recorded (`unsure`),
+  and the callees whose tag may be gone, each with what has to compile first (`late`).
   """
   @type project :: %{
           sites: [Join.site()],
           waiting: [String.t()],
-          unsure: [String.t()]
+          unsure: [String.t()],
+          late: %{String.t() => String.t()}
         }
 
   @doc false
@@ -51,8 +52,8 @@ defmodule DebtCeiling.Compiler.NewCalls do
   #   * `unset`: the calls of tags that have no ceiling yet. Nothing is new there: the first run of the
   #     rule makes their number the ceiling.
   #
-  # `project` is called only when there are new calls.
-  @spec judge([Join.site()], Baseline.t() | :missing, (-> project())) ::
+  # `project` is called with the tags of the new calls, only when there are any.
+  @spec judge([Join.site()], Baseline.t() | :missing, ([Tag.t(), ...] -> project())) ::
           %{new: [new()], known: [Join.site()], unset: [Join.site()]}
   def judge(sites, committed, project) do
     rows = if committed == :missing, do: %{}, else: committed.rows
@@ -72,7 +73,7 @@ defmodule DebtCeiling.Compiler.NewCalls do
   end
 
   defp verdicts(new, ceilings, project) do
-    project = project.()
+    project = project.(new |> Enum.map(&hd(&1).callee_tag) |> Enum.uniq())
     counted = Enum.frequencies_by(project.sites, &callee/1)
 
     for [%{callee_tag: tag} = site | _] = sites <- new do
@@ -80,12 +81,14 @@ defmodule DebtCeiling.Compiler.NewCalls do
       ceiling = Map.fetch!(ceilings, callee)
       # The tag's own row counts too.
       total = 1 + Map.get(counted, callee, 0)
-      verdict = verdict(ceiling, total, project)
+      verdict = verdict(ceiling, total, project.late[callee], project)
       %{tag: tag, sites: sites, ceiling: ceiling, verdict: verdict}
     end
   end
 
-  defp verdict(ceiling, total, %{waiting: waiting, unsure: unsure}) do
+  defp verdict(_ceiling, _total, late, _project) when late != nil, do: {:undecided, [late]}
+
+  defp verdict(ceiling, total, nil, %{waiting: waiting, unsure: unsure}) do
     cond do
       total > ceiling and waiting == [] -> {:rises, total}
       total > ceiling -> {:rises_at_least, total}

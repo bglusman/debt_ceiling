@@ -7,25 +7,57 @@ defmodule DebtCeiling.Compiler.AppTags do
   alias DebtCeiling.Tags.Tag
 
   @doc false
-  # The tags in force: the doc tags of the app's modules and of the other modules that
-  # `records` call, and
-  # the config's; with the messages about the doc tags. Modules of the project (the app and the umbrella's other apps it calls) without docs are an
-  # error: their tags would read as none, and their calls as zero.
+  # The tags in force: the doc tags of the app's modules and of the other modules that `records` call,
+  # and the config's; with the messages about the doc tags.
+  #
+  # Also returned, by callee: the tags read from an umbrella app that this one does not declare, each with
+  # its file and what to call that in a message. Such an app may be compiled later, so the tag may be gone.
+  #
+  # Modules of the project (the app and the umbrella's other apps it calls) without docs are an error:
+  # their tags would read as none, and their calls as zero. Those of an undeclared app are a warning, as
+  # an error would stop the compile that brings the docs.
   @spec read(App.t(), [Tag.t()], [Calls.t()]) ::
-          {:ok, Join.tags(), [Message.t()]} | {:error, [Message.t(), ...]}
+          {:ok, Join.tags(), %{String.t() => {String.t(), String.t()}}, [Message.t()]}
+          | {:error, [Message.t(), ...]}
   def read(app, config_tags, records) do
     own = App.modules(app)
     named = callee_modules(records) ++ Enum.map(config_tags, &module(&1.target))
-    deps = App.dep_modules(app, named -- Enum.map(own, &elem(&1, 0)))
+    deps = app |> App.dep_modules(named -- Enum.map(own, &elem(&1, 0))) |> one_each()
     beams = own ++ Enum.map(deps, fn {module, beam, _dep} -> {module, beam} end)
 
     with {:ok, index} <- Tags.index(beams, app.tags_cache),
-         [] <- no_docs(app, own, deps, MapSet.new(index.no_docs)),
+         undeclared = App.undeclared(app),
+         {[], no_docs} <- no_docs(app, own, deps, undeclared, MapSet.new(index.no_docs)),
          {:ok, tags} <- Join.tags(index, config_tags) do
-      {:ok, tags, tag_problems(app, index.tags, own)}
+      late = late(app, tags, for({module, _, dep} <- deps, dep in undeclared, do: {module, dep}))
+      {:ok, tags, late, no_docs ++ tag_problems(app, index.tags, own)}
     else
       {:error, message} -> {:error, [Messages.problem(message)]}
-      messages -> {:error, messages}
+      {errors, warnings} -> {:error, errors ++ warnings}
+    end
+  end
+
+  # A module that moved to another app stays in its old app's directory until that is compiled again.
+  defp one_each(deps) do
+    deps
+    |> Enum.group_by(&elem(&1, 0))
+    |> Enum.map(fn
+      {_module, [only]} -> only
+      {_module, [first | _] = found} -> Enum.find(found, first, &Tags.source?(elem(&1, 1)))
+    end)
+  end
+
+  # Without a file to name, the message names the app.
+  defp late(app, tags, undeclared) do
+    apps = Map.new(undeclared)
+
+    for {_target, %{source: source} = tag} <- tags,
+        source != :config,
+        name = apps[module(tag.target)],
+        into: %{} do
+      file = Join.tag_file(tag, app.root)
+      there? = file != nil and File.regular?(Path.join(app.root, file))
+      {Join.callee_name(tag.target), {file || name, if(there?, do: file, else: name)}}
     end
   end
 
@@ -35,7 +67,8 @@ defmodule DebtCeiling.Compiler.AppTags do
     end
   end
 
-  defp no_docs(app, own, deps, no_docs) do
+  # The errors and the warnings.
+  defp no_docs(app, own, deps, undeclared, no_docs) do
     own = for {module, _beam} <- own, elixir?(module), do: module
     own_missing = Enum.filter(own, &(&1 in no_docs))
     siblings = App.siblings(app)
@@ -46,13 +79,19 @@ defmodule DebtCeiling.Compiler.AppTags do
         dep in siblings and module in no_docs and elixir?(module)
       end)
       |> Enum.group_by(&elem(&1, 2), &elem(&1, 0))
-      |> Enum.map(fn {dep, modules} -> Messages.no_docs(dep, modules) end)
+      |> Enum.map(fn {dep, modules} ->
+        severity = if dep in undeclared, do: :warning, else: :error
+        %{Messages.no_docs(dep, modules) | severity: severity}
+      end)
 
-    case own_missing do
-      [] -> sibling_messages
-      ^own -> [Messages.no_docs(app.name, :all) | sibling_messages]
-      modules -> [Messages.no_docs(app.name, modules) | sibling_messages]
-    end
+    own_messages =
+      case own_missing do
+        [] -> []
+        ^own -> [Messages.no_docs(app.name, :all)]
+        modules -> [Messages.no_docs(app.name, modules)]
+      end
+
+    Enum.split_with(own_messages ++ sibling_messages, &(&1.severity == :error))
   end
 
   # An Erlang module may have no docs whatever the options.

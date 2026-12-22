@@ -297,6 +297,133 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     end
   end
 
+  # App `attic` calls app `vault`, which it does not declare and which is compiled last.
+  @last @shared <> ", deps: [{:attic, in_umbrella: true}, {:front, in_umbrella: true}]"
+  @attic """
+  defmodule Attic do
+    @compile {:no_warn_undefined, [Old, Vault]}
+    def run, do: Old.go()
+  end
+  """
+
+  describe "a strict tag of an app that is not declared, compiled later" do
+    @old """
+    defmodule Old do
+      @doc debt: [strict: true, reason: "old"]
+      def go, do: :ok
+    end
+    """
+
+    @old_untagged String.replace(@old, ~r/  @doc.*\n/, "")
+    @old_new "debt: Attic.run/0 now calls Old.go/0 (old).\n  "
+
+    setup %{tmp_dir: dir} do
+      umbrella(dir, %{
+        "apps/attic/mix.exs" => mix_exs(:attic, @shared),
+        "apps/attic/lib/attic.ex" => @attic,
+        "apps/vault/mix.exs" => mix_exs(:vault, @last),
+        "apps/vault/lib/old.ex" => @old
+      })
+
+      baseline(dir, [
+        {@tag_row, 1},
+        {@front_row, 1},
+        {["apps/vault/lib/old.ex", "(tag)", "Old.go/0"], 1}
+      ])
+
+      assert {0, _, _} = compile(dir)
+      raised = @old_new <> "This raises its ceiling 1 -> 2."
+      assert {1, [^raised, _failed], _} = compile(dir, ["--warnings-as-errors"])
+      %{raised: raised}
+    end
+
+    test "is undecided while its file changed, and gone with the tag", %{tmp_dir: dir} do
+      write(dir, %{"apps/vault/lib/old.ex" => @old_untagged})
+
+      undecided =
+        @old_new <>
+          "Whether this raises its ceiling of 1 is not decided until apps/vault/lib/old.ex compiles."
+
+      assert {0, [^undecided], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [], _} = compile(dir, ["--warnings-as-errors"])
+    end
+
+    test "still fails when its file changed and kept the tag", %{tmp_dir: dir, raised: raised} do
+      write(dir, %{"apps/vault/lib/old.ex" => "# Changed.\n" <> @old})
+
+      assert {1, [@old_new <> "Whether" <> _, ^raised, _failed], _} =
+               compile(dir, ["--warnings-as-errors"])
+
+      assert {1, [^raised, _failed], _} = compile(dir, ["--warnings-as-errors"])
+    end
+
+    test "is undecided when its file is gone", %{tmp_dir: dir} do
+      File.rm!(Path.join(dir, "apps/vault/lib/old.ex"))
+      write(dir, %{"apps/vault/lib/new.ex" => "defmodule New do\nend\n"})
+
+      undecided =
+        @old_new <>
+          "Whether this raises its ceiling of 1 is not decided until vault compiles."
+
+      assert {0, [^undecided], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [], _} = compile(dir, ["--warnings-as-errors"])
+    end
+
+    test "is not read from there when the module moved to another app", %{tmp_dir: dir} do
+      File.rm!(Path.join(dir, "apps/vault/lib/old.ex"))
+
+      write(dir, %{
+        "apps/attic/lib/attic.ex" => "defmodule Attic do\nend\n",
+        "apps/back/lib/old.ex" => @old_untagged,
+        "apps/front/lib/run.ex" => String.replace(@attic, "Attic", "Front.Run"),
+        "apps/vault/lib/new.ex" => "defmodule New do\nend\n"
+      })
+
+      # Elixir warns that the module is defined twice.
+      assert {0, [], _} = compile(Path.join(dir, "apps/back"))
+      assert {0, [], _} = compile(dir, ["--warnings-as-errors"])
+    end
+
+    test "is not read from there when the module moved to an app not declared either", %{
+      tmp_dir: dir
+    } do
+      File.rm!(Path.join(dir, "apps/vault/lib/old.ex"))
+
+      write(dir, %{
+        "apps/vault/lib/new.ex" => "defmodule New do\nend\n",
+        "apps/well/mix.exs" => mix_exs(:well, @shared),
+        "apps/well/lib/old.ex" => @old_untagged
+      })
+
+      # Both apps have the module now.
+      assert {0, [], _} = compile(Path.join(dir, "apps/well"))
+      assert File.exists?(Path.join(dir, "_build/dev/lib/vault/ebin/Elixir.Old.beam"))
+      assert {0, [], _} = compile(Path.join(dir, "apps/attic"), ["--warnings-as-errors"])
+    end
+  end
+
+  test "missing docs of an app that is not declared fail that app only", %{tmp_dir: dir} do
+    files = fn options ->
+      %{
+        "apps/attic/mix.exs" => mix_exs(:attic, @shared),
+        "apps/attic/lib/attic.ex" => String.replace(@attic, "Old.go", "Vault.go"),
+        "apps/vault/mix.exs" => mix_exs(:vault, @last, options),
+        "apps/vault/lib/vault.ex" => "defmodule Vault do\n  def go, do: :ok\nend\n"
+      }
+    end
+
+    umbrella(dir, files.(", docs: false"))
+    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    assert {1, _, _} = compile(dir)
+    disabled = "debt: docs are disabled for vault; debt tags cannot be read"
+    assert {1, ["debt: docs are missing for Vault in vault; " <> _, ^disabled], _} = compile(dir)
+
+    # Fixed: the earlier app does not stop the compile that brings the docs.
+    write(dir, files.(""))
+    assert {0, ["debt: docs are missing for Vault in vault; " <> _], _} = compile(dir)
+    assert {0, [], _} = compile(dir)
+  end
+
   test "a call into an app that the calling app does not declare is found", %{tmp_dir: dir} do
     umbrella(dir, %{"apps/front/mix.exs" => mix_exs(:front, @shared)})
     # The undeclared app may be compiled later, so the first compile may not see its tags.

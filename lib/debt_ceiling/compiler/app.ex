@@ -105,18 +105,26 @@ defmodule DebtCeiling.Compiler.App do
 
   @doc false
   # Those of `modules` that belong to the app's dependencies or to another app of the umbrella, declared
-  # as a dependency or not, each with its `.beam` file and that app's name. Elixir's and Erlang's own
-  # modules are in none.
+  # as a dependency or not, each with its `.beam` file and that app's name, the declared ones first.
+  # Elixir's and Erlang's own modules are in none.
   @spec dep_modules(t(), [module()]) :: [{module(), Path.t(), String.t()}]
   def dep_modules(%__MODULE__{} = app, modules) do
     wanted = MapSet.new(modules, &Atom.to_string/1)
     lib = Path.join(Mix.Project.build_path(), "lib")
-    deps = for {dep, _path} <- Mix.Project.deps_paths(), do: to_string(dep)
 
-    for dep <- Enum.sort(Enum.uniq(deps ++ siblings(app))),
+    for dep <- declared() ++ undeclared(app),
         {module, beam} <- beams(Path.join([lib, dep, "ebin"]), &(&1 in wanted)),
         do: {module, beam, dep}
   end
+
+  defp declared,
+    do: Enum.sort(for {dep, _path} <- Mix.Project.deps_paths(), do: to_string(dep))
+
+  @doc false
+  # The other apps of the umbrella that are not dependencies of this one, so that Mix may compile them
+  # after it: what their compiled modules say may be out of date.
+  @spec undeclared(t()) :: [String.t()]
+  def undeclared(%__MODULE__{} = app), do: siblings(app) -- declared()
 
   defp beams(ebin, wanted?) do
     ebin = Path.expand(ebin)

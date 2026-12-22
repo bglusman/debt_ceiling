@@ -63,6 +63,7 @@ defmodule DebtCeiling.Compiler.AppTest do
 
     app = app(root, ["apps/a/lib"])
     assert App.siblings(app) == ["ab"]
+    assert App.undeclared(app) == ["ab"]
 
     manifest = Path.join(root, "manifests/a.manifest")
     File.mkdir_p!(Path.dirname(manifest))
