@@ -57,8 +57,8 @@ defmodule DebtCeiling.Compiler.Check do
     }
 
     case read_tags(context) do
-      {:ok, doc_tags, tag_messages} ->
-        judged = judge(context, Join.tags(doc_tags, config.debt_tags))
+      {:ok, tags, tag_messages} ->
+        judged = judge(context, tags)
 
         messages =
           unrecorded(stale) ++ tag_messages ++ private_tags(result.files) ++ judged.messages
@@ -139,17 +139,19 @@ defmodule DebtCeiling.Compiler.Check do
         do: Messages.private_tag(file, line, name)
   end
 
-  # The doc tags of the app's modules and of the dependencies' modules it calls, with the messages
-  # about them. Modules of the project (the app and the umbrella apps it calls) without docs are an
+  # The tags in force: the doc tags of the app's modules and of the dependencies' modules it calls, and
+  # the config's; with the messages about the doc tags. Modules of the project (the app and the umbrella apps it calls) without docs are an
   # error: their tags would read as none, and their calls as zero.
-  defp read_tags(%{app: app} = context) do
+  defp read_tags(%{app: app, config: config} = context) do
     own = App.modules(app)
-    deps = App.dep_modules(app, callee_modules(context.records) -- Enum.map(own, &elem(&1, 0)))
+    named = callee_modules(context.records) ++ Enum.map(config.debt_tags, &module(&1.target))
+    deps = App.dep_modules(app, named -- Enum.map(own, &elem(&1, 0)))
     beams = own ++ Enum.map(deps, fn {module, beam, _dep} -> {module, beam} end)
 
-    with {:ok, tags, no_docs} <- Tags.index(beams, app.tags_cache),
-         [] <- no_docs(app, own, deps, MapSet.new(no_docs)) do
-      {:ok, tags, tag_problems(app, tags, own)}
+    with {:ok, index} <- Tags.index(beams, app.tags_cache),
+         [] <- no_docs(app, own, deps, MapSet.new(index.no_docs)),
+         {:ok, tags} <- Join.tags(index, config.debt_tags) do
+      {:ok, tags, tag_problems(app, index.tags, own)}
     else
       {:error, message} -> {:error, [Messages.problem(message)]}
       messages -> {:error, messages}
@@ -185,22 +187,16 @@ defmodule DebtCeiling.Compiler.Check do
   # An Erlang module may have no docs whatever the options.
   defp elixir?(module), do: String.starts_with?(Atom.to_string(module), "Elixir.")
 
-  # A function with default arguments has a tag for each arity; it is reported once.
   defp tag_problems(app, tags, own) do
     own = MapSet.new(own, &elem(&1, 0))
 
     for({_target, %{problems: [_ | _]} = tag} <- tags, module(tag.target) in own, do: tag)
-    |> Enum.sort_by(&{&1.file, &1.line, &1.target}, :desc)
-    |> Enum.uniq_by(&{&1.file, &1.line, name(&1.target)})
-    |> Enum.reverse()
+    |> Enum.sort_by(&{&1.file, &1.line})
     |> Enum.map(&Messages.tag_problems(&1, app.root))
   end
 
   defp module({module, _fun, _arity}), do: module
   defp module(module), do: module
-
-  defp name({module, fun, _arity}), do: {module, fun}
-  defp name(module), do: module
 
   defp judge(%{app: app, rule: rule} = context, tags) do
     case Baseline.read(app.root, rule.name) do

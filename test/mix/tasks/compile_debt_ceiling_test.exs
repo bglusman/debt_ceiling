@@ -187,6 +187,71 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
     end
   end
 
+  describe "a function with default arguments" do
+    @optional """
+    defmodule Shop.Pricing do
+      @doc debt: [reason: "v1"]
+      def compute(a, b \\\\ 1), do: a * b
+      def quote(a, b \\\\ 1), do: a * b
+    end
+    """
+
+    @both """
+    defmodule Shop.Orders do
+      def one(x), do: Shop.Pricing.compute(x)
+      def two(x), do: Shop.Pricing.compute(x, 2)
+    end
+    """
+
+    test "has one ceiling, whatever arity its calls use", %{tmp_dir: dir} do
+      shop(dir, %{"lib/pricing.ex" => @optional, "lib/orders.ex" => @both})
+
+      assert {0, ["debt: Shop.Pricing.compute/2 is tagged" <> rest], _} = compile(dir)
+      assert rest =~ "2 call sites in shop."
+
+      one = ["lib/orders.ex", "Shop.Orders.one/1", "Shop.Pricing.compute/2"]
+      baseline(dir, [{@tag_row, 1}, {one, 1}])
+
+      assert {0, [line], _} = compile(dir)
+      assert line =~ "debt: Shop.Orders.two/1 now calls Shop.Pricing.compute/2 (v1)."
+      assert line =~ "This raises its ceiling 2 -> 3."
+
+      # The same call with one more argument is the same debt.
+      write(dir, %{
+        "lib/orders.ex" => """
+        defmodule Shop.Orders do
+          def one(x), do: Shop.Pricing.compute(x, 2)
+        end
+        """
+      })
+
+      assert {0, ["debt: 1 known call site" <> _], _} = compile(dir)
+    end
+
+    test "is tagged whole by a config tag on any arity it accepts, once", %{tmp_dir: dir} do
+      config = fn tags -> %{".debt_ceiling.exs" => "[debt_tags: [#{tags}]]"} end
+      both = String.replace(@both, "compute", "quote")
+      shop(dir, %{"lib/pricing.ex" => @optional, "lib/orders.ex" => both})
+
+      write(dir, config.(~s({{Shop.Pricing, :quote, 1}, reason: "old"})))
+      assert {0, ["debt: Shop.Pricing.quote/2 is tagged as debt (old)" <> rest], _} = compile(dir)
+      assert rest =~ "2 call sites in shop."
+
+      write(
+        dir,
+        config.(
+          ~s({{Shop.Pricing, :quote, 1}, reason: "old"}, {{Shop.Pricing, :quote, 2}, reason: "x"})
+        )
+      )
+
+      assert {0, [error], _} = compile(dir)
+
+      assert error ==
+               "debt: debt_tags[1] (Shop.Pricing.quote/2) and debt_tags[0] (Shop.Pricing.quote/1) " <>
+                 "tag the same function: Shop.Pricing.quote/2 has default arguments"
+    end
+  end
+
   describe "failing a compile" do
     test "a strict tag's new call fails it with --warnings-as-errors only", %{tmp_dir: dir} do
       shop(dir, %{"lib/pricing.ex" => strict(@pricing), "lib/orders.ex" => with_new_call()})

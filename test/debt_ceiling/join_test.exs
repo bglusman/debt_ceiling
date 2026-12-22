@@ -15,6 +15,15 @@ defmodule DebtCeiling.JoinTest do
 
   defp tags(targets), do: Map.new(targets, &{&1, %Tag{target: &1, reason: "r"}})
 
+  defp fun(name, arities, fields \\ []) do
+    struct!(%Tag{target: {Old, name, arities.last}, arities: arities, reason: "r"}, fields)
+  end
+
+  defp index(tags, optional \\ %{}),
+    do: %{tags: Map.new(tags, &{&1.target, &1}), optional: optional, no_docs: []}
+
+  defp optional(name, arities), do: Map.new(arities, &{{Old, name, &1}, arities})
+
   defp found(records, tags, opts \\ []) do
     for site <- Join.call_sites(records, tags, opts),
         do: {site.file, site.line, site.caller, site.callee_tag.target}
@@ -130,11 +139,68 @@ defmodule DebtCeiling.JoinTest do
     end
   end
 
-  test "tags/2: the config's tag wins over the docs' for the same target" do
-    doc = %{tags([Old, {Old, :go, 1}]) | Old => %Tag{target: Old, reason: "docs"}}
-    config = %Tag{target: Old, reason: "config", source: :config}
+  describe "tags/2" do
+    test "a tag is found at every arity its function accepts" do
+      tag = fun(:go, 1..3)
 
-    assert %{Old => ^config, {Old, :go, 1} => %Tag{reason: "r"}} = Join.tags(doc, [config])
+      assert Join.tags(index([tag, %Tag{target: Old, reason: "r"}]), []) ==
+               {:ok,
+                %{
+                  {Old, :go, 1} => tag,
+                  {Old, :go, 2} => tag,
+                  {Old, :go, 3} => tag,
+                  Old => %Tag{target: Old, reason: "r"}
+                }}
+    end
+
+    test "calls of any accepted arity are one callee, named at the full arity" do
+      {:ok, tags} = Join.tags(index([fun(:go, 1..2)]), [])
+
+      records = [
+        record("lib/a.ex", [
+          call({A, :run, 0}, {Old, :go, 1}, 3),
+          call({A, :run, 0}, {Old, :go, 2}, 4)
+        ])
+      ]
+
+      assert [key, key] = Enum.map(Join.call_sites(records, tags), &Join.site_key/1)
+      assert key == ["lib/a.ex", "A.run/0", "Old.go/2"]
+    end
+
+    test "the config's tag wins over the docs' for the same module or function" do
+      doc = [%Tag{target: Old, reason: "docs"}, fun(:go, 1..2, reason: "docs")]
+      module = %Tag{target: Old, reason: "config", source: :config}
+
+      # Written at an arity the function accepts, not its full one.
+      function = fun(:go, 1..1, reason: "config", source: :config)
+
+      assert {:ok, tags} = Join.tags(index(doc, optional(:go, 1..2)), [module, function])
+      assert Map.keys(tags) |> Enum.sort() == Enum.sort([Old, {Old, :go, 1}, {Old, :go, 2}])
+      assert Enum.all?(tags, fn {_target, tag} -> tag.reason == "config" end)
+      assert %Tag{target: {Old, :go, 2}, arities: 1..2} = tags[{Old, :go, 1}]
+    end
+
+    test "a config tag on a function that is not in the docs is used as written" do
+      tag = fun(:go, 1..1, source: :config)
+      assert Join.tags(index([]), [tag]) == {:ok, %{{Old, :go, 1} => tag}}
+    end
+
+    test "two config tags of one function are an error naming both entries" do
+      config = [
+        fun(:stop, 0..0, source: :config),
+        fun(:go, 1..1, source: :config),
+        fun(:go, 3..3, source: :config)
+      ]
+
+      assert Join.tags(index([], optional(:go, 1..3)), config) ==
+               {:error,
+                "debt_tags[2] (Old.go/3) and debt_tags[1] (Old.go/1) tag the same function: " <>
+                  "Old.go/3 has default arguments"}
+
+      # Without defaults they are two functions.
+      assert {:ok, tags} = Join.tags(index([]), config)
+      assert map_size(tags) == 3
+    end
   end
 
   describe "keys" do

@@ -301,7 +301,9 @@ def compute(product, market), do: ...
 
 `@moduledoc debt: [...]` tags a module, and `debt_tags:` in `.debt_ceiling.exs` tags code the project
 cannot edit, such as `debt_tags: [{HTTPoison, reason: "use Req"}]`. When both tag the same function or
-module, the config's tag is used.
+module, the config's tag is used. A function with default arguments is one function with one ceiling:
+with `def compute(a, b \\ 1)`, calls of `compute/1` and `compute/2` both count for `compute/2`, and a config
+tag may name either.
 
 The `:debt_ceiling` compiler, with the `DebtCeiling.Tracer` tracer, warns when code starts to call it:
 

@@ -160,6 +160,7 @@ defmodule DebtCeiling.TagsTest do
 
       assert by_target(tags)[{Funs, :compute, 2}] == %Tag{
                target: {Funs, :compute, 2},
+               arities: 2..2,
                reason: "pricing v1",
                instead: "MyApp.Pricing.quote/2",
                until: ~D[2027-06-30],
@@ -172,18 +173,15 @@ defmodule DebtCeiling.TagsTest do
              }
     end
 
-    test "a function with default arguments has a tag for every arity it accepts",
+    test "a function with default arguments has one tag, with every arity it accepts",
          %{tmp_dir: dir} do
       compile!(dir)
       {:ok, tags} = Tags.from_docs(Funs)
-      tags = by_target(tags)
 
-      for arity <- 1..3 do
-        assert %Tag{reason: "defaults", line: line} = tags[{Funs, :defaults, arity}]
-        assert line == line_of("funs.ex", "def defaults(")
-      end
+      assert [%Tag{target: {Funs, :defaults, 3}, arities: 1..3, reason: "defaults", line: line}] =
+               Enum.filter(tags, &match?({Funs, :defaults, _}, &1.target))
 
-      refute Map.has_key?(tags, {Funs, :defaults, 0})
+      assert line == line_of("funs.ex", "def defaults(")
     end
 
     test "@doc false keeps the tag, given before or after it", %{tmp_dir: dir} do
@@ -216,8 +214,6 @@ defmodule DebtCeiling.TagsTest do
       assert tags |> Enum.map(& &1.target) |> Enum.sort() ==
                Enum.sort([
                  {Funs, :compute, 2},
-                 {Funs, :defaults, 1},
-                 {Funs, :defaults, 2},
                  {Funs, :defaults, 3},
                  {Funs, :hidden_first, 0},
                  {Funs, :hidden_last, 0},
@@ -311,6 +307,7 @@ defmodule DebtCeiling.TagsTest do
                   },
                   %Tag{
                     target: {Jason, :decode!, 1},
+                    arities: 1..1,
                     reason: "use MyApp.JSON.decode!/1",
                     on_due: :fail,
                     source: :config,
@@ -401,14 +398,20 @@ defmodule DebtCeiling.TagsTest do
       beams = compile!(dir)
       cache = Path.join(dir, "cache/tags.etf")
 
-      assert {:ok, index, []} = Tags.index(Enum.to_list(beams), cache)
+      assert {:ok, %{tags: index, no_docs: []} = whole} = Tags.index(Enum.to_list(beams), cache)
 
       assert %Tag{reason: "pricing v1"} = index[{Funs, :compute, 2}]
-      assert %Tag{reason: "defaults"} = index[{Funs, :defaults, 1}]
+      assert %Tag{reason: "defaults"} = index[{Funs, :defaults, 3}]
       assert %Tag{reason: "legacy adapter", source: :moduledoc} = index[Legacy]
       assert %Tag{reason: "hidden module, false last"} = index[HiddenLast]
       refute Map.has_key?(index, Plain)
-      assert map_size(index) == 13
+      assert map_size(index) == 11
+
+      # Tagged or not, a function with default arguments is found at any arity it accepts.
+      assert whole.optional ==
+               Map.new(1..3, &{{Funs, :defaults, &1}, 1..3})
+               |> Map.merge(Map.new(0..1, &{{Plain, :optional, &1}, 0..1}))
+
       assert File.regular?(cache)
     end
 
@@ -416,10 +419,10 @@ defmodule DebtCeiling.TagsTest do
       beams = compile!(dir)
       age!(beams)
       cache = Path.join(dir, "tags.etf")
-      {:ok, first, []} = Tags.index(Enum.to_list(beams), cache)
+      {:ok, first} = Tags.index(Enum.to_list(beams), cache)
 
       spoil!(beams[Funs])
-      assert Tags.index(Enum.to_list(beams), cache) == {:ok, first, []}
+      assert Tags.index(Enum.to_list(beams), cache) == {:ok, first}
     end
 
     test "a beam with a new mtime is read again, the others come from the cache",
@@ -427,12 +430,12 @@ defmodule DebtCeiling.TagsTest do
       beams = compile!(dir)
       age!(beams)
       cache = Path.join(dir, "tags.etf")
-      {:ok, first, []} = Tags.index(Enum.to_list(beams), cache)
+      {:ok, first} = Tags.index(Enum.to_list(beams), cache)
 
       # Legacy is spoiled but unchanged in size and mtime, so it must come from the cache.
       spoil!(beams[Legacy])
       File.touch!(beams[Funs], System.os_time(:second) - 5)
-      assert Tags.index(Enum.to_list(beams), cache) == {:ok, first, []}
+      assert Tags.index(Enum.to_list(beams), cache) == {:ok, first}
 
       spoil!(beams[Funs])
       File.touch!(beams[Funs], System.os_time(:second) - 3)
@@ -445,7 +448,7 @@ defmodule DebtCeiling.TagsTest do
       File.touch!(beams[Funs], System.os_time(:second) + 60)
       age!(Map.delete(beams, Funs))
       cache = Path.join(dir, "tags.etf")
-      {:ok, _index, []} = Tags.index(Enum.to_list(beams), cache)
+      {:ok, _index} = Tags.index(Enum.to_list(beams), cache)
 
       spoil!(beams[Funs])
       assert {:error, message} = Tags.index(Enum.to_list(beams), cache)
@@ -456,18 +459,18 @@ defmodule DebtCeiling.TagsTest do
       beams = compile!(dir)
       age!(beams)
       cache = Path.join(dir, "tags.etf")
-      {:ok, first, []} = Tags.index(Enum.to_list(beams), cache)
+      {:ok, first} = Tags.index(Enum.to_list(beams), cache)
 
       old = System.os_time(:second) - 100
       File.touch!(cache, old)
       content = File.read!(cache)
 
-      assert Tags.index(Enum.to_list(beams), cache) == {:ok, first, []}
+      assert Tags.index(Enum.to_list(beams), cache) == {:ok, first}
       assert File.stat!(cache, time: :posix).mtime == old
       assert File.read!(cache) == content
 
       # A call that drops a module changes what is kept, so it writes.
-      {:ok, _index, []} = Tags.index([{Legacy, beams[Legacy]}], cache)
+      {:ok, _index} = Tags.index([{Legacy, beams[Legacy]}], cache)
       assert File.stat!(cache, time: :posix).mtime != old
     end
 
@@ -476,13 +479,13 @@ defmodule DebtCeiling.TagsTest do
       cache = Path.join(dir, "tags.etf")
       also = "also declared at #{Path.join(@fixture, "legacy.ex")}:1"
 
-      assert {:ok, index, []} =
+      assert {:ok, %{tags: index}} =
                Tags.index([{Legacy, beams[Legacy]}, {Legacy, beams[Legacy]}], cache)
 
       assert %Tag{reason: "legacy adapter", problems: [^also]} =
                index[Legacy]
 
-      assert {:ok, index, []} = Tags.index([{Funs, beams[Funs]}, {Funs, beams[Funs]}], cache)
+      assert {:ok, %{tags: index}} = Tags.index([{Funs, beams[Funs]}, {Funs, beams[Funs]}], cache)
 
       assert %Tag{problems: ["also declared at " <> _]} = index[{Funs, :compute, 2}]
       assert %Tag{problems: problems} = index[{Funs, :typo, 0}]
@@ -494,32 +497,41 @@ defmodule DebtCeiling.TagsTest do
       age!(beams)
       cache = Path.join(dir, "tags.etf")
 
-      assert Tags.index(Enum.to_list(beams), cache) == {:ok, %{}, [Plain]}
+      assert Tags.index(Enum.to_list(beams), cache) ==
+               {:ok, %{tags: %{}, optional: %{}, no_docs: [Plain]}}
+
       spoil!(beams[Plain])
-      assert Tags.index(Enum.to_list(beams), cache) == {:ok, %{}, [Plain]}
+
+      assert Tags.index(Enum.to_list(beams), cache) ==
+               {:ok, %{tags: %{}, optional: %{}, no_docs: [Plain]}}
 
       assert Tags.index([{Plain, beams[Plain]}, {Plain, beams[Plain]}], cache) ==
-               {:ok, %{}, [Plain]}
+               {:ok, %{tags: %{}, optional: %{}, no_docs: [Plain]}}
     end
 
     test "a corrupt or foreign cache file is ignored and rewritten", %{tmp_dir: dir} do
       beams = compile!(dir)
       age!(beams)
       cache = Path.join(dir, "tags.etf")
-      {:ok, expected, []} = Tags.index(Enum.to_list(beams), cache)
+      {:ok, expected} = Tags.index(Enum.to_list(beams), cache)
       version = Mix.Project.config()[:version]
 
       for content <- [
             "not etf",
             :erlang.term_to_binary(:other),
             :erlang.term_to_binary({:debt_ceiling_tags, 999, version, %{}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 1, "0.0.0-other", %{}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 1, version, %{{"x", 1, 2} => :bad}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 1, version, %{{"x", 1, 2} => [:bad]}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 1, version, [:not_a_map]})
+            :erlang.term_to_binary({:debt_ceiling_tags, 2, "0.0.0-other", %{}}),
+            :erlang.term_to_binary({:debt_ceiling_tags, 2, version, %{{"x", 1, 2} => :bad}}),
+            :erlang.term_to_binary(
+              {:debt_ceiling_tags, 2, version, %{{"x", 1, 2} => {[:bad], %{}}}}
+            ),
+            :erlang.term_to_binary(
+              {:debt_ceiling_tags, 2, version, %{{"x", 1, 2} => {[], :bad}}}
+            ),
+            :erlang.term_to_binary({:debt_ceiling_tags, 2, version, [:not_a_map]})
           ] do
         File.write!(cache, content)
-        assert Tags.index(Enum.to_list(beams), cache) == {:ok, expected, []}
+        assert Tags.index(Enum.to_list(beams), cache) == {:ok, expected}
         assert File.read!(cache) != content
       end
     end
@@ -529,7 +541,7 @@ defmodule DebtCeiling.TagsTest do
       cache = Path.join(dir, "tags.etf")
       File.write!(cache, "not etf")
 
-      {:ok, _index, []} = Tags.index(Enum.to_list(beams), cache)
+      {:ok, _index} = Tags.index(Enum.to_list(beams), cache)
       assert File.read!(cache) != "not etf"
     end
 
@@ -537,8 +549,8 @@ defmodule DebtCeiling.TagsTest do
       beams = compile!(dir)
       age!(beams)
       cache = Path.join(dir, "tags.etf")
-      {:ok, _index, []} = Tags.index(Enum.to_list(beams), cache)
-      {:ok, index, []} = Tags.index([{Legacy, beams[Legacy]}], cache)
+      {:ok, _index} = Tags.index(Enum.to_list(beams), cache)
+      {:ok, %{tags: index}} = Tags.index([{Legacy, beams[Legacy]}], cache)
       assert Map.keys(index) == [Legacy]
 
       spoil!(beams[Funs])
@@ -550,7 +562,10 @@ defmodule DebtCeiling.TagsTest do
       blocker = Path.join(dir, "blocker")
       File.write!(blocker, "a file, not a directory")
 
-      assert {:ok, %{}, []} = Tags.index([{Plain, beams[Plain]}], Path.join(blocker, "tags.etf"))
+      assert {:ok, %{tags: tags}} =
+               Tags.index([{Plain, beams[Plain]}], Path.join(blocker, "tags.etf"))
+
+      assert tags == %{}
     end
 
     test "a missing or unreadable beam is an error naming it", %{tmp_dir: dir} do

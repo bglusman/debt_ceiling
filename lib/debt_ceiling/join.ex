@@ -10,10 +10,11 @@ defmodule DebtCeiling.Join do
   # also the group each ceiling is for (`group_column/0`). Each tag has a row of its own as well, with
   # `(tag)` in the caller's column, so a tag nobody calls still has a ceiling.
 
-  alias DebtCeiling.{Baseline, Calls}
+  alias DebtCeiling.{Baseline, Calls, Tags}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Tags.Tag
 
+  @typedoc "The tags by what they match: a module, or a function at each arity it accepts."
   @type tags :: %{Tag.target() => Tag.t()}
 
   @typedoc """
@@ -34,10 +35,63 @@ defmodule DebtCeiling.Join do
   @group_column 2
 
   @doc false
-  # The tags in force: those read from docs, and those of the config. For a target tagged by both,
-  # the config's wins, as the project wrote it on purpose for code that may not be its own.
-  @spec tags(tags(), [Tag.t()]) :: tags()
-  def tags(doc_tags, config_tags), do: Map.merge(doc_tags, Map.new(config_tags, &{&1.target, &1}))
+  # The tags in force, those read from docs (`DebtCeiling.Tags.index/2`) and those of the config, at
+  # every arity their functions accept. For a module or function tagged by both, the config's wins, as
+  # the project wrote it on purpose for code that may not be its own.
+  #
+  # A config tag on any accepted arity is a tag of the whole function, so two of them may turn out to be
+  # one function: an error, as is the same target given twice. A function that is not in the docs is
+  # taken as written.
+  @spec tags(Tags.index(), [Tag.t()]) :: {:ok, tags()} | {:error, String.t()}
+  def tags(%{tags: doc_tags, optional: optional}, config_tags) do
+    with {:ok, config_tags} <- whole_functions(config_tags, optional) do
+      {:ok, Map.merge(at_every_arity(Map.values(doc_tags)), at_every_arity(config_tags))}
+    end
+  end
+
+  # `config_tags` are in the order of the config's entries.
+  defp whole_functions(config_tags, optional) do
+    config_tags
+    |> Enum.with_index()
+    |> Enum.reduce_while({[], %{}}, fn {written, index}, {tags, seen} ->
+      %{target: target} = tag = whole_function(written, optional)
+      name = "debt_tags[#{index}] (#{callee_name(written.target)})"
+
+      case seen do
+        %{^target => other} ->
+          {:halt,
+           {:error,
+            "#{name} and #{other} tag the same function: #{callee_name(target)} has default " <>
+              "arguments"}}
+
+        _ ->
+          {:cont, {[tag | tags], Map.put(seen, target, name)}}
+      end
+    end)
+    |> case do
+      {:error, _} = error -> error
+      {tags, _seen} -> {:ok, tags}
+    end
+  end
+
+  defp whole_function(%Tag{target: target} = tag, optional) do
+    case {target, optional[target]} do
+      {{module, fun, _arity}, _first..last//_ = arities} ->
+        %{tag | target: {module, fun, last}, arities: arities}
+
+      _ ->
+        tag
+    end
+  end
+
+  defp at_every_arity(tags) do
+    for tag <- tags, target <- accepted(tag), into: %{}, do: {target, tag}
+  end
+
+  defp accepted(%Tag{target: {module, fun, _arity}, arities: %Range{} = arities}),
+    do: Enum.map(arities, &{module, fun, &1})
+
+  defp accepted(%Tag{target: target}), do: [target]
 
   @doc false
   # The calls of tagged code in `records`, by file and line.

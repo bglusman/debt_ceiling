@@ -11,7 +11,8 @@ defmodule DebtCeiling.Tags do
   (a boolean, default `false`) and `on_due` (`:warn`, the default, or `:fail`). Unknown keys and a
   missing `reason` are reported. A tag read from docs keeps its problems; in config they are errors.
 
-  A function with default arguments is tagged at every arity it accepts.
+  A function with default arguments has one tag: calls of any arity it accepts are calls of that one
+  function, named at its full arity. A config tag may give any of those arities.
 
   When the config tags what a doc tag already does, the config's tag is used. A config tag on `Kernel`,
   `Kernel.SpecialForms`, `Module` or one of the compiler's own `:elixir_*` modules is an error: calls
@@ -23,6 +24,9 @@ defmodule DebtCeiling.Tags do
     One debt tag.
 
     `target` is `{module, name, arity}` for a function or macro and the module for a module tag.
+    `arities` are the arities a function accepts, of which `target` has the highest: `1..2` for
+    `def f(a, b \\\\ 1)`. It is nil for a module tag, and the arity as written for a config tag, whose
+    function has not been looked up.
     `source` says where it was declared; `file` is the source file a doc tag was compiled from (as the
     compiler recorded it) or `".debt_ceiling.exs"` for a config tag, and `line` the line of the `def` or
     `defmodule` (on Elixir 1.17, of the function's first `@doc`; nil for a config tag). `problems` lists what is wrong with the tag's keys; a key with
@@ -32,6 +36,7 @@ defmodule DebtCeiling.Tags do
     @enforce_keys [:target]
     defstruct [
       :target,
+      :arities,
       :reason,
       :instead,
       :until,
@@ -47,6 +52,7 @@ defmodule DebtCeiling.Tags do
 
     @type t :: %__MODULE__{
             target: target(),
+            arities: Range.t() | nil,
             reason: String.t() | nil,
             instead: String.t() | nil,
             until: Date.t() | nil,
@@ -133,7 +139,10 @@ defmodule DebtCeiling.Tags do
   not the same as having none.
   """
   @spec from_docs(module()) :: {:ok, [Tag.t()]} | {:error, :no_docs | String.t()}
-  def from_docs(module) when is_atom(module), do: read_docs(module, module, inspect(module))
+  def from_docs(module) when is_atom(module) do
+    with {:ok, {tags, _optional}} <- read_docs(module, module, inspect(module)), do: {:ok, tags}
+  end
+
   def from_docs(other), do: {:error, "expected a module, got: #{inspect(other)}"}
 
   defp read_docs(module, location, name) do
@@ -141,7 +150,8 @@ defmodule DebtCeiling.Tags do
       {:docs_v1, anno, _language, _format, _moduledoc, metadata, docs}
       when is_map(metadata) and is_list(docs) ->
         file = source_path(metadata, location)
-        {:ok, module_tag(module, anno, metadata, file) ++ function_tags(module, docs, file)}
+        tags = module_tag(module, anno, metadata, file) ++ function_tags(module, docs, file)
+        {:ok, {tags, optional(module, docs)}}
 
       {:error, :chunk_not_found} ->
         {:error, :no_docs}
@@ -183,23 +193,39 @@ defmodule DebtCeiling.Tags do
   defp path_string(_path), do: nil
 
   defp module_tag(module, anno, %{debt: meta} = metadata, file),
-    do: [tag(module, meta, :moduledoc, file, line(metadata, anno))]
+    do: [tag(module, nil, meta, :moduledoc, file, line(metadata, anno))]
 
   defp module_tag(_module, _anno, _metadata, _file), do: []
 
   defp function_tags(module, docs, file) do
-    for {{kind, name, arity}, anno, _signature, _doc, %{debt: meta} = metadata} <- docs,
-        kind in [:function, :macro] and is_atom(name) and is_integer(arity),
-        accepted <- arities(arity, metadata) do
-      tag({module, name, accepted}, meta, :doc, file, line(metadata, anno))
+    for {name, arity, anno, %{debt: meta} = metadata} <- functions(docs) do
+      arities = arities(arity, metadata)
+      tag({module, name, arity}, arities, meta, :doc, file, line(metadata, anno))
     end
+  end
+
+  # The functions with default arguments, tagged or not, at every arity they accept: a config tag may
+  # name any of them.
+  defp optional(module, docs) do
+    for {name, arity, _anno, metadata} <- functions(docs),
+        first..last//_ = arities <- [arities(arity, metadata)],
+        first < last,
+        accepted <- arities,
+        into: %{},
+        do: {{module, name, accepted}, arities}
+  end
+
+  defp functions(docs) do
+    for {{kind, name, arity}, anno, _signature, _doc, metadata} <- docs,
+        kind in [:function, :macro] and is_atom(name) and is_integer(arity),
+        do: {name, arity, anno, metadata}
   end
 
   # `def f(a, b \\ 1)` is documented once, at its full arity, with `defaults: 1`.
   defp arities(arity, %{defaults: n}) when is_integer(n) and n in 1..arity//1,
     do: (arity - n)..arity
 
-  defp arities(arity, _metadata), do: [arity]
+  defp arities(arity, _metadata), do: arity..arity
 
   # `source_annos` (new in Elixir 1.18) holds the `def` line; the doc's own anno can be an earlier `@doc`
   # line.
@@ -210,12 +236,20 @@ defmodule DebtCeiling.Tags do
   defp line(_metadata, {line, _column}) when is_integer(line) and line > 0, do: line
   defp line(_metadata, _anno), do: nil
 
-  defp tag(target, meta, source, file, line) do
+  defp tag(target, arities, meta, source, file, line) do
     {opts, problems} = parse(meta)
 
     struct!(
       Tag,
-      opts ++ [target: target, source: source, file: file, line: line, problems: problems]
+      opts ++
+        [
+          target: target,
+          arities: arities,
+          source: source,
+          file: file,
+          line: line,
+          problems: problems
+        ]
     )
   end
 
@@ -260,7 +294,9 @@ defmodule DebtCeiling.Tags do
            "not recorded, so this tag would never count one"}
 
       true ->
-        case tag(target, meta, :config, @config_file, nil) do
+        arities = with {_module, _name, arity} <- target, do: arity..arity, else: (_ -> nil)
+
+        case tag(target, arities, meta, :config, @config_file, nil) do
           %Tag{problems: []} = tag ->
             {:ok, tag}
 
@@ -286,16 +322,28 @@ defmodule DebtCeiling.Tags do
   defp describe({module, name, arity}), do: Exception.format_mfa(module, name, arity)
   defp describe(module), do: inspect(module)
 
+  @typedoc false
+  @type index :: %{
+          tags: %{Tag.target() => Tag.t()},
+          optional: %{{module(), atom(), arity()} => Range.t()},
+          no_docs: [module()]
+        }
+
   @cache_tag :debt_ceiling_tags
-  @cache_version 1
+  @cache_version 2
   # The package's own version, fixed when it is compiled: a cache from another version may hold tags
   # of another shape.
   @package_version Mix.Project.config()[:version]
 
   @doc false
-  # For the compiler: the tags of the given modules, by target, with the modules compiled without docs.
+  # For the compiler, what the docs of the given modules say:
   #
-  # `modules` is a list of `{module, beam_path}`. Each beam's tags (or its lack of docs) are cached in
+  #   * `tags`: their tags, by target;
+  #   * `optional`: for each function with default arguments, tagged or not, the arities it accepts, by
+  #     each of its arities;
+  #   * `no_docs`: the modules compiled without docs.
+  #
+  # `modules` is a list of `{module, beam_path}`. What each beam's docs say (or its lack of them) is cached in
   # the ETF file at `cache_path`, keyed by the beam's path, size and mtime, so a beam unchanged since
   # the last call is not read again. The cache keeps only the given modules' entries; it is written
   # through a temporary file and a rename, and a cache that cannot be read or written is ignored.
@@ -306,8 +354,7 @@ defmodule DebtCeiling.Tags do
   # the first tag is kept, with the problem `also declared at <file>:<line>`.
   #
   # An unreadable beam is an error naming it.
-  @spec index([{module(), String.t()}], String.t()) ::
-          {:ok, %{Tag.target() => Tag.t()}, [module()]} | {:error, String.t()}
+  @spec index([{module(), String.t()}], String.t()) :: {:ok, index()} | {:error, String.t()}
   def index(modules, cache_path) do
     if module_list?(modules) do
       loaded = read_cache(cache_path)
@@ -329,7 +376,13 @@ defmodule DebtCeiling.Tags do
         {:ok, entries} ->
           entries = Enum.reverse(entries)
           write_cache(cache_path, entries, loaded)
-          {:ok, index_tags(entries), no_docs(entries)}
+
+          {:ok,
+           %{
+             tags: index_tags(entries),
+             optional: index_optional(entries),
+             no_docs: no_docs(entries)
+           }}
 
         error ->
           error
@@ -355,7 +408,7 @@ defmodule DebtCeiling.Tags do
 
           :error ->
             case read_docs(module, beam, beam) do
-              {:ok, tags} -> {:ok, {module, key, tags}}
+              {:ok, found} -> {:ok, {module, key, found}}
               {:error, :no_docs} -> {:ok, {module, key, {:error, :no_docs}}}
               {:error, _} = error -> error
             end
@@ -369,7 +422,9 @@ defmodule DebtCeiling.Tags do
   # Targets are expected to be unique. When two tags share one (a module given twice), the first is
   # kept and names the other in its problems, for the compiler to report.
   defp index_tags(entries) do
-    for {_module, _key, tags} when is_list(tags) <- entries, tag <- tags, reduce: %{} do
+    for {_module, _key, {tags, _optional}} when is_list(tags) <- entries,
+        tag <- tags,
+        reduce: %{} do
       index ->
         case Map.fetch(index, tag.target) do
           {:ok, kept} ->
@@ -380,6 +435,13 @@ defmodule DebtCeiling.Tags do
             Map.put(index, tag.target, tag)
         end
     end
+  end
+
+  defp index_optional(entries) do
+    for {_module, _key, {tags, optional}} when is_list(tags) <- entries,
+        {function, arities} <- optional,
+        into: %{},
+        do: {function, arities}
   end
 
   defp location(%Tag{file: nil}), do: "an unknown file"
@@ -415,7 +477,7 @@ defmodule DebtCeiling.Tags do
       {:error, :no_docs} ->
         true
 
-      tags when is_list(tags) ->
+      {tags, optional} when is_list(tags) and is_map(optional) ->
         keys = Enum.sort(Map.keys(%Tag{target: nil}))
         Enum.all?(tags, &(match?(%Tag{}, &1) and Enum.sort(Map.keys(&1)) == keys))
 
