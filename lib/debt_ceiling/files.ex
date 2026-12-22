@@ -4,10 +4,9 @@ defmodule DebtCeiling.Files do
   #
   # A rule's own `paths` replace the config's (`paths: []` selects nothing). A configured path may be a
   # directory, searched with the glob, or a single file, selected when its name matches the glob's last
-  # `/`-separated segment. The
-  # config's and the rule's `exclude` entries are combined: an entry without glob characters (`*?[{`)
-  # is a directory prefix, anything else is a glob matched against the whole path relative to the
-  # project root. Paths and excludes are normalized (`./lib`, `lib/`, `lib//x`).
+  # `/`-separated segment. The config's and the rule's `exclude` entries are combined: an entry without
+  # glob characters (`*?[{`) is a directory prefix, anything else is a glob matched against the whole
+  # path relative to the project root. Paths and excludes are normalized (`./lib`, `lib/`, `lib//x`).
 
   alias DebtCeiling.{Config, Rule}
 

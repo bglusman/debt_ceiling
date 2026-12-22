@@ -20,8 +20,8 @@ defmodule DebtCeiling.Runner do
 
   With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
   base side's baseline files whatever state its config is in), and the report lists new, removed and
-  changed rules, and rules the base config has but whose base baseline is missing. A base baseline git cannot read is a violation at the rule's tier, like a failing
-  source.
+  changed rules, and rules the base config has but whose base baseline is missing. A base baseline git
+  cannot read is a violation at the rule's tier, like a failing source.
 
   With `base:`, ledger rules compare HEAD's findings with the base side's, found by running the same
   source with HEAD's config on a temporary `git worktree` of the base commit under
