@@ -9,6 +9,8 @@ defmodule DebtCeiling.Compiler.ManifestTest do
   defp manifest do
     %Manifest{
       files: %{"lib/a.ex" => %{compiled_at: 7, private_tags: [{3, "one/1"}]}},
+      missing: %{"lib/b.ex" => 8, "lib/c.ex" => nil},
+      undecided: [["lib/a.ex", "A.run/0", "Old"]],
       diagnostics: [
         %Diagnostic{
           compiler_name: "debt_ceiling",
@@ -29,13 +31,23 @@ defmodule DebtCeiling.Compiler.ManifestTest do
 
   test "a missing, corrupt or foreign manifest reads as empty", %{tmp_dir: dir} do
     path = Path.join(dir, "my_app.manifest")
+    version = DebtCeiling.Calls.version()
+    shaped = &:erlang.term_to_binary({:debt_ceiling_manifest, version, &1})
     assert Manifest.read(path) == %Manifest{}
 
     for content <- [
           "corrupt",
           :erlang.term_to_binary(:other),
           :erlang.term_to_binary({:debt_ceiling_manifest, "0.0.0-other", manifest()}),
-          :erlang.term_to_binary({:debt_ceiling_manifest, "0.1.0", %{files: 1}})
+          :erlang.term_to_binary({:debt_ceiling_manifest, version, %{files: 1}}),
+          # The struct as another state of this version's code wrote it.
+          shaped.(Map.delete(manifest(), :missing)),
+          shaped.(Map.put(manifest(), :extra, 1)),
+          shaped.(%{manifest() | files: []}),
+          shaped.(%{manifest() | files: %{"lib/a.ex" => %{compiled_at: 7}}}),
+          shaped.(%{manifest() | missing: nil}),
+          shaped.(%{manifest() | undecided: [:key]}),
+          shaped.(%{manifest() | diagnostics: %{}})
         ] do
       File.write!(path, content)
       assert Manifest.read(path) == %Manifest{}

@@ -40,8 +40,13 @@ defmodule DebtCeiling.Compiler.Check do
   def run(%App{} = app, %Config{} = config, %Manifest{} = manifest, warnings_as_errors?) do
     {rule, tier} = rule(config)
     files = App.files(app, config, rule)
-    {records, stale} = load(app, files, manifest)
-    missing = for {file, :missing} <- stale, do: file
+    {all_records, all_stale} = load(app, App.files(app), manifest)
+    compiled = compiled(all_records, manifest)
+
+    # The files the rule does not count are only searched for tags on private functions.
+    records = Map.take(all_records, files)
+    counted = MapSet.new(files)
+    stale = for {file, _reason} = entry <- all_stale, file in counted, do: entry
     if deleted?(app, manifest), do: Calls.prune(app.root, app.calls_dir)
 
     context = %{
@@ -51,10 +56,10 @@ defmodule DebtCeiling.Compiler.Check do
       named: %{name: rule.name, tier: tier},
       files: files,
       records: records,
-      missing: missing,
+      missing: for({file, :missing} <- stale, do: file),
       unsure: for({file, reason} <- stale, reason != :incomplete, do: file),
       pending: pending(app),
-      compiled: compiled(records, manifest),
+      compiled: compiled,
       fail?: fn tag -> warnings_as_errors? and (tag.strict or config.warnings == :compiler) end
     }
 
@@ -62,9 +67,9 @@ defmodule DebtCeiling.Compiler.Check do
       messages: [],
       known: 0,
       failed: 0,
-      compiled?: context.compiled != MapSet.new(),
-      files: manifest_files(app, records, manifest, context.compiled),
-      missing: Map.new(missing, &{&1, mtime(app, &1)}),
+      compiled?: compiled != MapSet.new(),
+      files: manifest_files(app, all_records, manifest, compiled),
+      missing: for({file, :missing} <- all_stale, into: %{}, do: {file, mtime(app, file)}),
       undecided: []
     }
 

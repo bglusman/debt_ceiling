@@ -4,7 +4,8 @@ defmodule DebtCeiling.Compiler.PrivateTags do
   # metadata without a warning, so such a tag never reaches the compiled docs.
 
   @private [:defp, :defmacrop, :defguardp]
-  @public [:def, :defmacro, :defguard, :defdelegate]
+  # These start with `def` and define no function.
+  @other [:defmodule, :defprotocol, :defimpl, :defoverridable]
   @callbacks [:callback, :macrocallback]
 
   @doc false
@@ -32,11 +33,11 @@ defmodule DebtCeiling.Compiler.PrivateTags do
           {:@, _, [{callback, _, _}]} when callback in @callbacks ->
             {nil, found}
 
-          {kind, _, [_ | _]} when kind in @public ->
-            {nil, found}
-
           {kind, _, [head | _]} when kind in @private and pending != nil ->
             {nil, [{pending, name(head)} | found]}
+
+          {call, _, [_ | _]} ->
+            {if(defines?(call), do: nil, else: pending), found}
 
           _ ->
             {pending, found}
@@ -47,6 +48,13 @@ defmodule DebtCeiling.Compiler.PrivateTags do
   end
 
   defp in_block(_node), do: []
+
+  # Any other `def...` is taken for a public definition, a project's own macro (`defmemo`) too: which
+  # function it defines is not in the source.
+  defp defines?({:., _, [_module, name]}), do: defines?(name)
+
+  defp defines?(name),
+    do: is_atom(name) and name not in @other and String.starts_with?(Atom.to_string(name), "def")
 
   defp debt?(doc), do: is_list(doc) and Enum.any?(doc, &match?({:debt, _}, &1))
 

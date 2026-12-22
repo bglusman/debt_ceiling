@@ -98,19 +98,26 @@ defmodule DebtCeiling.Compiler.Messages do
     do: "debt: #{count(count, "known call site")} of tagged code in files just compiled"
 
   @doc false
-  # A doc tag with unknown keys or bad values.
+  # A doc tag with unknown keys or bad values. Its file is unknown on Elixir 1.17 for a module compiled
+  # with `deterministic: true`.
   @spec tag_problems(Tag.t(), Path.t()) :: Message.t()
   def tag_problems(tag, root) do
-    file = Join.tag_file(tag, root) || tag.file || "unknown file"
-    line = tag.line || 0
-    place = if line > 0, do: "#{file}:#{line}", else: file
+    file = Join.tag_file(tag, root) || tag.file
 
-    %Message{
-      text:
-        "debt: the tag of #{Join.callee_name(tag.target)} (#{place}) has problems: " <>
-          Enum.join(tag.problems, "; "),
-      places: [{file, line}]
-    }
+    place =
+      cond do
+        file == nil -> ""
+        tag.line == nil -> " (#{file})"
+        true -> " (#{file}:#{tag.line})"
+      end
+
+    message =
+      problem(
+        "the tag of #{Join.callee_name(tag.target)}#{place} has problems: " <>
+          Enum.join(tag.problems, "; ")
+      )
+
+    if file, do: %{message | places: [{file, tag.line || 0}]}, else: message
   end
 
   @doc false

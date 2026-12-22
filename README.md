@@ -302,8 +302,8 @@ def compute(product, market), do: ...
 `@moduledoc debt: [...]` tags a module, and `debt_tags:` in `.debt_ceiling.exs` tags code the project
 cannot edit, such as `debt_tags: [{HTTPoison, reason: "use Req"}]`. When both tag the same function or
 module, the config's tag is used. A function with default arguments is one function with one ceiling:
-with `def compute(a, b \\ 1)`, calls of `compute/1` and `compute/2` both count for `compute/2`, and a config
-tag may name either.
+with `def compute(a, b \\ 1)`, calls of `compute/1` and `compute/2` both count for `compute/2`, and a
+config tag may name either.
 
 The `:debt_ceiling` compiler, with the `DebtCeiling.Tracer` tracer, warns when code starts to call it:
 
@@ -405,10 +405,10 @@ untracked files) run git through a POSIX `sh`, to discard its stderr; worktree p
 with `sh` too. Every other git call runs `git` directly. So Windows is not supported in 0.1.
 
 The package writes under `.debt_ceiling/` (baselines), `_build/debt_ceiling/` (the ledger cache, pruned
-of files older than 30 days, and temporary worktrees), `_build/<env>/debt_ceiling/` (the debt tag compiler's records and caches) and, where
-you ask with `--out PATH`, that path.
-While a ledger base side is computed, git itself registers the temporary worktree under
-`.git/worktrees/`; it is removed afterwards. The package makes no network calls.
+of files older than 30 days, and temporary worktrees), `_build/<env>/debt_ceiling/` (the debt tag
+compiler's records and caches) and, where you ask with `--out PATH`, that path. While a ledger base side
+is computed, git itself registers the temporary worktree under `.git/worktrees/`; it is removed
+afterwards. The package makes no network calls.
 
 ## License
 

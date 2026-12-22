@@ -150,6 +150,14 @@ defmodule DebtCeiling.Compiler.MessagesTest do
              Message.diagnostics(message, "/project")
   end
 
+  test "tag_problems/2 without a known file points at the config" do
+    message = Messages.tag_problems(tag(file: nil, line: nil, problems: ["p"]), "/project")
+    assert message.text == "debt: the tag of MyApp.Pricing.compute/2 has problems: p"
+
+    assert [%{file: "/project/.debt_ceiling.exs", position: 0}] =
+             Message.diagnostics(message, "/project")
+  end
+
   test "a message without a place points at the config" do
     message = Messages.problem("something is wrong", :error)
     assert message.text == "debt: something is wrong"

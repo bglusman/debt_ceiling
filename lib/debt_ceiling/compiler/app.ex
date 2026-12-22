@@ -51,6 +51,16 @@ defmodule DebtCeiling.Compiler.App do
   end
 
   @doc false
+  # Every file the app compiles, relative to the root.
+  @spec files(t()) :: [String.t()]
+  def files(%__MODULE__{root: root, source_paths: paths}),
+    do: source_files(%Config{root: root}, everything(paths))
+
+  # A rule only as `DebtCeiling.Files` needs one.
+  defp everything(paths),
+    do: Rule.new(name: :all, source: nil, policy: :ceiling, tier: :hard, paths: paths)
+
+  @doc false
   # The files the app compiles that the rule counts, relative to the root. Only the app's own
   # directories are walked, not the whole umbrella for each of its apps.
   @spec files(t(), Config.t(), Rule.t()) :: [String.t()]

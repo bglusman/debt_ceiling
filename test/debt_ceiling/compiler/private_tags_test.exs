@@ -63,6 +63,31 @@ defmodule DebtCeiling.Compiler.PrivateTagsTest do
     assert PrivateTags.scan(source) == []
   end
 
+  test "a macro that defines a function takes the tag, as far as can be told from its name" do
+    source = """
+    defmodule A do
+      @doc debt: [reason: "a"]
+      defmemo one(x), do: x
+      defp two, do: :ok
+
+      @doc debt: [reason: "b"]
+      Memo.defcached three(x), do: x
+      defp four, do: :ok
+
+      @doc debt: [reason: "c"]
+      defstruct [:x]
+      defp five, do: :ok
+
+      @doc debt: [reason: "d"]
+      attr :x, :string
+      defoverridable one: 1
+      defp six, do: :ok
+    end
+    """
+
+    assert PrivateTags.scan(source) == [{14, "six/0"}]
+  end
+
   test "looks into nested modules, conditionals and quotes, each on its own" do
     source = """
     defmodule A do

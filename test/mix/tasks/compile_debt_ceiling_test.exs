@@ -335,6 +335,29 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       assert {0, [^problem, ^private], _} = compile(dir)
     end
 
+    test "a tag on a private function is reported in files no rule counts too", %{tmp_dir: dir} do
+      private = """
+      defmodule Shop.NAME do
+        @doc debt: [reason: "v1"]
+        defp helper, do: :ok
+        def run, do: helper()
+      end
+      """
+
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, ~s(, elixirc_paths: ["lib", "support"])),
+        ".debt_ceiling.exs" => ~s([exclude: ["lib/legacy/"]]),
+        "support/case.ex" => String.replace(private, "NAME", "Case"),
+        "lib/legacy/old.ex" => String.replace(private, "NAME", "Old"),
+        "lib/orders.ex" => "defmodule Shop.Orders do\nend\n"
+      })
+
+      assert {0, [old, support], _} = compile(dir)
+      assert old =~ "debt: @doc debt: on the private helper/0 (lib/legacy/old.ex:2)"
+      assert support =~ "debt: @doc debt: on the private helper/0 (support/case.ex:2)"
+      assert {0, [^old, ^support], _} = compile(dir)
+    end
+
     test "a config, a baseline or a tag it cannot use is reported and fails nothing", %{
       tmp_dir: dir
     } do

@@ -9,7 +9,8 @@ defmodule DebtCeiling.Compiler.Manifest do
   #     those apps to take up (see `DebtCeiling.Compiler.Check`);
   #   * `diagnostics`: those of the last run, for editors.
   #
-  # It is a cache: one that is missing, corrupt or written by another package version reads as empty,
+  # It is a cache: one that is missing, corrupt, of another shape or written by another package version
+  # reads as empty,
   # and every file then counts as just compiled.
 
   alias DebtCeiling.{AtomicFile, Calls}
@@ -32,7 +33,8 @@ defmodule DebtCeiling.Compiler.Manifest do
     version = Calls.version()
 
     with {:ok, binary} <- File.read(path),
-         {@tag, ^version, %__MODULE__{} = manifest} <- decode(binary) do
+         {@tag, ^version, %__MODULE__{} = manifest} <- decode(binary),
+         true <- manifest?(manifest) do
       manifest
     else
       _ -> %__MODULE__{}
@@ -45,6 +47,17 @@ defmodule DebtCeiling.Compiler.Manifest do
   rescue
     ArgumentError -> :corrupt
   end
+
+  # A manifest written before the package's code changed, under the same version, may have other keys.
+  defp manifest?(manifest) do
+    Enum.sort(Map.keys(manifest)) == Enum.sort(Map.keys(%__MODULE__{})) and
+      is_map(manifest.files) and Enum.all?(Map.values(manifest.files), &file?/1) and
+      is_map(manifest.missing) and is_list(manifest.diagnostics) and
+      is_list(manifest.undecided) and Enum.all?(manifest.undecided, &match?([_ | _], &1))
+  end
+
+  defp file?(%{compiled_at: _, private_tags: tags}), do: is_list(tags)
+  defp file?(_other), do: false
 
   @doc false
   @spec write(Path.t(), t()) :: :ok | {:error, String.t()}
