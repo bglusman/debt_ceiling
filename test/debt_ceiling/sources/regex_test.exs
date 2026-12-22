@@ -4,7 +4,7 @@ defmodule DebtCeiling.Sources.RegexTest do
   alias DebtCeiling.{Config, Context, Files, Rule}
   alias DebtCeiling.Sources.Regex, as: Source
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   defp write(dir, files) do
     for {path, content} <- files do

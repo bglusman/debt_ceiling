@@ -3,7 +3,7 @@ defmodule DebtCeiling.ConfigTest do
 
   alias DebtCeiling.{Config, Rule, TestBadSource, TestLedgerSource, TestSource}
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   test "load/1 returns :not_found without a file", %{tmp_dir: dir} do
     assert Config.load(dir) == {:error, :not_found}

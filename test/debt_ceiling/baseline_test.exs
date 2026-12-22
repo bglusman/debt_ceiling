@@ -5,7 +5,7 @@ defmodule DebtCeiling.BaselineTest do
   alias DebtCeiling.Baseline
   alias DebtCeiling.Finding
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   defp baseline(rows, rule \\ :r), do: %Baseline{rule: rule, rows: rows}
 

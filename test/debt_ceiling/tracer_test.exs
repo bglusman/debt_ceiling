@@ -9,7 +9,7 @@ defmodule DebtCeiling.TracerTest do
   alias DebtCeiling.Fixtures.Traced.{Caller, Keeper, Relocated, Second, Slow, Target, Waiting}
   alias DebtCeiling.Tracer
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   @fixture Path.expand("../fixtures/traced_app", __DIR__)
 

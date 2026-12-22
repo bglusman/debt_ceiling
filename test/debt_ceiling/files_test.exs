@@ -3,7 +3,7 @@ defmodule DebtCeiling.FilesTest do
 
   alias DebtCeiling.{Config, Files, Rule}
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   doctest DebtCeiling.Files
 

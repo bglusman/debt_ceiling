@@ -34,7 +34,10 @@ defmodule DebtCeiling.Test.MixProject do
     """
   end
 
-  @doc "Runs `mix args` in `dir`; returns `{output, exit status}`, stderr included."
+  @doc """
+  Runs `mix args` in `dir`; returns `{output, exit status}`, with stderr merged into the output in no
+  fixed order.
+  """
   def mix(dir, args) do
     ebin = Application.app_dir(:debt_ceiling, "ebin")
 
@@ -45,7 +48,11 @@ defmodule DebtCeiling.Test.MixProject do
     )
   end
 
-  @doc "The lines of `output` from the debt compiler, its indented second lines included."
+  @doc """
+  The messages of `output` from the debt compiler, with their indented second lines: the warnings in
+  the order printed, then the summary of known calls. The summary goes to stdout and the warnings to
+  stderr, so which of them comes first in the merged output is up to the operating system.
+  """
   def debt_lines(output) do
     output
     |> String.split("\n")
@@ -62,5 +69,6 @@ defmodule DebtCeiling.Test.MixProject do
       end,
       fn open -> if open, do: {:cont, open, nil}, else: {:cont, nil} end
     )
+    |> Enum.sort_by(&(&1 =~ ~r/\Adebt: \d+ known call sites? /))
   end
 end

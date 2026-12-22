@@ -5,7 +5,7 @@ defmodule DebtCeiling.CallsTest do
   alias DebtCeiling.AtomicFile
   alias DebtCeiling.Calls
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   setup %{tmp_dir: dir} do
     root = Path.join(dir, "project")

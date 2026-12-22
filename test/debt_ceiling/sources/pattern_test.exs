@@ -126,7 +126,7 @@ defmodule DebtCeiling.Sources.PatternTest do
   end
 
   describe "evasions" do
-    @describetag :tmp_dir
+    setup {DebtCeiling.Test.TmpDir, :unique}
 
     defp lines_in(dir, source, pattern) do
       File.mkdir_p!(Path.join(dir, "lib"))
@@ -257,8 +257,8 @@ defmodule DebtCeiling.Sources.PatternTest do
       assert found("scripts/run.exs", @get_env) == [{1, nil}]
     end
 
-    @tag :tmp_dir
-    test "findings in defprotocol and defimpl bodies carry their module", %{tmp_dir: dir} do
+    test "findings in defprotocol and defimpl bodies carry their module" do
+      %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
       File.mkdir_p!(Path.join(dir, "lib"))
 
       File.write!(Path.join(dir, "lib/p.ex"), """
@@ -318,8 +318,9 @@ defmodule DebtCeiling.Sources.PatternTest do
       assert lines("lib/exempt.ex", @get_env, exempt_marker: "# seam:") == [6, 8]
     end
 
-    @tag :tmp_dir
-    test "a trailing marker exempts only its own line; a standalone one the next", %{tmp_dir: dir} do
+    test "a trailing marker exempts only its own line; a standalone one the next" do
+      %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
+
       File.write!(Path.join(dir, "a.ex"), """
       Application.get_env(:app, :a) # seam: allowed
       Application.get_env(:app, :b)
@@ -375,7 +376,7 @@ defmodule DebtCeiling.Sources.PatternTest do
   end
 
   describe "bad source files" do
-    @describetag :tmp_dir
+    setup {DebtCeiling.Test.TmpDir, :unique}
 
     test "an unclosed parenthesis reports the line of the token that breaks it", %{tmp_dir: dir} do
       File.mkdir_p!(Path.join(dir, "lib"))

@@ -3,7 +3,7 @@ defmodule DebtCeiling.CLITest do
 
   alias DebtCeiling.CLI
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   defp write_config(dir, text), do: File.write!(Path.join(dir, ".debt_ceiling.exs"), text)
 

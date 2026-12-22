@@ -7,7 +7,7 @@ defmodule DebtCeiling.TagsTest do
   alias DebtCeiling.Tags
   alias DebtCeiling.Tags.Tag
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   @fixture Path.expand("../fixtures/tagged_app/lib", __DIR__)
   @instead_problem "instead must be a string (a module in @doc metadata creates a compile-time " <>

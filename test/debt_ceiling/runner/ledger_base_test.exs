@@ -379,8 +379,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert name.(config, "0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
   end
 
-  @tag :tmp_dir
-  test "the cache name is stable across loads of a config with dated debt tags", %{tmp_dir: dir} do
+  test "the cache name is stable across loads of a config with dated debt tags" do
+    %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
+
     File.write!(
       Path.join(dir, ".debt_ceiling.exs"),
       ~s([debt_tags: [{HTTPoison, reason: "use Req", until: ~D[2027-06-30], on_due: :fail}, ) <>

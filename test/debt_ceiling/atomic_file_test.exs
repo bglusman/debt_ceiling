@@ -3,7 +3,7 @@ defmodule DebtCeiling.AtomicFileTest do
 
   alias DebtCeiling.AtomicFile
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   test "writes iodata, replacing the file, and leaves no temp file", %{tmp_dir: dir} do
     path = Path.join(dir, "f.etf")
