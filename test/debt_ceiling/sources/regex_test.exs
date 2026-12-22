@@ -201,6 +201,13 @@ defmodule DebtCeiling.Sources.RegexTest do
       end
     end
 
+    test "an empty Regex is an error, like an empty string" do
+      for empty <- [~r//, ~r//u, Regex.compile!("")] do
+        assert Source.validate_opts(regex: empty) ==
+                 {:error, "regex must not be empty: it matches at every offset"}
+      end
+    end
+
     test "bad glob, allowed_in, exempt_marker and message are errors" do
       base = [regex: "a"]
       assert {:error, msg} = Source.validate_opts(base ++ [glob: "{a"])

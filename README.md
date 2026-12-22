@@ -157,7 +157,7 @@ A regex rule counts matches of a regular expression in any text file, one findin
 Options:
 
 - `regex:` (required) - a `Regex` (its flags are kept) or a string, compiled with `[:unicode]`. A string
-  that does not compile, or an empty one, is a config error.
+  that does not compile, or an empty regex or string, is a config error.
 - `glob:` - which files to read under the rule's paths (default `"**/*"`).
 - `allowed_in:` - files (exact paths or globs) where nothing is counted.
 - `exempt_marker:` - a match is not counted when the text appears on its line or on the line above.

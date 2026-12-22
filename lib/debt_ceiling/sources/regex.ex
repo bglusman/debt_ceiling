@@ -5,8 +5,8 @@ defmodule DebtCeiling.Sources.Regex do
   Options:
 
     * `regex:` (required) - a `Regex`, which keeps its own flags, or a string compiled with
-      `[:unicode]`. A string that does not compile, or an empty one (it matches at every offset), is a
-      config error. Either way the compiled regex is what the rule keeps.
+      `[:unicode]`. A string that does not compile, or an empty regex or string (it matches at every
+      offset), is a config error. Either way the compiled regex is what the rule keeps.
     * `glob:` - which files to read, under the rule's paths (default `"**/*"`, every file). The
       context's `files` are ignored: they are selected for Elixir source, and this source selects its
       own with the glob, so the config's and the rule's `paths` and `exclude` still apply.
@@ -211,7 +211,9 @@ defmodule DebtCeiling.Sources.Regex do
         {:error, "regex is required: a Regex or a string"}
 
       {:ok, %Regex{} = regex} ->
-        {:ok, regex}
+        if Regex.source(regex) == "",
+          do: {:error, "regex must not be empty: it matches at every offset"},
+          else: {:ok, regex}
 
       {:ok, source} when is_binary(source) and source != "" ->
         compile(source)
