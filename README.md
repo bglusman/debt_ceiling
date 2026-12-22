@@ -7,6 +7,22 @@ core is a ratchet: for each rule, the amount of debt may fall but never rise. Cr
 analysis, git history and debt declared on functions are all sources of findings that feed the ratchet or
 an advisory.
 
+## Status
+
+Version 0.1 is the engine: the ratchet, pattern and regex rules, the `ceiling`, `ledger` and `signal`
+policies, `--base` comparison for CI, and terminal and JSON reports.
+
+Planned, not in 0.1 yet:
+
+- the Credo adapter (Credo checks as a rule's source);
+- the structure pack (runtime cycles, fixed-shape maps) and hotspots (files by size and fix commits);
+- debt tags (`@doc debt: [...]` on functions, with `until:` deadlines) and the `debt_tags:` and
+  `deadlines:` config keys;
+- packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
+- the Markdown report and the sticky PR comment;
+- the installer, `mix igniter.install debt_ceiling`, which will write `.debt_ceiling.exs`, seed the
+  baselines and write the CI workflow. Until then, write the config by hand (below).
+
 ## Installation
 
 ```elixir
@@ -16,3 +32,309 @@ def deps do
   ]
 end
 ```
+
+## Configuration: `.debt_ceiling.exs`
+
+The config lives in `.debt_ceiling.exs` at the project root (the umbrella root in an umbrella). It is
+evaluated as Elixir and returns a keyword list. Without it every task stops with "No .debt_ceiling.exs
+found." A minimal config:
+
+```elixir
+[
+  rules: [
+    config_reads: [
+      pattern: {:call, Application, [:get_env, :fetch_env, :fetch_env!]},
+      allowed_in: ["lib/my_app/settings.ex"],
+      message: "Read config through MyApp.Settings."
+    ]
+  ]
+]
+```
+
+Run `mix debt_ceiling`: it counts the calls, writes `.debt_ceiling/config_reads.txt` and prints
+`Updated .debt_ceiling/config_reads.txt (none -> 14). Commit this change.` Commit the file. From then on
+the count may fall, never rise.
+
+### Top-level keys
+
+| Key        | Default                                       | Meaning                                                                                                                                   |
+| ---------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `paths:`   | `["lib"]`, or every `apps/*/lib` in an umbrella | Directories (searched recursively) and single files the rules read.                                                                       |
+| `exclude:` | `[]`                                          | Entries without glob characters (`*?[{`) are directory prefixes; anything else is a glob matched against the path from the project root. |
+| `rules:`   | `[]`                                          | The rules, by name.                                                                                                                       |
+| `packs:`   | `[]`                                          | Planned: no pack ships in 0.1.                                                                                                            |
+| `warnings:` | `:diagnostics`                               | `:diagnostics` or `:compiler`; read for planned sources, no effect in 0.1.                                                                |
+| `debt_tags:`, `deadlines:` |                               | Planned (debt tags); accepted, no effect in 0.1.                                                                                          |
+
+Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
+same). Dot files and dot directories are skipped when a directory is walked. An unknown key, in the
+config or in a rule, is an error naming the known ones.
+
+A path you name in `paths:` (top-level or a rule's) that does not exist fails the rule at its tier
+with `configured path <path> does not exist`, so a typo or a renamed directory is never counted as a
+fall to zero. The default paths may be missing.
+
+### Rules
+
+A rule is a name and a keyword list. The name becomes the baseline file's name, so it is made of ASCII
+letters, digits, `_`, `.` and `-`, does not start with `.` or `-`, and appears once in `rules:`.
+
+Keys every rule takes:
+
+- `source:` - `:pattern`, `:regex`, or a module implementing `DebtCeiling.Source`. A rule with
+  `pattern:` and no `source:` is a pattern rule.
+- `policy:` - `:ceiling` (the default for both built-in sources), `:ledger` or `:signal`. See
+  [Policies](#policies).
+- `tier:` - what a violation does. See [Tiers](#tiers).
+- `paths:` - replaces the top-level `paths:` for this rule (`paths: []` selects nothing).
+- `exclude:` - added to the top-level `exclude:`.
+- `message:` - what to do about a violation; printed under a rule that rose (or, for a ledger, has new
+  findings).
+
+Ledger rules also take `scope:` and `count_changed:` (see [Policies](#policies)); other policies refuse
+them.
+
+### Pattern rules
+
+A pattern rule counts occurrences of a pattern in `.ex` and `.exs` files, on the AST only: nothing is
+compiled, and aliases and imports are resolved.
+
+```elixir
+[
+  rules: [
+    # Remote calls (also piped calls and captures). Give one function name, a list, or :any, and
+    # optionally an arity.
+    config_reads: [pattern: {:call, Application, [:get_env, :fetch_env]}],
+    sleeps: [pattern: {:call, Process, :sleep, 1}, tier: :reviewed],
+    # Each reference to a module, aliases expanded (not the alias line itself).
+    legacy_client: [pattern: {:module, MyApp.LegacyClient}],
+    # %Module{} construction, match or update.
+    raw_uris: [pattern: {:struct, URI}],
+    # Each @name, set or read.
+    compile_env: [pattern: {:attribute, :compile_env}],
+    # A structural match: `_` and variables match anything, metadata is ignored, aliases in the
+    # pattern are taken as full names.
+    process_dictionary: [
+      pattern: {:match, quote(do: Process.put(_, _))},
+      exempt_marker: "debt_ceiling:ok",
+      message: "Keep state in a process, not the process dictionary."
+    ]
+  ]
+]
+```
+
+Options:
+
+- `pattern:` (required) - one of the forms above.
+- `allowed_in:` - files (exact paths or globs) where nothing is counted, such as the one module allowed
+  to read config.
+- `exempt_marker:` - a comment text. A comment containing it after code exempts that line; a comment
+  line containing it exempts the next line.
+
+Calls and structs inside typespecs do not count. An unqualified call counts when its module is
+imported and the import's `only:`/`except:` allow it (with `:any`, only when `only:` names it).
+
+### Regex rules
+
+A regex rule counts matches of a regular expression in any text file, one finding per match.
+
+```elixir
+[
+  rules: [
+    todos: [source: :regex, regex: ~r/\bTODO\b/, glob: "**/*.{ex,exs}"],
+    sql_strings: [
+      source: :regex,
+      regex: "SELECT .* FROM",
+      paths: ["lib", "priv/repo"],
+      allowed_in: ["lib/my_app/reports/**"],
+      exempt_marker: "sql:ok"
+    ]
+  ]
+]
+```
+
+Options:
+
+- `regex:` (required) - a `Regex` (its flags are kept) or a string, compiled with `[:unicode]`. A string
+  that does not compile, or an empty one, is a config error.
+- `glob:` - which files to read under the rule's paths (default `"**/*"`).
+- `allowed_in:` - files (exact paths or globs) where nothing is counted.
+- `exempt_marker:` - a match is not counted when the text appears on its line or on the line above.
+
+A file with a NUL byte in its first 8 KB is skipped as binary; a file that is not valid UTF-8 is skipped
+by a unicode regex.
+
+### Policies
+
+- **ceiling** - findings are counted per key (the file), and the gate is the rule's total: a total above
+  the baseline's total is a violation, and the report names the files whose rows rose. Moving occurrences
+  between files passes; adding one does not. Ceiling rules have a [baseline file](#baseline-files).
+- **ledger** - findings are compared one by one, by fingerprint (rule, file, enclosing function and the
+  finding's text, not its line), between the base side and HEAD; new findings are violations. It needs
+  `--base`: without one, every finding is reported and none is a violation. The base side runs on a
+  temporary `git worktree` of the base commit with HEAD's config, cached under
+  `_build/debt_ceiling/cache`. No baseline file. Options:
+  - `scope:` - `:all` (default) or `:changed`: only findings in the files the branch changed count, on
+    both sides.
+  - `count_changed:` - `true` also counts a finding whose data changed as new (default `false`).
+- **signal** - for sources that judge each finding themselves (a threshold, a date); a finding with
+  `data[:violation] == true` is a violation. No built-in source produces signals in 0.1 (hotspots and
+  deadlines are planned).
+
+```elixir
+[
+  rules: [
+    new_process_dictionary: [
+      pattern: {:match, quote(do: Process.put(_, _))},
+      policy: :ledger,
+      scope: :changed,
+      tier: :reviewed
+    ]
+  ]
+]
+```
+
+### Tiers
+
+- `:hard` - a violation fails the run (exit 1). The default for ceiling rules.
+- `:reviewed` - a violation passes but is listed as `REVIEW` for the reviewer.
+- `:advisory` - a violation is reported only. The default for ledger and signal rules.
+
+A source that fails (an unreadable file, a missing configured path) is a violation at the rule's tier,
+never a count of zero. A baseline with merge conflict markers, or one that does not parse, fails its rule
+whatever the tier.
+
+## Commands
+
+### `mix debt_ceiling`
+
+```
+mix debt_ceiling [--check] [--base REF] [--rule NAME]... [--today YYYY-MM-DD]
+```
+
+The local run counts every rule and prints the report. It rewrites a ceiling rule's baseline when the
+rows differ from the counts and the total did not rise (so a fall is kept and rows follow moved code), and
+prints each file it wrote: `Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.` It
+never raises a total.
+
+- `--check` - CI mode: writes nothing. Also fails a rule whose committed total is above its count (a fall
+  nobody committed) and a ceiling rule with no committed baseline, whatever the tier. Stale rows with an
+  unchanged total pass.
+- `--base REF` - also compare with the base side of `REF` (see [CI](#ci-and---base)).
+- `--rule NAME` - run only this rule; repeat for more.
+- `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC).
+
+Exit status: 1 when any rule fails (a hard violation, a hard rule whose source failed, a baseline in
+conflict or unreadable, or a `--check` failure) or on a usage error; otherwise 0, whatever the reviewed and advisory rules found.
+
+### `mix debt_ceiling.update`
+
+```
+mix debt_ceiling.update [--rule NAME]... [--base REF]
+```
+
+Rewrites the baselines to the current counts, rises included: for a reviewed rule, or a hard one whose
+owner agreed to raise it. It also replaces a baseline that holds merge conflict markers, which is how a
+conflict in a baseline file is resolved. With `--base`, a rise it wrote is still reported against the base
+side (and fails a hard rule).
+
+### `mix debt_ceiling.report`
+
+```
+mix debt_ceiling.report [--format terminal|json] [--base REF] [--out PATH]
+```
+
+Renders the report without writing any baseline, and exits 0 whatever it finds (gate with
+`mix debt_ceiling --check`). JSON (`"schema": 1`, every finding with its fingerprint) is written only to
+`--out`, so compiler output on stdout cannot corrupt it.
+
+### `mix debt_ceiling.explain`
+
+```
+mix debt_ceiling.explain RULE
+```
+
+Prints the rule's message, source, policy, tier, paths and excludes, and what it counts: the pattern or
+regex, where it is allowed and what exempts a line.
+
+## Baseline files
+
+Each ceiling rule has `.debt_ceiling/<rule>.txt`, committed with the code:
+
+```
+# rule: config_reads
+# version: 1
+lib/my_app/billing.ex	3
+lib/my_app/mailer.ex	1
+```
+
+Two header lines, then one sorted line per file: the path, a tab, the count. The total is the sum of the
+rows, so there is no total line for two branches to conflict on. A rule at zero keeps a header-only file:
+zero debt is not the same as no baseline. Rows changed by two branches merge like any text; if they
+conflict, run `mix debt_ceiling.update` and commit the result (`--base` in CI still guards it).
+
+A local run writes the baselines; commit them with the change that moved the count. Under `--check`, a
+fall that was not committed and a missing baseline both fail, so a branch cannot delete a baseline and
+let the next branch seed a higher one.
+
+## CI and `--base`
+
+Run the check on pull requests against the base branch:
+
+```yaml
+on:
+  pull_request:
+
+jobs:
+  debt:
+    runs-on: ubuntu-24.04
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.18"
+          otp-version: "27"
+      - run: mix deps.get
+      - run: mix debt_ceiling --check --base origin/${{ github.base_ref }}
+```
+
+`--check` alone compares the counts with the committed baselines, which the branch itself can raise.
+`--base` also compares them with the baselines committed on the base side, so a raised baseline cannot
+hide a rise, and lists the rules that are new, removed, changed, or configured on the base side without a
+baseline there.
+
+The base side is chosen like this:
+
+- On a pull request, `actions/checkout` checks out GitHub's merge ref (the PR merged into the current
+  base). When HEAD's first parent is `REF`'s commit, that commit is the base side.
+- Otherwise (locally, or when the base branch moved after the merge ref was built) the base side is the
+  merge base of `REF` and HEAD, and the report notes when the branch is behind `REF`.
+
+The base commit must be in the clone: use `fetch-depth: 0` (or enough history for the merge base).
+Without it the run stops with "Cannot find the merge base of REF and HEAD; fetch more history
+(fetch-depth: 0) or check the ref."
+
+`scope: :changed` uses the files the branch changed: the PR's commits on a merge ref, and locally also
+uncommitted and untracked files.
+
+## Git and platforms
+
+`--base` and ledger rules run git. If `git` is not on the `PATH`, set the executable (a name or a path) in
+`config/config.exs`:
+
+```elixir
+config :debt_ceiling, git_executable: "/opt/bin/git"
+```
+
+Reading files from git goes through a POSIX `sh`, so Windows is not supported in 0.1.
+
+The package writes only under `.debt_ceiling/` (baselines) and `_build/debt_ceiling/` (the ledger cache,
+pruned of files older than 30 days, and temporary worktrees), and makes no network calls.
+
+## License
+
+MIT; see `LICENSE`.
