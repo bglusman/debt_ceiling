@@ -116,12 +116,26 @@ defmodule DebtCeiling.Calls do
   end
 
   @doc false
-  # The records of `files` (relative to the root), by file; a file without a readable record is left out.
-  @spec read_files(Path.t(), [String.t()]) :: %{String.t() => t()}
-  def read_files(calls_dir, files) do
-    for rel <- files, {:ok, record} <- [read(record_path(calls_dir, rel))], into: %{} do
-      {rel, record}
-    end
+  # The records of `files` (relative to `root`), by file, and the files whose record is not current, as
+  # `stale/3` gives them: both from reading each record once. A stale file's record is among them unless
+  # it is `:missing`.
+  @spec load(Path.t(), [String.t()], Path.t()) ::
+          {%{String.t() => t()}, [{String.t(), stale_reason()}]}
+  def load(root, files, calls_dir) do
+    {records, stale} =
+      for rel <- files, reduce: {[], []} do
+        {records, stale} ->
+          case read(record_path(calls_dir, rel)) do
+            {:ok, record} ->
+              reason = stale_reason(record, root)
+              {[{rel, record} | records], if(reason, do: [{rel, reason} | stale], else: stale)}
+
+            :invalid ->
+              {records, [{rel, :missing} | stale]}
+          end
+      end
+
+    {Map.new(records), Enum.sort(stale)}
   end
 
   @doc false
@@ -143,23 +157,13 @@ defmodule DebtCeiling.Calls do
   # record. Straight after a compile in the same VM a record may thus still be missing for a moment:
   # callers should check again briefly before they act on `:missing`.
   @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
-  def stale(root, files, calls_dir) do
-    for rel <- Enum.sort(files),
-        reason = stale_reason(root, rel, calls_dir),
-        do: {rel, reason}
-  end
+  def stale(root, files, calls_dir), do: root |> load(files, calls_dir) |> elem(1)
 
-  defp stale_reason(root, rel, calls_dir) do
-    case read(record_path(calls_dir, rel)) do
-      {:ok, record} ->
-        cond do
-          not matches?(record, root) -> :outdated
-          not record.complete -> :incomplete
-          true -> nil
-        end
-
-      :invalid ->
-        :missing
+  defp stale_reason(record, root) do
+    cond do
+      not matches?(record, root) -> :outdated
+      not record.complete -> :incomplete
+      true -> nil
     end
   end
 

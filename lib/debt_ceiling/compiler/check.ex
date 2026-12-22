@@ -14,7 +14,8 @@ defmodule DebtCeiling.Compiler.Check do
           known: non_neg_integer(),
           failed: non_neg_integer(),
           compiled?: boolean(),
-          files: %{String.t() => Manifest.file()}
+          files: %{String.t() => Manifest.file()},
+          missing: %{String.t() => integer() | nil}
         }
 
   # The debt rule's source, by name: a config without such a rule gets the default name.
@@ -27,13 +28,13 @@ defmodule DebtCeiling.Compiler.Check do
 
   @doc false
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
-  # that fail the compile (only with `warnings_as_errors?`), and `files` the manifest's next entries.
+  # that fail the compile (only with `warnings_as_errors?`), and `files` and `missing` what the manifest keeps.
   @spec run(App.t(), Config.t(), Manifest.t(), boolean()) :: result()
   def run(%App{} = app, %Config{} = config, %Manifest{} = manifest, warnings_as_errors?) do
     {rule, tier} = rule(config)
     files = App.files(app, config, rule)
-    stale = await_records(app, files)
-    records = Calls.read_files(app.calls_dir, files)
+    {records, stale} = load(app, files, manifest)
+    missing = for {file, :missing} <- stale, do: file
     if deleted?(app, manifest), do: Calls.prune(app.root, app.calls_dir)
 
     context = %{
@@ -43,7 +44,7 @@ defmodule DebtCeiling.Compiler.Check do
       named: %{name: rule.name, tier: tier},
       files: files,
       records: records,
-      missing: for({file, :missing} <- stale, do: file),
+      missing: missing,
       compiled: compiled(records, manifest),
       fail?: fn tag -> warnings_as_errors? and (tag.strict or config.warnings == :compiler) end
     }
@@ -53,7 +54,8 @@ defmodule DebtCeiling.Compiler.Check do
       known: 0,
       failed: 0,
       compiled?: context.compiled != MapSet.new(),
-      files: manifest_files(app, records, manifest, context.compiled)
+      files: manifest_files(app, records, manifest, context.compiled),
+      missing: Map.new(missing, &{&1, mtime(app, &1)})
     }
 
     case read_tags(context) do
@@ -82,18 +84,37 @@ defmodule DebtCeiling.Compiler.Check do
     end
   end
 
-  # The parallel compiler may count a file as done just before the tracer writes its record.
-  defp await_records(app, files, attempts \\ @attempts) do
-    stale = Calls.stale(app.root, files, app.calls_dir)
-    missing = for {file, :missing} <- stale, do: file
+  # The parallel compiler may count a file as done just before the tracer writes its record, so a
+  # missing record is waited for, if its file could have been compiled just now: another file was, or
+  # the file is not as it was when its record was missing last time.
+  defp load(app, files, manifest) do
+    {records, stale} = Calls.load(app.root, files, app.calls_dir)
+    compiled? = compiled(records, manifest) != MapSet.new()
 
-    if missing == [] or attempts == 0 do
-      stale
-    else
-      Process.sleep(@pause)
+    awaited =
+      for {file, :missing} <- stale,
+          compiled? or not is_map_key(manifest.missing, file) or
+            manifest.missing[file] != mtime(app, file),
+          do: file
 
-      Enum.reject(stale, &match?({_file, :missing}, &1)) ++
-        await_records(app, missing, attempts - 1)
+    {late, still} = await(app, awaited, @attempts)
+    {Map.merge(records, late), Enum.reject(stale, fn {file, _} -> file in awaited end) ++ still}
+  end
+
+  defp await(_app, [], _attempts), do: {%{}, []}
+  defp await(_app, files, 0), do: {%{}, Enum.map(files, &{&1, :missing})}
+
+  defp await(app, files, attempts) do
+    Process.sleep(@pause)
+    {records, stale} = Calls.load(app.root, files, app.calls_dir)
+    {late, still} = await(app, for({file, :missing} <- stale, do: file), attempts - 1)
+    {Map.merge(records, late), Enum.reject(stale, &match?({_, :missing}, &1)) ++ still}
+  end
+
+  defp mtime(app, file) do
+    case File.stat(Path.join(app.root, file), time: :posix) do
+      {:ok, %File.Stat{mtime: mtime}} -> mtime
+      {:error, _} -> nil
     end
   end
 
@@ -256,12 +277,12 @@ defmodule DebtCeiling.Compiler.Check do
   # so that a call moved out of it to this app is not taken for a rise.
   defp totals(callees, %{app: app, config: config, rule: rule} = context, tags, committed) do
     others = App.source_files(config, rule) -- context.files
-    stale = Map.new(Calls.stale(app.root, others, app.calls_dir))
-    current = Enum.reject(others, &(stale[&1] in [:missing, :outdated]))
+    {recorded, stale} = Calls.load(app.root, others, app.calls_dir)
+    outdated = for {file, :outdated} <- stale, do: file
     missing = for {file, :missing} <- stale, do: file
 
-    app.calls_dir
-    |> Calls.read_files(current)
+    recorded
+    |> Map.drop(outdated)
     |> Map.merge(context.records)
     |> call_sites(context, tags)
     |> then(&NewCalls.totals(callees, &1, committed, missing ++ context.missing))

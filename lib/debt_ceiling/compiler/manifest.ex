@@ -1,19 +1,23 @@
 defmodule DebtCeiling.Compiler.Manifest do
   @moduledoc false
-  # What the `:debt_ceiling` compiler keeps for an app between runs: for each file the compile it saw
-  # last (so that it knows which files were just compiled) and the private definitions tagged in it, and
-  # the diagnostics of the last run, for editors.
+  # What the `:debt_ceiling` compiler keeps for an app between runs:
+  #
+  #   * `files`: for each file the compile it saw last (so that it knows which files were just compiled)
+  #     and the private definitions tagged in it;
+  #   * `missing`: the files that had no call record, with their mtimes;
+  #   * `diagnostics`: those of the last run, for editors.
   #
   # It is a cache: one that is missing, corrupt or written by another package version reads as empty,
   # and every file then counts as just compiled.
 
   alias DebtCeiling.{AtomicFile, Calls}
 
-  defstruct files: %{}, diagnostics: []
+  defstruct files: %{}, missing: %{}, diagnostics: []
 
   @type file :: %{compiled_at: integer(), private_tags: [{pos_integer(), String.t()}]}
   @type t :: %__MODULE__{
           files: %{String.t() => file()},
+          missing: %{String.t() => integer() | nil},
           diagnostics: [Mix.Task.Compiler.Diagnostic.t()]
         }
 

@@ -68,9 +68,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       # The files stay as they were seen last, so those just compiled count as such next time.
       {:error, message} ->
-        files = Manifest.read(app.manifest).files
-        messages = [Messages.problem(message)]
-        finish(%{messages: messages, known: 0, failed: 0, compiled?: false, files: files}, app)
+        kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
+        problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
+        kept |> Map.merge(problem) |> finish(app)
     end
   end
 
@@ -87,7 +87,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     diagnostics = Enum.flat_map(result.messages, &Message.diagnostics(&1, app.root))
 
     # A manifest that cannot be written costs the next run only: every file counts as just compiled.
-    _ = Manifest.write(app.manifest, %Manifest{files: result.files, diagnostics: diagnostics})
+    kept = Map.take(result, [:files, :missing])
+    _ = Manifest.write(app.manifest, struct!(%Manifest{diagnostics: diagnostics}, kept))
 
     # Mix prints nothing for a custom compiler's diagnostics.
     shell = Mix.shell()

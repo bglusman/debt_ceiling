@@ -71,6 +71,57 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert %{"lib/a.ex" => %{compiled_at: _}} = result.files
   end
 
+  test "does not wait for a record that was missing before and that nothing has compiled since",
+       %{
+         app: app,
+         config: config
+       } do
+    first = run(app, config)
+    assert ["debt: the calls in 1 file are not counted" <> _] = texts(first)
+    manifest = %Manifest{files: first.files, missing: first.missing}
+    assert Map.keys(manifest.missing) == ["lib/a.ex"]
+
+    record = record(app)
+
+    late = fn ->
+      Task.async(fn ->
+        Process.sleep(200)
+        Calls.write(app.calls_dir, record)
+      end)
+    end
+
+    task = late.()
+    assert ["debt: the calls in 1 file are not counted" <> _] = texts(run(app, config, manifest))
+    assert Task.await(task) == :ok
+
+    # Edited since, so it may have been compiled just now.
+    :ok = Calls.delete(app.calls_dir, ["lib/a.ex"])
+    File.touch!(Path.join(app.root, "lib/a.ex"), System.os_time(:second) + 5)
+    task = late.()
+    assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config, manifest))
+    assert Task.await(task) == :ok
+  end
+
+  test "waits for a missing record when another file was just compiled", %{
+    app: app,
+    config: config
+  } do
+    manifest = %Manifest{missing: run(app, config).missing}
+    File.write!(Path.join(app.root, "lib/b.ex"), "defmodule B do\nend\n")
+    b = %{file: "lib/b.ex", sha256: Calls.hash("defmodule B do\nend\n"), calls: []}
+    :ok = Calls.write(app.calls_dir, record(app, b))
+    record = record(app)
+
+    task =
+      Task.async(fn ->
+        Process.sleep(60)
+        Calls.write(app.calls_dir, record)
+      end)
+
+    assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config, manifest))
+    assert Task.await(task) == :ok
+  end
+
   test "a missing record is reported; an incomplete one is used", %{app: app, config: config} do
     assert ["debt: the calls in 1 file are not counted" <> _] = texts(run(app, config))
 

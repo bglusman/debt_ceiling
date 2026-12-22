@@ -122,17 +122,26 @@ defmodule DebtCeiling.CallsTest do
     end
   end
 
-  describe "read_files/2 and delete/2" do
-    test "read the records of the given files only, without those that have none", ctx do
+  describe "load/3" do
+    test "gives the records of the given files, stale ones too, and why each is stale", ctx do
       a = record(ctx.root, "lib/a.ex")
+      b = record(ctx.root, "lib/b.ex", complete: false)
       :ok = Calls.write(ctx.calls, a)
-      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex"))
+      :ok = Calls.write(ctx.calls, b)
 
-      assert Calls.read_files(ctx.calls, ["lib/a.ex", "lib/none.ex"]) == %{"lib/a.ex" => a}
-      assert Calls.read_files(Path.join(ctx.tmp_dir, "none"), ["lib/a.ex"]) == %{}
+      assert Calls.load(ctx.root, ["lib/none.ex", "lib/b.ex", "lib/a.ex"], ctx.calls) ==
+               {%{"lib/a.ex" => a, "lib/b.ex" => b},
+                [{"lib/b.ex", :incomplete}, {"lib/none.ex", :missing}]}
+
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) == {%{"lib/a.ex" => a}, []}
+
+      assert Calls.load(ctx.root, ["lib/a.ex"], Path.join(ctx.tmp_dir, "none")) ==
+               {%{}, [{"lib/a.ex", :missing}]}
     end
+  end
 
-    test "delete the records of the given files; one that has none is fine", ctx do
+  describe "delete/2" do
+    test "deletes the records of the given files; one that has none is fine", ctx do
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex"))
 
