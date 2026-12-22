@@ -16,7 +16,7 @@ defmodule DebtCeiling.TracerTest do
   defmodule Probe do
     @moduledoc false
     # A second tracer that reports each file's `:start` and `:stop` (and the process it ran in) to
-    # the test, to show the order the parallel compiler ran the files in.
+    # the test, which shows the order the parallel compiler ran the files in and when all are done.
     def trace(event, env) when event in [:start, :stop] do
       send(
         :persistent_term.get({__MODULE__, :test}),
@@ -50,24 +50,26 @@ defmodule DebtCeiling.TracerTest do
     end)
   end
 
-  # Compiles the fixture files (relative to the copied project) with the tracer (and `extra`
-  # tracers); the modules are unloaded and `out` leaves the code path when the test exits.
-  defp compile!(ctx, files, extra \\ []) do
-    {:ok, modules, _diagnostics} = compile(ctx, files, extra)
+  # Compiles the fixture files (relative to the copied project) with the tracer; the modules are unloaded and `out` leaves the code path when the test exits.
+  defp compile!(ctx, files) do
+    {:ok, modules, _diagnostics} = compile(ctx, files)
     modules
   end
 
-  defp compile(ctx, files, extra \\ []) do
+  defp compile(ctx, files) do
     out = Path.join(ctx.tmp_dir, "ebin")
     File.mkdir_p!(out)
     previous = Code.get_compiler_option(:tracers)
-    Code.put_compiler_option(:tracers, [Tracer | extra])
+    Code.put_compiler_option(:tracers, [Tracer, Probe])
+    :persistent_term.put({Probe, :test}, self())
 
     try do
       result =
         files
         |> Enum.map(&Path.join(ctx.project, &1))
         |> Kernel.ParallelCompiler.compile_to_path(out, return_diagnostics: true)
+
+      Process.put(:events, await_stops([]))
 
       # compile_to_path/3 may leave `out` on the code path, where the next compile would find the
       # modules again and warn that it redefines them.
@@ -79,6 +81,22 @@ defmodule DebtCeiling.TracerTest do
       result
     after
       Code.put_compiler_option(:tracers, previous)
+      :persistent_term.erase({Probe, :test})
+    end
+  end
+
+  # The files' events, in order, once every started file has stopped: the parallel compiler can
+  # return before the last `:stop`, which writes the record. Every `:start` was sent before that.
+  defp await_stops(events) do
+    waiting =
+      Enum.count(events, &(elem(&1, 0) == :start)) > Enum.count(events, &(elem(&1, 0) == :stop))
+
+    receive do
+      {:probe, event, file, pid} -> await_stops(events ++ [{event, file, pid}])
+    after
+      if(waiting, do: 5_000, else: 0) ->
+        refute waiting, "a file started but did not stop: #{inspect(events)}"
+        events
     end
   end
 
@@ -200,20 +218,17 @@ defmodule DebtCeiling.TracerTest do
     end
 
     test "a file suspended by the parallel compiler keeps the calls from before the wait", ctx do
-      :persistent_term.put({Probe, :test}, self())
-      on_exit(fn -> :persistent_term.erase({Probe, :test}) end)
+      compile!(ctx, ["suspend/waiting.ex", "suspend/slow.ex"])
 
-      compile!(ctx, ["suspend/waiting.ex", "suspend/slow.ex"], [Probe])
+      events = Process.get(:events)
 
-      events = collect_probe([])
-
-      # waiting.ex ran in one process, and slow.ex, which it needs, finished first. (Which file
-      # starts first is up to the scheduler.)
+      # waiting.ex ran in one process and was suspended: slow.ex, which it needs, finished between
+      # its start and its stop. (Which file starts first is up to the scheduler.)
       assert [waiting_pid] = for({:start, "waiting.ex", pid} <- events, do: pid)
       started = Enum.find_index(events, &(&1 == {:start, "waiting.ex", waiting_pid}))
       stopped = Enum.find_index(events, &(&1 == {:stop, "waiting.ex", waiting_pid}))
       slow_stopped = Enum.find_index(events, &match?({:stop, "slow.ex", _}, &1))
-      assert started < stopped
+      assert started < slow_stopped
       assert slow_stopped < stopped
 
       %{"suspend/waiting.ex" => record} = Calls.read_all(ctx.calls)
@@ -284,7 +299,7 @@ defmodule DebtCeiling.TracerTest do
       refute Enum.any?(callees, &String.starts_with?(Atom.to_string(&1), "elixir_"))
     end
 
-    test "a file that fails to compile has no record, not even its previous one", ctx do
+    test "a file that fails to compile has an incomplete record until it compiles again", ctx do
       file = Path.join(ctx.project, "lib/failing.ex")
 
       source = fn rest ->
@@ -303,7 +318,8 @@ defmodule DebtCeiling.TracerTest do
           ] do
         File.write!(file, source.("def b, do: :ok"))
         capture_io(:stderr, fn -> compile!(ctx, ["lib/failing.ex"]) end)
-        assert %{"lib/failing.ex" => _} = Calls.read_all(ctx.calls)
+        assert %{"lib/failing.ex" => %{complete: true}} = Calls.read_all(ctx.calls)
+        assert Calls.stale(ctx.project, ["lib/failing.ex"], ctx.calls) == []
 
         File.write!(file, source.(rest))
 
@@ -311,8 +327,87 @@ defmodule DebtCeiling.TracerTest do
           assert {:error, _errors, _warnings} = compile(ctx, ["lib/failing.ex"])
         end)
 
-        assert Calls.read_all(ctx.calls) == %{}, rest
+        assert Calls.stale(ctx.project, ["lib/failing.ex"], ctx.calls) ==
+                 [{"lib/failing.ex", :incomplete}],
+               rest
       end
+    end
+
+    test "a file that rescues a failing module compiles, with an incomplete record", ctx do
+      File.write!(Path.join(ctx.project, "lib/rescued.ex"), """
+      try do
+        defmodule DebtCeiling.Fixtures.Traced.Unfinished do
+          raise "boom"
+        end
+      rescue
+        RuntimeError -> :ok
+      end
+
+      defmodule DebtCeiling.Fixtures.Traced.Rescued do
+        def a, do: String.upcase("a")
+      end
+      """)
+
+      compile!(ctx, ["lib/rescued.ex"])
+
+      assert Calls.stale(ctx.project, ["lib/rescued.ex"], ctx.calls) ==
+               [{"lib/rescued.ex", :incomplete}]
+
+      assert [%{callee: {String, :upcase, 1}}] =
+               calls_into(Calls.read_all(ctx.calls)["lib/rescued.ex"], [String])
+    end
+
+    test "code a macro compiles under the caller's file name belongs to that file", ctx do
+      file = Path.join(ctx.project, "lib/nesting.ex")
+
+      source = fn rest ->
+        """
+        defmodule DebtCeiling.Fixtures.Traced.Nester do
+          defmacro nest do
+            Code.compile_string(
+              ~s|defmodule DebtCeiling.Fixtures.Traced.Nested do
+                def a, do: String.upcase("a")
+              end|,
+              __CALLER__.file
+            )
+
+            :ok
+          end
+        end
+
+        defmodule DebtCeiling.Fixtures.Traced.Nesting do
+          require DebtCeiling.Fixtures.Traced.Nester
+          def b, do: String.downcase("B")
+          DebtCeiling.Fixtures.Traced.Nester.nest()
+          #{rest}
+        end
+        """
+      end
+
+      on_exit(fn -> unload(DebtCeiling.Fixtures.Traced.Nested) end)
+
+      # The nested compile ends well, but the module around it fails.
+      File.write!(file, source.(~s(raise "boom")))
+
+      capture_io(:stderr, fn ->
+        assert {:error, [%{message: message}], _warnings} = compile(ctx, ["lib/nesting.ex"])
+        assert message =~ "boom"
+      end)
+
+      assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) ==
+               [{"lib/nesting.ex", :incomplete}]
+
+      # A good compile replaces the incomplete record, with the calls of both.
+      File.write!(file, source.(""))
+      capture_io(:stderr, fn -> compile!(ctx, ["lib/nesting.ex"]) end)
+      assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) == []
+
+      callees =
+        for call <- calls_into(Calls.read_all(ctx.calls)["lib/nesting.ex"], [String]) do
+          call.callee
+        end
+
+      assert Enum.sort(callees) == [{String, :downcase, 1}, {String, :upcase, 1}]
     end
 
     test "compiling some files again leaves the other files' records alone", ctx do
@@ -335,14 +430,6 @@ defmodule DebtCeiling.TracerTest do
       compile!(ctx, ["lib/target.ex"])
 
       assert Calls.read_all(ctx.calls) == %{}
-    end
-  end
-
-  defp collect_probe(events) do
-    receive do
-      {:probe, event, file, pid} -> collect_probe([{event, file, pid} | events])
-    after
-      0 -> Enum.reverse(events)
     end
   end
 
@@ -434,6 +521,26 @@ defmodule DebtCeiling.TracerTest do
 
       assert [%{line: 2} = call] = record!(ctx).calls
       refute Map.has_key?(call, :at)
+    end
+
+    test "a nested compile of the same file writes nothing until the outer one stops", ctx do
+      env = ctx.env
+      event = &{:remote_function, [line: &1], Target, :fun, 1}
+
+      Tracer.trace(:start, env)
+      Tracer.trace(event.(3), env)
+      Tracer.trace(:start, env)
+      Tracer.trace(event.(3), env)
+      Tracer.trace({:remote_function, :malformed, Target, :fun, 1}, env)
+      Tracer.trace(:stop, env)
+      assert Calls.read_all(ctx.calls) == %{}
+
+      Tracer.trace(event.(1), env)
+      Tracer.trace(:stop, env)
+      record = record!(ctx)
+      assert Enum.map(record.calls, & &1.line) == [1, 3, 3]
+      assert [_] = record.errors
+      assert record.complete
     end
 
     test "removes the file's record as soon as it starts compiling", ctx do

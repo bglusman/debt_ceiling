@@ -23,6 +23,7 @@ defmodule DebtCeiling.CallsTest do
         file: rel,
         sha256: Calls.hash(content),
         version: Calls.version(),
+        complete: true,
         calls: [
           %{
             caller: {A, :run, 0},
@@ -127,7 +128,12 @@ defmodule DebtCeiling.CallsTest do
       File.write!(Path.join(ctx.root, "lib/b.ex"), "defmodule B do\n  # edited\nend\n")
 
       files = ["lib/d.ex", "lib/c.ex", "lib/b.ex", "lib/a.ex"]
-      assert Calls.stale(ctx.root, files, ctx.calls) == ["lib/b.ex", "lib/c.ex", "lib/d.ex"]
+
+      assert Calls.stale(ctx.root, files, ctx.calls) == [
+               {"lib/b.ex", :outdated},
+               {"lib/c.ex", :outdated},
+               {"lib/d.ex", :missing}
+             ]
     end
 
     test "content decides, not mtimes", ctx do
@@ -142,7 +148,34 @@ defmodule DebtCeiling.CallsTest do
       File.write!(Calls.record_path(ctx.calls, "lib/a.ex"), "corrupt")
 
       assert Calls.stale(ctx.root, ["lib/a.ex", "lib/gone.ex"], ctx.calls) ==
-               ["lib/a.ex", "lib/gone.ex"]
+               [{"lib/a.ex", :missing}, {"lib/gone.ex", :missing}]
+    end
+
+    test "a record whose source file is gone is outdated", ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      File.rm!(Path.join(ctx.root, "lib/a.ex"))
+
+      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == [{"lib/a.ex", :outdated}]
+    end
+
+    test "an incomplete record is stale, as incomplete only while it matches the file", ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex", complete: false))
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex", complete: false))
+      File.write!(Path.join(ctx.root, "lib/b.ex"), "defmodule B do\n  # edited\nend\n")
+
+      assert Calls.stale(ctx.root, ["lib/a.ex", "lib/b.ex"], ctx.calls) ==
+               [{"lib/a.ex", :incomplete}, {"lib/b.ex", :outdated}]
+
+      assert %{"lib/a.ex" => %{complete: false}} = Calls.read_all(ctx.calls)
+    end
+
+    test "a record that does not say whether it is complete is missing", ctx do
+      unsaid = Map.delete(record(ctx.root, "lib/a.ex"), :complete)
+      :ok = Calls.write(ctx.calls, unsaid)
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex", complete: nil))
+
+      assert Calls.stale(ctx.root, ["lib/a.ex", "lib/b.ex"], ctx.calls) ==
+               [{"lib/a.ex", :missing}, {"lib/b.ex", :missing}]
     end
   end
 

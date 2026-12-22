@@ -20,6 +20,8 @@ Planned, not in 0.1 yet:
   `deadlines:` config keys. Not counted as calls of tagged code:
   - dynamic calls (`apply/3`, a module in a variable, `struct/2`);
   - a struct in module-body code (e.g. `@default %S{}`);
+  - calls in a module created in a process spawned during compilation (`Module.create/3` in `Task.async/1`);
+  - calls in code compiled during compilation with no file name (`Code.compile_string/1`);
   - code in dependencies, test files compiled by ExUnit and files outside the rule's paths;
 - packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
 - the Markdown report and the sticky PR comment;

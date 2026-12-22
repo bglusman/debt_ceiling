@@ -16,8 +16,16 @@ defmodule DebtCeiling.Tracer do
   (the module's function, or the module body) and line. Calls a macro generates with
   `generated: true` or `location: :keep` are marked as such. It ignores the `behaviour_info/1` call
   `@behaviour` makes, structs named in typespecs, and calls to `Kernel`, `Kernel.SpecialForms`,
-  `Module` and the compiler's own `:elixir_*` modules. Dynamic calls (`apply/3`, a module in a
-  variable) and structs in module-body code (`@default %MyStruct{}`) are not seen.
+  `Module` and the compiler's own `:elixir_*` modules.
+
+  It does not see:
+
+    * dynamic calls (`apply/3`, a module in a variable);
+    * structs in module-body code (`@default %MyStruct{}`);
+    * calls in a module created in a process spawned while a file compiles (`Module.create/3` in
+      `Task.async/1`);
+    * calls in code compiled while a file compiles without that file's name
+      (`Code.compile_string/1`).
 
   A call belongs to the file being compiled, also when its code is located in another one: a
   template embedded with `@file`, or a function a macro defines with `location: :keep`. Such a call
@@ -26,10 +34,10 @@ defmodule DebtCeiling.Tracer do
   Each file's calls are written when the file finishes compiling, to
   `_build/<env>/debt_ceiling/calls/`, with the file's SHA-256 and the package version, so a stale
   record is found by content rather than by mtime. The previous record is removed when the file
-  starts compiling, and a file with a module that fails to compile gets none. Paths are relative to the project root (the
-  umbrella's in an umbrella); files outside it are not recorded. The tracer never raises into the
-  compiler: an internal error drops the event and is noted in the record, and without a Mix
-  project it records nothing.
+  starts compiling, and the record of a file with a module that failed to compile is marked
+  incomplete. Paths are relative to the project root (the umbrella's in an umbrella); files outside
+  it are not recorded. The tracer never raises into the compiler: an internal error drops the event
+  and is noted in the record, and without a Mix project it records nothing.
   """
 
   alias DebtCeiling.Calls
@@ -64,7 +72,7 @@ defmodule DebtCeiling.Tracer do
     case stack() do
       [state | rest] ->
         Process.put(@stack, rest)
-        stop(state)
+        stop(state, rest)
 
       [] ->
         :ok
@@ -94,7 +102,7 @@ defmodule DebtCeiling.Tracer do
 
   defp handle(_event, _env), do: :ok
 
-  # The old record goes first, so a failed compile or a failed write never leaves one behind.
+  # The old record goes first, so an interrupted compile or a failed write never leaves one behind.
   #
   # The hash is taken here, just after the compiler read the file. A save between the two gives a
   # record of the old calls under the new content's hash; Mix sees the newer mtime and compiles the
@@ -122,19 +130,43 @@ defmodule DebtCeiling.Tracer do
     end
   end
 
-  # A failure outside any module (a `raise` at the top level, after complete modules) is not
-  # visible here; the build fails and Mix compiles the file again, which replaces the record.
-  defp stop(%{open: 0} = state) do
+  defp stop(nil, _rest), do: :ok
+
+  # Code compiled under the name of a file still compiling (a macro calling `Code.compile_string/2`
+  # with `__CALLER__.file`) is part of that file: its events join the file's own, and only the
+  # outermost `:stop` writes the record.
+  defp stop(%{file: file} = state, rest) do
+    case Enum.find_index(rest, &match?(%{file: ^file}, &1)) do
+      nil -> write(state)
+      index -> Process.put(@stack, List.update_at(rest, index, &merge(&1, state)))
+    end
+  end
+
+  defp merge(outer, inner) do
+    events = Enum.map(inner.events, &%{&1 | index: &1.index + outer.count})
+
+    %{
+      outer
+      | open: outer.open + inner.open,
+        count: outer.count + inner.count,
+        events: events ++ outer.events,
+        errors: Enum.take(Enum.uniq(outer.errors ++ inner.errors), @max_errors)
+    }
+  end
+
+  # A module still open here failed: the record misses its later calls, so it is not complete. A
+  # failure outside any module (a `raise` at the top level, after complete modules) is not visible;
+  # the build fails and Mix compiles the file again, which replaces the record.
+  defp write(state) do
     Calls.write(state.dir, %{
       file: state.rel,
       sha256: state.sha256,
       version: Calls.version(),
+      complete: state.open == 0,
       calls: calls(state.events),
       errors: Enum.reverse(state.errors)
     })
   end
-
-  defp stop(_state), do: :ok
 
   defp stack, do: Process.get(@stack, [])
 
@@ -184,9 +216,9 @@ defmodule DebtCeiling.Tracer do
   defp caller(%Macro.Env{module: module}), do: {module, :body}
 
   # Elixir may report one call site as both an imported and a remote event (1.17 does). Events of
-  # one site (caller, callee, line, column and location) are split into the imported and the remote ones and the
-  # larger group kept, so the pair counts once while a macro expanding into one call twice keeps
-  # both.
+  # one site (caller, callee, line, column and location) are split into the imported and the remote
+  # ones and the larger group kept, so the pair counts once while a macro expanding into one call
+  # twice keeps both.
   defp calls(events) do
     events
     |> Enum.group_by(&{&1.caller, &1.callee, &1.line, &1.column, &1.at, family(&1.kind)})

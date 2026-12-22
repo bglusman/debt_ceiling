@@ -4,7 +4,14 @@ defmodule DebtCeiling.Calls do
   # directory (`_build/<env>/debt_ceiling/calls/`), named by the SHA-256 of the file's path relative
   # to the root. A record is
   #
-  #     %{file: rel, sha256: content hash, version: package version, calls: [call], errors: [String.t()]}
+  #     %{
+  #       file: rel,
+  #       sha256: content hash,
+  #       version: package version,
+  #       complete: boolean,
+  #       calls: [call],
+  #       errors: [String.t()]
+  #     }
   #
   # where a call is `%{caller:, callee:, line:, kind:, via_macro:}`: the caller is `{module, fun,
   # arity}` or `{module, :body}` (module-body code), the callee `{module, fun, arity}` or `{module,
@@ -13,8 +20,10 @@ defmodule DebtCeiling.Calls do
   # `at: {file, line}`, for display; its `line` is then that file's line. `errors` holds what went wrong
   # inside the tracer for that file (it never raises into the compiler).
   #
-  # A record is current when its hash matches the file's content and its version the package's:
-  # content, not mtime, decides, so a CI cache restored with reset mtimes stays current.
+  # `complete` is false when a module of the file failed to compile, so later calls may be missing.
+  #
+  # A record is current when it is complete, its hash matches the file's content and its version the
+  # package's. Content, not mtime, decides, so a CI cache restored with reset mtimes stays current.
   #
   # Two application env keys, internal and for tests only, override where records go:
   # `:debt_ceiling, :calls_dir` (the calls directory) and `:debt_ceiling, :root` (the directory record
@@ -36,15 +45,18 @@ defmodule DebtCeiling.Calls do
           file: String.t(),
           sha256: String.t(),
           version: String.t(),
+          complete: boolean(),
           calls: [call()],
           errors: [String.t()]
         }
+
+  @type stale_reason :: :missing | :outdated | :incomplete
 
   # The package's own version, fixed when it is compiled: a record written by another version may
   # hold calls of another shape.
   @version Mix.Project.config()[:version]
 
-  @record_keys Enum.sort([:file, :sha256, :version, :calls, :errors])
+  @record_keys Enum.sort([:file, :sha256, :version, :complete, :calls, :errors])
   @call_keys Enum.sort([:caller, :callee, :line, :kind, :via_macro])
 
   # A temporary file younger than this may belong to a compile still running.
@@ -143,26 +155,50 @@ defmodule DebtCeiling.Calls do
 
   @doc false
   # Every readable, well-formed record in the directory, by file. Anything else (a corrupt or
-  # misplaced record) is left out, so the file it belonged to reads as stale.
+  # misplaced record) is left out, so the file it belonged to reads as stale. Outdated and incomplete
+  # records are included: `stale/3` tells them apart.
   @spec read_all(Path.t()) :: %{String.t() => t()}
   def read_all(calls_dir) do
     for {_path, {:ok, record}} <- scan(calls_dir), into: %{}, do: {record.file, record}
   end
 
   @doc false
-  # The files (relative to `root`, as `DebtCeiling.Files` lists them) without a current record: no
-  # record, a hash other than the file's content (or no readable file) or another package version.
-  @spec stale(Path.t(), [String.t()], Path.t()) :: [String.t()]
+  # The files (relative to `root`, as `DebtCeiling.Files` lists them) without a current record, sorted,
+  # each with the reason:
+  #
+  #   * `:missing`: no readable record;
+  #   * `:outdated`: the record is of other content (or the file cannot be read) or was written by
+  #     another package version;
+  #   * `:incomplete`: the record is of this content, but a module of the file failed to compile. After
+  #     a compile that succeeded, the file rescued that failure, and compiling it again gives the same.
+  #
+  # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
+  # record. Straight after a compile in the same VM a record may thus still be missing for a moment:
+  # callers should check again briefly before they act on `:missing`.
+  @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
   def stale(root, files, calls_dir) do
-    files
-    |> Enum.reject(&current?(root, &1, calls_dir))
-    |> Enum.sort()
+    for rel <- Enum.sort(files),
+        reason = stale_reason(root, rel, calls_dir),
+        do: {rel, reason}
   end
 
-  defp current?(root, rel, calls_dir) do
-    with {:ok, record} <- read(record_path(calls_dir, rel)),
-         true <- record.file == rel and record.version == @version,
-         {:ok, content} <- File.read(Path.join(root, rel)) do
+  defp stale_reason(root, rel, calls_dir) do
+    case read(record_path(calls_dir, rel)) do
+      {:ok, record} ->
+        cond do
+          not matches?(record, root) -> :outdated
+          not record.complete -> :incomplete
+          true -> nil
+        end
+
+      :invalid ->
+        :missing
+    end
+  end
+
+  defp matches?(record, root) do
+    with true <- record.version == @version,
+         {:ok, content} <- File.read(Path.join(root, record.file)) do
       record.sha256 == hash(content)
     else
       _ -> false
@@ -171,7 +207,8 @@ defmodule DebtCeiling.Calls do
 
   @doc false
   # Removes the records of files no longer under `root`, corrupt records and temporary files left by
-  # an interrupted write (a minute old or more); returns the files whose records went, sorted. Other files are left alone.
+  # an interrupted write (a minute old or more); returns the files whose records went, sorted. Other
+  # files are left alone.
   @spec prune(Path.t(), Path.t()) :: [String.t()]
   def prune(root, calls_dir) do
     temps = temp_files(calls_dir)
@@ -265,7 +302,8 @@ defmodule DebtCeiling.Calls do
 
   defp record?(record) do
     Enum.sort(Map.keys(record)) == @record_keys and is_binary(record.file) and
-      is_binary(record.sha256) and is_binary(record.version) and string_list?(record.errors) and
+      is_binary(record.sha256) and is_binary(record.version) and is_boolean(record.complete) and
+      string_list?(record.errors) and
       is_list(record.calls) and Enum.all?(record.calls, &call?/1)
   end
 
