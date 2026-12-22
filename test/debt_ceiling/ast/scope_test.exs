@@ -82,6 +82,83 @@ defmodule DebtCeiling.AST.ScopeTest do
     assert parent.aliases == %{}
   end
 
+  describe "protocols" do
+    test "defprotocol is a module, nested like defmodule" do
+      [top, nested, after_nested] =
+        probes("""
+        defprotocol Proto do
+          def f(x)
+          probe()
+        end
+
+        defmodule Outer do
+          defprotocol Inner do
+            def g(x), do: probe()
+          end
+
+          probe()
+        end
+        """)
+
+      assert top.module == Proto and top.scope == {Proto, :body}
+      assert nested.module == Outer.Inner and nested.scope == {Outer.Inner, :g, 1}
+      assert after_nested.scope == {Outer, :body}
+      assert after_nested.aliases == %{Inner => Outer.Inner}
+    end
+
+    test "defimpl is the protocol joined with the for: module, aliases expanded" do
+      [impl, short_form, outer] =
+        probes("""
+        defmodule Outer do
+          alias My.Thing
+
+          defimpl String.Chars, for: Thing do
+            def to_string(_), do: probe()
+          end
+
+          defimpl Inspect, for: Thing, do: probe()
+
+          probe()
+        end
+        """)
+
+      assert impl.module == String.Chars.My.Thing
+      assert impl.scope == {String.Chars.My.Thing, :to_string, 1}
+      assert impl.aliases == %{Thing => My.Thing}
+      assert short_form.scope == {Inspect.My.Thing, :body}
+      assert outer.scope == {Outer, :body}
+    end
+
+    test "defimpl without for: implements for the enclosing module" do
+      [impl, outside] =
+        probes("""
+        defmodule Outer do
+          defimpl Enumerable do
+            probe()
+          end
+        end
+
+        defimpl Enumerable do
+          probe()
+        end
+        """)
+
+      assert impl.scope == {Enumerable.Outer, :body}
+      assert outside.scope == {Enumerable, :body}
+    end
+
+    test "defimpl for a list of modules takes the protocol's name" do
+      [impl] =
+        probes("""
+        defimpl Proto, for: [A, B] do
+          probe()
+        end
+        """)
+
+      assert impl.module == Proto and impl.scope == {Proto, :body}
+    end
+  end
+
   test "expand returns nil for what it cannot resolve" do
     env = %{module: nil, aliases: %{}, imports: [], scope: nil}
     assert Scope.expand({:mod, [], nil}, env) == nil

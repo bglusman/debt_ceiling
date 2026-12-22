@@ -4,7 +4,9 @@ defmodule DebtCeiling.AST.Scope do
   #
   # The environment given with each node has:
   #
-  #   * `module` - the enclosing module, with nested `defmodule` names joined (`Outer.Inner`), or `nil`
+  #   * `module` - the enclosing module, with nested `defmodule` names joined (`Outer.Inner`), or `nil`.
+  #     `defprotocol` is a module like `defmodule`; `defimpl P, for: M` is `P.M` (`P.Outer` without
+  #     `for:` inside `Outer`, and `P` for a list of modules)
   #   * `aliases` - a map from the short alias atom (`Inner`) to the module it names
   #   * `imports` - a list of `{module, filter}`, newest first, where `filter` is `:all`,
   #     `{:only, [{name, arity}]}` or `{:except, [{name, arity}]}`; `Kernel` is imported to begin with
@@ -70,7 +72,8 @@ defmodule DebtCeiling.AST.Scope do
     Enum.reduce(exprs, {env, acc}, fn expr, {env, acc} -> visit(expr, env, acc, fun) end)
   end
 
-  defp visit({:defmodule, _, [name, [{:do, body}]]} = node, env, acc, fun) do
+  defp visit({kind, _, [name, [{:do, body}]]} = node, env, acc, fun)
+       when kind in [:defmodule, :defprotocol] do
     acc = fun.(node, env, acc)
     {module, env} = define_module(name, env)
 
@@ -80,6 +83,26 @@ defmodule DebtCeiling.AST.Scope do
         else: visit(body, env, acc, fun)
 
     {env, acc}
+  end
+
+  defp visit({:defimpl, _, [protocol | rest]} = node, env, acc, fun) do
+    case impl_parts(rest) do
+      {:ok, opts, body} ->
+        acc = fun.(node, env, acc)
+        # The protocol and the `for:` modules are references, visited in the enclosing env.
+        {_env, acc} = visit_all([protocol | Keyword.values(opts)], env, acc, fun)
+
+        {_inner, acc} =
+          case impl_module(protocol, opts, env) do
+            nil -> visit(body, env, acc, fun)
+            module -> visit(body, %{env | module: module, scope: {module, :body}}, acc, fun)
+          end
+
+        {env, acc}
+
+      :error ->
+        visit_node(node, env, acc, fun)
+    end
   end
 
   defp visit({kind, _, [head | rest]} = node, env, acc, fun) when kind in @defs do
@@ -104,12 +127,7 @@ defmodule DebtCeiling.AST.Scope do
     end
   end
 
-  defp visit({form, _, args} = node, env, acc, fun) do
-    acc = fun.(node, env, acc)
-    {_env, acc} = if is_atom(form), do: {env, acc}, else: visit(form, env, acc, fun)
-    {_env, acc} = if is_list(args), do: visit_all(args, env, acc, fun), else: {env, acc}
-    {env, acc}
-  end
+  defp visit({_form, _, _args} = node, env, acc, fun), do: visit_node(node, env, acc, fun)
 
   defp visit({left, right} = node, env, acc, fun) do
     acc = fun.(node, env, acc)
@@ -124,6 +142,45 @@ defmodule DebtCeiling.AST.Scope do
   end
 
   defp visit(literal, env, acc, fun), do: {env, fun.(literal, env, acc)}
+
+  defp visit_node({form, _, args} = node, env, acc, fun) do
+    acc = fun.(node, env, acc)
+    {_env, acc} = if is_atom(form), do: {env, acc}, else: visit(form, env, acc, fun)
+    {_env, acc} = if is_list(args), do: visit_all(args, env, acc, fun), else: {env, acc}
+    {env, acc}
+  end
+
+  # `defimpl P, for: M do ... end` (and `defimpl P do ... end`, or `do:` among the options): the
+  # options without `:do`, and the body.
+  defp impl_parts(rest) do
+    if rest != [] and Enum.all?(rest, &(is_list(&1) and Keyword.keyword?(&1))) do
+      case Keyword.pop(Enum.concat(rest), :do) do
+        {nil, _opts} -> :error
+        {body, opts} -> {:ok, opts, body}
+      end
+    else
+      :error
+    end
+  end
+
+  # Mirrors Kernel.defimpl/3: the protocol joined with the `for:` module (the enclosing module without
+  # one). A list of modules, or a module not known without running code, gives the protocol's name.
+  defp impl_module(protocol, opts, env) do
+    case expand(protocol, env) do
+      nil ->
+        nil
+
+      proto ->
+        target =
+          case Keyword.fetch(opts, :for) do
+            {:ok, list} when is_list(list) -> nil
+            {:ok, target} -> expand(target, env)
+            :error -> env.module
+          end
+
+        if target, do: Module.concat(proto, target), else: proto
+    end
+  end
 
   defp visit_all(nodes, env, acc, fun) do
     acc = Enum.reduce(nodes, acc, fn node, acc -> elem(visit(node, env, acc, fun), 1) end)

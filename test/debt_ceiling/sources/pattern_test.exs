@@ -157,6 +157,31 @@ defmodule DebtCeiling.Sources.PatternTest do
     test "code outside a module has no scope" do
       assert found("scripts/run.exs", @get_env) == [{1, nil}]
     end
+
+    @tag :tmp_dir
+    test "findings in defprotocol and defimpl bodies carry their module", %{tmp_dir: dir} do
+      File.mkdir_p!(Path.join(dir, "lib"))
+
+      File.write!(Path.join(dir, "lib/p.ex"), """
+      defmodule P04.Legacy do
+        defimpl String.Chars, for: P04.Legacy do
+          def to_string(_), do: Application.get_env(:p04, :in_defimpl)
+        end
+      end
+
+      defprotocol P04.Proto do
+        @fallback Application.get_env(:p04, :in_protocol)
+        def f(x)
+      end
+      """)
+
+      assert {:ok, findings} = run(["lib/p.ex"], [pattern: @get_env], dir)
+
+      assert Enum.map(findings, &{&1.line, &1.scope}) == [
+               {3, {String.Chars.P04.Legacy, :to_string, 1}},
+               {8, {P04.Proto, :body}}
+             ]
+    end
   end
 
   describe "structs, attributes and match" do
