@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   test:
-    name: Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}
-    runs-on: ubuntu-24.04
+    name: Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -23,11 +23,17 @@ jobs:
           # The minimum supported pair.
           - elixir: "1.18"
             otp: "27"
+            os: ubuntu-24.04
           # The latest pair; formatting is checked here only, since the formatter's output differs
           # between Elixir versions.
           - elixir: "1.20"
             otp: "29"
+            os: ubuntu-24.04
             latest: true
+          # macOS, latest pair only: its temp dirs are symlinks, which git resolves in what it reports.
+          - elixir: "1.20"
+            otp: "29"
+            os: macos-latest
     env:
       MIX_ENV: test
     steps:

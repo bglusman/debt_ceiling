@@ -15,7 +15,11 @@ defmodule DebtCeiling.Test.GitRepoTest do
     assert GitRepo.git(repo, ["symbolic-ref", "--short", "HEAD"]) == "main"
     assert GitRepo.git(repo, ["config", "--local", "commit.gpgsign"]) == "false"
     assert GitRepo.git(repo, ["config", "--local", "user.email"]) != ""
-    assert String.starts_with?(repo, Path.expand(System.tmp_dir!()))
+    {tmp, 0} = System.cmd("pwd", ["-P"], cd: System.tmp_dir!())
+    assert String.starts_with?(repo, String.trim_trailing(tmp, "\n") <> "/")
+    # Resolved: no symlink anywhere in the path.
+    assert {resolved, 0} = System.cmd("pwd", ["-P"], cd: repo)
+    assert String.trim_trailing(resolved, "\n") == repo
   end
 
   test "new/0 returns distinct repos" do

@@ -23,7 +23,7 @@ defmodule Mix.Tasks.DebtCeilingTest do
     previous_shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
     cwd = File.cwd!()
-    repo = GitRepo.new() |> Path.expand() |> real_path()
+    repo = GitRepo.new()
     File.cd!(repo)
 
     on_exit(fn ->
@@ -33,11 +33,6 @@ defmodule Mix.Tasks.DebtCeilingTest do
     end)
 
     %{repo: repo}
-  end
-
-  # macOS tmp dirs are symlinks; File.cwd!/0 returns the resolved path.
-  defp real_path(path) do
-    File.cd!(path, fn -> File.cwd!() end)
   end
 
   defp config(repo) do

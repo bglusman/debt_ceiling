@@ -2,7 +2,8 @@ defmodule DebtCeiling.Test.GitRepo do
   @moduledoc """
   Throwaway git repositories for tests (test-only helper).
 
-  Every repo lives under `System.tmp_dir!/0`. Remove it when the test ends:
+  Every repo lives under `System.tmp_dir!/0`, at its resolved path (no symlinks). Remove it when the
+  test ends:
 
       setup do
         repo = DebtCeiling.Test.GitRepo.new()
@@ -28,6 +29,11 @@ defmodule DebtCeiling.Test.GitRepo do
       )
 
     File.mkdir_p!(path)
+    # The resolved path: a macOS temp dir is a symlink (`/var` -> `/private/var`), and git reports
+    # worktree paths resolved. `pwd -P` runs in a child process, so the VM's working directory (shared
+    # by async tests) never changes.
+    {resolved, 0} = System.cmd("pwd", ["-P"], cd: path)
+    path = String.trim_trailing(resolved, "\n")
 
     try do
       git(path, ["init", "-q", "-b", "main"])
