@@ -104,17 +104,26 @@ defmodule DebtCeiling.Compiler.App do
   def modules(%__MODULE__{}), do: beams(Mix.Project.compile_path(), fn _name -> true end)
 
   @doc false
-  # Those of `modules` that belong to the app's dependencies or to another app of the umbrella, declared
-  # as a dependency or not, each with its `.beam` file and that app's name, the declared ones first.
-  # Elixir's and Erlang's own modules are in none.
+  # Those of `modules` that belong to the app's dependencies, or in an umbrella to any other app or
+  # dependency of it, each with its `.beam` file and that app's name, the declared ones first: an app
+  # may have to judge a call of code that only another app declares. Elixir's and Erlang's own modules
+  # are in none.
   @spec dep_modules(t(), [module()]) :: [{module(), Path.t(), String.t()}]
   def dep_modules(%__MODULE__{} = app, modules) do
     wanted = MapSet.new(modules, &Atom.to_string/1)
     lib = Path.join(Mix.Project.build_path(), "lib")
 
-    for dep <- declared() ++ undeclared(app),
+    for dep <- Enum.uniq(declared() ++ undeclared(app) ++ others(app, lib)),
         {module, beam} <- beams(Path.join([lib, dep, "ebin"]), &(&1 in wanted)),
         do: {module, beam, dep}
+  end
+
+  defp others(app, lib) do
+    with [_ | _] <- siblings(app), {:ok, names} <- File.ls(lib) do
+      Enum.sort(names) -- [to_string(app.name)]
+    else
+      _ -> []
+    end
   end
 
   defp declared,

@@ -173,10 +173,10 @@ defmodule DebtCeiling.Compiler.Check do
   end
 
   # What this check decided is not for the next app to say again.
-  defp settle(%{manifests: manifests}, undecided) do
+  defp settle(%{manifests: manifests}, decided) do
     for {path, %{undecided: before} = manifest} <- manifests,
         Manifest.this_vm?(manifest),
-        left = Map.take(before, undecided),
+        left = Map.drop(before, decided),
         left != before,
         do: Manifest.write(path, %{manifest | undecided: left})
 
@@ -252,8 +252,8 @@ defmodule DebtCeiling.Compiler.Check do
       )
 
     own? = fn site -> is_map_key(context.records, site.file) end
-    undecided = for %{sites: [site | _]} = new <- new, not NewCalls.final?(new), do: site
-    settle(pending, Enum.map(undecided, &Join.site_key/1))
+    {decided, undecided} = Enum.split_with(new, &NewCalls.final?/1)
+    settle(pending, Enum.map(decided, &Join.site_key(hd(&1.sites))))
 
     # Another app's call is only taken up to say what it said it could not.
     new = Enum.filter(new, &(own?.(hd(&1.sites)) or NewCalls.final?(&1)))
@@ -274,7 +274,7 @@ defmodule DebtCeiling.Compiler.Check do
       failed: Enum.sum(for {%{sites: sites}, true} <- new, do: length(sites)),
       undecided:
         for(
-          site <- undecided,
+          %{sites: [site | _]} <- undecided,
           own?.(site),
           into: %{},
           do: {Join.site_key(site), context.warnings_as_errors?}
