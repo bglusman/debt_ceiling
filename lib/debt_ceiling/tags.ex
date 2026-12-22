@@ -55,6 +55,8 @@ defmodule DebtCeiling.Tags do
           }
   end
 
+  alias DebtCeiling.AtomicFile
+
   @keys [:reason, :instead, :until, :strict, :on_due]
   @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: :warn]
   @config_file ".debt_ceiling.exs"
@@ -271,12 +273,21 @@ defmodule DebtCeiling.Tags do
   # mtimes have one-second resolution, so a beam whose mtime is not before the second the cache is
   # written is not cached (it could change again within that second without changing its key).
   #
+  # Targets are expected to be unique: when the same target comes twice (the same module given twice),
+  # the first tag is kept, with the problem `also declared at <file>:<line>`.
+  #
   # An unreadable beam is an error naming it.
   @spec index([{module(), String.t()}], String.t()) ::
           {:ok, %{Tag.target() => Tag.t()}, [module()]} | {:error, String.t()}
   def index(modules, cache_path) do
     if module_list?(modules) do
-      cache = read_cache(cache_path)
+      loaded = read_cache(cache_path)
+
+      cache =
+        case loaded do
+          {:ok, entries} -> entries
+          :invalid -> %{}
+        end
 
       modules
       |> Enum.reduce_while({:ok, []}, fn {module, beam}, {:ok, entries} ->
@@ -288,7 +299,7 @@ defmodule DebtCeiling.Tags do
       |> case do
         {:ok, entries} ->
           entries = Enum.reverse(entries)
-          write_cache(cache_path, entries)
+          write_cache(cache_path, entries, loaded)
           {:ok, index_tags(entries), no_docs(entries)}
 
         error ->
@@ -326,13 +337,28 @@ defmodule DebtCeiling.Tags do
     end
   end
 
+  # Targets are expected to be unique. When two tags share one (a module given twice), the first is
+  # kept and names the other in its problems, for the compiler to report.
   defp index_tags(entries) do
-    for {_module, _key, tags} when is_list(tags) <- entries, tag <- tags, into: %{} do
-      {tag.target, tag}
+    for {_module, _key, tags} when is_list(tags) <- entries, tag <- tags, reduce: %{} do
+      index ->
+        case Map.fetch(index, tag.target) do
+          {:ok, kept} ->
+            problem = "also declared at #{location(tag)}"
+            %{index | tag.target => %{kept | problems: kept.problems ++ [problem]}}
+
+          :error ->
+            Map.put(index, tag.target, tag)
+        end
     end
   end
 
-  defp no_docs(entries), do: for({module, _key, {:error, :no_docs}} <- entries, do: module)
+  defp location(%Tag{file: nil}), do: "an unknown file"
+  defp location(%Tag{file: file, line: nil}), do: file
+  defp location(%Tag{file: file, line: line}), do: "#{file}:#{line}"
+
+  defp no_docs(entries),
+    do: Enum.uniq(for({module, _key, {:error, :no_docs}} <- entries, do: module))
 
   # Not `:safe`: tags hold the project's and its dependencies' module and function atoms, which a
   # fresh VM has not loaded. The cache is written only by this package under `_build/`, so it is
@@ -342,9 +368,9 @@ defmodule DebtCeiling.Tags do
          {@cache_tag, @cache_version, @package_version, entries} when is_map(entries) <-
            decode(binary),
          true <- Enum.all?(entries, &cache_entry?/1) do
-      entries
+      {:ok, entries}
     else
-      _ -> %{}
+      _ -> :invalid
     end
   end
 
@@ -371,9 +397,9 @@ defmodule DebtCeiling.Tags do
 
   defp cache_entry?(_entry), do: false
 
-  # Written through a temporary file and a rename, so a reader never sees half a file. A cache that
-  # cannot be written is not an error: the next call reads the beams again.
-  defp write_cache(path, entries) do
+  # Written through `AtomicFile`. A cache that cannot be written is not an error: the next call reads
+  # the beams again. Nothing is written when the file was valid and already holds the entries to keep.
+  defp write_cache(path, entries, loaded) do
     cutoff = System.os_time(:second)
 
     cached =
@@ -381,22 +407,14 @@ defmodule DebtCeiling.Tags do
         {key, value}
       end
 
-    binary = :erlang.term_to_binary({@cache_tag, @cache_version, @package_version, cached})
+    if loaded != {:ok, cached} do
+      binary = :erlang.term_to_binary({@cache_tag, @cache_version, @package_version, cached})
 
-    tmp =
-      Path.join(
-        Path.dirname(path),
-        ".#{Path.basename(path)}.#{System.unique_integer([:positive])}.tmp"
-      )
-
-    with :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(tmp, binary),
-         :ok <- File.rename(tmp, path) do
-      :ok
-    else
-      _ ->
-        _ = File.rm(tmp)
-        :ok
+      with :ok <- File.mkdir_p(Path.dirname(path)) do
+        _ = AtomicFile.write(path, binary)
+      end
     end
+
+    :ok
   end
 end

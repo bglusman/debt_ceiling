@@ -430,6 +430,43 @@ defmodule DebtCeiling.TagsTest do
       assert message =~ beams[Funs]
     end
 
+    test "a fully cached call does not rewrite the cache", %{tmp_dir: dir} do
+      beams = compile!(dir)
+      age!(beams)
+      cache = Path.join(dir, "tags.etf")
+      {:ok, first, []} = Tags.index(Enum.to_list(beams), cache)
+
+      old = System.os_time(:second) - 100
+      File.touch!(cache, old)
+      content = File.read!(cache)
+
+      assert Tags.index(Enum.to_list(beams), cache) == {:ok, first, []}
+      assert File.stat!(cache, time: :posix).mtime == old
+      assert File.read!(cache) == content
+
+      # A call that drops a module changes what is kept, so it writes.
+      {:ok, _index, []} = Tags.index([{Legacy, beams[Legacy]}], cache)
+      assert File.stat!(cache, time: :posix).mtime != old
+    end
+
+    test "a target declared twice keeps the first tag, which names the other", %{tmp_dir: dir} do
+      beams = compile!(dir)
+      cache = Path.join(dir, "tags.etf")
+      also = "also declared at #{Path.join(@fixture, "legacy.ex")}:1"
+
+      assert {:ok, index, []} =
+               Tags.index([{Legacy, beams[Legacy]}, {Legacy, beams[Legacy]}], cache)
+
+      assert %Tag{reason: "legacy adapter", problems: [^also]} =
+               index[Legacy]
+
+      assert {:ok, index, []} = Tags.index([{Funs, beams[Funs]}, {Funs, beams[Funs]}], cache)
+
+      assert %Tag{problems: ["also declared at " <> _]} = index[{Funs, :compute, 2}]
+      assert %Tag{problems: problems} = index[{Funs, :typo, 0}]
+      assert List.last(problems) =~ "also declared at "
+    end
+
     test "a module without docs is listed, and cached too", %{tmp_dir: dir} do
       beams = compile!(dir, files: ["plain.ex"], docs: false)
       age!(beams)
@@ -438,6 +475,9 @@ defmodule DebtCeiling.TagsTest do
       assert Tags.index(Enum.to_list(beams), cache) == {:ok, %{}, [Plain]}
       spoil!(beams[Plain])
       assert Tags.index(Enum.to_list(beams), cache) == {:ok, %{}, [Plain]}
+
+      assert Tags.index([{Plain, beams[Plain]}, {Plain, beams[Plain]}], cache) ==
+               {:ok, %{}, [Plain]}
     end
 
     test "a corrupt or foreign cache file is ignored and rewritten", %{tmp_dir: dir} do
@@ -460,6 +500,15 @@ defmodule DebtCeiling.TagsTest do
         assert Tags.index(Enum.to_list(beams), cache) == {:ok, expected, []}
         assert File.read!(cache) != content
       end
+    end
+
+    test "a corrupt cache is rewritten even when nothing can be cached yet", %{tmp_dir: dir} do
+      beams = compile!(dir)
+      cache = Path.join(dir, "tags.etf")
+      File.write!(cache, "not etf")
+
+      {:ok, _index, []} = Tags.index(Enum.to_list(beams), cache)
+      assert File.read!(cache) != "not etf"
     end
 
     test "only the given modules' entries are kept in the cache", %{tmp_dir: dir} do

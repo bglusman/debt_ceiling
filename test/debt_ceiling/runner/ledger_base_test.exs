@@ -379,6 +379,29 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert name.(config, "0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
   end
 
+  @tag :tmp_dir
+  test "the cache name is stable across loads of a config with dated debt tags", %{tmp_dir: dir} do
+    File.write!(
+      Path.join(dir, ".debt_ceiling.exs"),
+      ~s([debt_tags: [{HTTPoison, reason: "use Req", until: ~D[2027-06-30], on_due: :fail}, ) <>
+        ~s({{Jason, :decode!, 1}, reason: "r", until: ~D[2027-01-01]}], ) <>
+        ~s(rules: [led: [source: DebtCeiling.Test.StubSource, policy: :ledger]]])
+    )
+
+    {:ok, first} = DebtCeiling.Config.load(dir)
+    {:ok, second} = DebtCeiling.Config.load(dir)
+    assert [%DebtCeiling.Tags.Tag{until: ~D[2027-06-30]}, _] = first.debt_tags
+    [rule] = first.rules
+
+    assert LedgerBase.cache_name("t", 1, rule, first) ==
+             LedgerBase.cache_name("t", 1, hd(second.rules), second)
+
+    changed = %{first | debt_tags: [%{hd(first.debt_tags) | until: ~D[2027-07-01]}]}
+
+    refute LedgerBase.cache_name("t", 1, rule, first) ==
+             LedgerBase.cache_name("t", 1, rule, changed)
+  end
+
   test "the cache name holds the package's own version by default" do
     rule = DebtCeiling.Rule.new(name: :led, source: StubSource, policy: :ledger, tier: :advisory)
     config = %DebtCeiling.Config{root: "/a", rules: [rule]}

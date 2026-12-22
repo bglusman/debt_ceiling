@@ -16,7 +16,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
   # ledger cache files older than 30 days (only under `cache/ledger`: the rest of `cache_dir` belongs
   # to sources).
 
-  alias DebtCeiling.{Config, Context, Finding, Git, Rule, Worktree}
+  alias DebtCeiling.{AtomicFile, Config, Context, Finding, Git, Rule, Worktree}
   alias DebtCeiling.Runner.Base, as: RunnerBase
 
   @type result :: {:ok, [Finding.t()]} | {:error, String.t()}
@@ -243,20 +243,10 @@ defmodule DebtCeiling.Runner.LedgerBase do
   defp write_cache(nil, _findings), do: :ok
 
   defp write_cache(path, findings) do
-    tmp =
-      Path.join(
-        Path.dirname(path),
-        ".#{Path.basename(path)}.#{System.unique_integer([:positive])}.tmp"
-      )
-
-    with :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(tmp, :erlang.term_to_binary(findings)),
-         :ok <- File.rename(tmp, path) do
-      :ok
-    else
-      _ ->
-        _ = File.rm(tmp)
-        :ok
+    with :ok <- File.mkdir_p(Path.dirname(path)) do
+      _ = AtomicFile.write(path, :erlang.term_to_binary(findings))
     end
+
+    :ok
   end
 end

@@ -202,6 +202,8 @@ defmodule DebtCeiling.BaselineTest do
     files = %{
       ".r.txt.123.tmp" => old,
       ".r.txt.456.tmp" => System.os_time(:second),
+      ".r.txt.999.123.tmp" => old,
+      ".r.txt.999.456.tmp" => System.os_time(:second),
       ".r.txt.txt.1.tmp" => old,
       ".other.txt.7.tmp" => old,
       ".r.txt.x.tmp" => old
@@ -215,7 +217,14 @@ defmodule DebtCeiling.BaselineTest do
     assert Baseline.write(root, baseline(%{["a"] => 1})) == :ok
 
     assert dir |> File.ls!() |> Enum.sort() ==
-             [".other.txt.7.tmp", ".r.txt.456.tmp", ".r.txt.txt.1.tmp", ".r.txt.x.tmp", "r.txt"]
+             [
+               ".other.txt.7.tmp",
+               ".r.txt.456.tmp",
+               ".r.txt.999.456.tmp",
+               ".r.txt.txt.1.tmp",
+               ".r.txt.x.tmp",
+               "r.txt"
+             ]
   end
 
   test "a successful write leaves no temp file behind", %{tmp_dir: root} do
