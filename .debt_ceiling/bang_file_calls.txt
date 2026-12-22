@@ -1,3 +1,2 @@
 # rule: bang_file_calls
 # version: 1
-lib/debt_ceiling/cli.ex	1

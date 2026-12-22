@@ -6,12 +6,14 @@
 [
   rules: [
     bang_file_calls: [
-      # Every function of File whose name ends in `!`: the config is Elixir.
+      # Every function of File whose name ends in `!` (the config is Elixir), except those about the
+      # current directory: without one Mix does not start, so it is not the user's input.
       pattern:
         {:call, File,
          for(
            {name, _arity} <- File.__info__(:functions),
            String.ends_with?(to_string(name), "!"),
+           name not in [:cwd!, :cd!],
            uniq: true,
            do: name
          )},
