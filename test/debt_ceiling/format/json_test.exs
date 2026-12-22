@@ -1,5 +1,6 @@
 defmodule DebtCeiling.Format.JSONTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   alias DebtCeiling.Format.JSON, as: Fmt
   alias DebtCeiling.{Finding, Outcome, Report}
@@ -10,7 +11,7 @@ defmodule DebtCeiling.Format.JSONTest do
     )
   end
 
-  defp decode(report), do: report |> Fmt.render() |> JSON.decode!()
+  defp decode(report), do: report |> Fmt.render() |> Jason.decode!()
 
   test "round-trips with the documented fields" do
     ledger_new =
@@ -268,5 +269,52 @@ defmodule DebtCeiling.Format.JSONTest do
       decode(%Report{root: "/p", mode: :local, outcomes: [%{o | groups: []}]})["rules"]
 
     assert ungrouped["groups"] == []
+  end
+
+  test "escapes only what JSON requires, and writes every scalar" do
+    f =
+      finding("lib/n.ex",
+        data: %{
+          text: "q\" b\\ n\n r\r t\t nul\0 esc\e del\d é 🎉 /",
+          float: 1.5,
+          big: 1.0e30,
+          neg: -3,
+          yes: true,
+          empty: [%{}, []]
+        }
+      )
+
+    o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+    report = %Report{root: "/p", mode: :local, outcomes: [o]}
+
+    assert Fmt.render(report) =~
+             ~S("text":"q\" b\\ n\n r\r t\t nul\u0000 esc\u001b del) <> "\d é 🎉 /\""
+
+    [%{"findings" => [d]}] = decode(report)["rules"]
+
+    assert d["data"] == %{
+             "text" => "q\" b\\ n\n r\r t\t nul\0 esc\e del\d é 🎉 /",
+             "float" => 1.5,
+             "big" => 1.0e30,
+             "neg" => -3,
+             "yes" => true,
+             "empty" => [%{}, []]
+           }
+  end
+
+  property "any JSON value in a finding's data survives a JSON parser" do
+    scalar =
+      one_of([string(:utf8), string(0..127), integer(), float(), boolean(), constant(nil)])
+
+    # Not `map_of/2`: it gives up when a small size yields too few distinct keys.
+    object = fn value -> {string(:utf8), value} |> list_of() |> map(&Map.new/1) end
+    value = tree(scalar, fn inner -> one_of([list_of(inner), object.(inner)]) end)
+
+    check all(data <- object.(value)) do
+      f = finding("lib/n.ex", data: data)
+      o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+      [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+      assert hd(rule["findings"])["data"] == data
+    end
   end
 end

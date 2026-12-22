@@ -133,6 +133,6 @@ defmodule DebtCeiling.E2ETest do
              ])
 
     assert %{"base" => %{"commit" => ^tip, "mode" => "merge_ref"}} =
-             repo |> Path.join("report.json") |> File.read!() |> JSON.decode!()
+             repo |> Path.join("report.json") |> File.read!() |> Jason.decode!()
   end
 end

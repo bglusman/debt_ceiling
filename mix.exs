@@ -8,7 +8,7 @@ defmodule DebtCeiling.MixProject do
     [
       app: :debt_ceiling,
       version: @version,
-      elixir: "~> 1.18",
+      elixir: "~> 1.17",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
       test_ignore_filters: [~r"^test/fixtures/"],
@@ -30,6 +30,8 @@ defmodule DebtCeiling.MixProject do
   defp deps do
     [
       {:stream_data, "~> 1.1", only: :test},
+      # Reads the JSON report in tests: Elixir's own JSON is new in 1.18.
+      {:jason, "~> 1.4", only: :test},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false}
     ]
   end

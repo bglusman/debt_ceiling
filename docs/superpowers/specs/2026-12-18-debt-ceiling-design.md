@@ -81,8 +81,9 @@ Anti-goals (a failure even if it works):
   need it to compile. `@doc debt:` is plain doc metadata, inert without the package (verified: it survives
   `@doc false` and `@moduledoc false` in either order, with no warning, and reads back with
   `Code.fetch_docs/1`).
-- **Minimum Elixir 1.18 (builder's call, made).** Elixir's built-in `JSON` replaces `jason`, so the package
-  has **no hard dependencies**. Both target codebases run 1.20; 1.15-1.17 are past their support window.
+- **Elixir 1.17 to 1.20, each tested separately in CI (owner's decision, 2026-12-22; was 1.18+).** Elixir's
+  built-in `JSON` is new in 1.18, so the JSON report has a small encoder of its own and the package still has
+  **no hard dependencies**. Both target codebases run 1.20.
   `igniter` is the only `optional: true` dependency (its installer task uses a compile-time macro).
 - Adapters for optional tools (Credo) are compiled unconditionally and check for their tool at run time.
   A compile-time `Code.ensure_loaded?/1` guard does not work (verified: Mix's code-path pruning hides an
@@ -491,7 +492,7 @@ The installer writes one workflow:
 All **(builder's call, made)** unless marked verified; listed so the owner can check them in one place.
 
 1. Native cycles and shapes instead of Reach in 0.1.0 (section 4).
-2. Minimum Elixir 1.18; no hard dependencies (section 3).
+2. Minimum Elixir 1.17 (owner's decision); no hard dependencies (section 3).
 3. Adapters checked at run time, not compile time (verified necessary; section 3).
 4. Credo in a subprocess with a `debt_ceiling` profile (6.3).
 5. Pattern counters on the AST only; the tracer serves debt tags alone (6.3).
@@ -517,7 +518,7 @@ All **(builder's call, made)** unless marked verified; listed so the owner can c
 - The Credo adapter's test runs real Credo on a fixture and pins the JSON shape.
 - The comment script runs against a fake `gh` that applies the workflow's own `--jq` filters.
 - A mutation-testing pass on the engine before 0.1.0; each surviving mutant killed or explained.
-- CI matrix: Elixir 1.18 / OTP 27 and the latest pair.
+- CI matrix: Elixir 1.17, 1.18, 1.19 and 1.20, each on its own (1.17 on OTP 25), plus macOS on the latest pair.
 
 ## 8. Performance budgets (builder's call, made)
 
@@ -557,7 +558,7 @@ recursion, docs-chunk cost). Still open:
 1. The tracer's and compiler's overhead on the owner's larger codebase.
 2. Whether the process-dictionary-per-file recording holds when the parallel compiler suspends a file
    waiting on another module (the records must stay with their file).
-3. Elixir 1.18 / OTP 27: rerun the verified cases on the minimum version.
+3. Elixir 1.17: rerun the verified cases on the minimum version.
 4. Native cycles against the owner's existing advisory's output on both codebases: the same cycles, or each
    difference explained.
 
