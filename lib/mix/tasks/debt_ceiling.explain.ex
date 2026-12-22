@@ -7,6 +7,8 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
 
       mix debt_ceiling.explain RULE
 
+  The project is compiled first when a rule's source is a module of its own (not a built-in one).
+
   Exit status: 0, or 1 when the rule or the config is missing.
   """
 
@@ -16,7 +18,7 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
 
   @impl Mix.Task
   def run(args) do
-    Mix.Task.run("loadpaths")
+    CLI.prepare_project()
     {_opts, positional} = CLI.parse_with_args!(args, [])
 
     case positional do

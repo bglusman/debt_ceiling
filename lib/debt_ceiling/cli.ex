@@ -9,6 +9,45 @@ defmodule DebtCeiling.CLI do
   @spec root() :: String.t()
   def root, do: File.cwd!()
 
+  @builtin_sources [:pattern, :regex, DebtCeiling.Sources.Pattern, DebtCeiling.Sources.Regex]
+
+  @doc """
+  Makes the project's code available to the run: its dependencies' load paths, and the project
+  compiled when `.debt_ceiling.exs` names a source module of its own (one in `lib/` is not there on a
+  fresh checkout, and a stale one would run old code). Rules on built-in sources need no
+  compilation. The config is parsed, not evaluated (the run evaluates it once): any `source:` whose
+  value is not a built-in source, written literally, compiles the project. A config that does not
+  parse compiles nothing; the run reports it. `run_task` runs a Mix task by name.
+  """
+  @spec prepare_project((String.t() -> term()), String.t()) :: :ok
+  def prepare_project(run_task \\ &Mix.Task.run/1, root \\ root()) do
+    run_task.("loadpaths")
+    if custom_sources?(root), do: run_task.("compile")
+    :ok
+  end
+
+  defp custom_sources?(root) do
+    with {:ok, text} <- File.read(Path.join(root, ".debt_ceiling.exs")),
+         {:ok, ast} <- Code.string_to_quoted(text) do
+      {_ast, custom?} =
+        Macro.prewalk(ast, false, fn
+          {:source, value} = node, custom? -> {node, custom? or not builtin_source?(value)}
+          node, custom? -> {node, custom?}
+        end)
+
+      custom?
+    else
+      _ -> false
+    end
+  end
+
+  defp builtin_source?({:__aliases__, _, parts}) when is_list(parts) do
+    parts = with [:"Elixir" | rest] <- parts, do: rest
+    Enum.all?(parts, &is_atom/1) and Module.concat(parts) in @builtin_sources
+  end
+
+  defp builtin_source?(value), do: value in @builtin_sources
+
   @doc "Parses `args` against `switches` (strict); a stray argument is an error."
   @spec parse!([String.t()], keyword()) :: {keyword(), []}
   def parse!(args, switches) do

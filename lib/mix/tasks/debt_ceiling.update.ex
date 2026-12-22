@@ -14,6 +14,8 @@ defmodule Mix.Tasks.DebtCeiling.Update do
       (and fails a hard rule).
 
   Prints each file written as `Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.`
+  The project is compiled first when a rule's source is a module of its own (not a built-in one).
+
   Exit status: 0, or 1 on a failure or a usage error.
   """
 
@@ -23,7 +25,7 @@ defmodule Mix.Tasks.DebtCeiling.Update do
 
   @impl Mix.Task
   def run(args) do
-    Mix.Task.run("loadpaths")
+    CLI.prepare_project()
     {opts, []} = CLI.parse!(args, rule: [:string, :keep], base: :string)
 
     report = CLI.run_report!([mode: :update, base: opts[:base]] ++ CLI.rule_opts(opts))

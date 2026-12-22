@@ -13,6 +13,8 @@ defmodule Mix.Tasks.DebtCeiling.Report do
     * `--base REF` - compare with the base side of git ref `REF`.
     * `--out PATH` - write the report to this file (relative to the project root) instead of printing
       it. Required for `json`, so that compiler output on stdout cannot corrupt it.
+
+  The project is compiled first when a rule's source is a module of its own (not a built-in one).
   """
 
   use Mix.Task
@@ -21,7 +23,7 @@ defmodule Mix.Tasks.DebtCeiling.Report do
 
   @impl Mix.Task
   def run(args) do
-    Mix.Task.run("loadpaths")
+    CLI.prepare_project()
     {opts, []} = CLI.parse!(args, format: :string, base: :string, out: :string)
     format = format!(opts)
 

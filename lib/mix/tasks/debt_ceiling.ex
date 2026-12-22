@@ -19,6 +19,8 @@ defmodule Mix.Tasks.DebtCeiling do
     * `--rule NAME` - run only this rule; may be given more than once.
     * `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC).
 
+  The project is compiled first when a rule's source is a module of its own (not a built-in one).
+
   Exit status: 0, or 1 when a rule fails or on a usage error.
   """
 
@@ -30,7 +32,7 @@ defmodule Mix.Tasks.DebtCeiling do
 
   @impl Mix.Task
   def run(args) do
-    Mix.Task.run("loadpaths")
+    CLI.prepare_project()
     {opts, []} = CLI.parse!(args, @switches)
 
     rule_opts = CLI.rule_opts(opts)

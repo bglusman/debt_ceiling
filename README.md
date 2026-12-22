@@ -169,6 +169,19 @@ A file with a NUL byte in its first 8 KB is skipped as binary. A file that is no
 unicode regex's rule (a string regex, or one with the `u` flag) rather than counting as zero; a regex
 without `u` reads it as bytes. Narrow `glob:` to leave such files out.
 
+### Custom sources
+
+A source is a module implementing `DebtCeiling.Source`: `id/0` and `findings/2`, which returns
+`{:ok, findings}` for the files in `ctx.files`. Those are the rule's files (its paths, minus the
+excludes) that match the source's `file_glob/1`, Elixir source (`"**/*.{ex,exs}"`) without one. A
+finding's key is a non-empty list of strings (`[file]` by default), and a finding without a
+fingerprint is given one. A rule names it with `source:`, as in
+`slow_queries: [source: MyApp.Debt.SlowQueries, policy: :ledger]`.
+
+When a rule's source is not a built-in one, the Mix tasks compile the project before they run, so a
+source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. With only
+built-in sources they compile nothing.
+
 ### Policies
 
 - **ceiling** - findings are counted per key (the file), and the gate is the rule's total: a total above
@@ -308,6 +321,8 @@ jobs:
       - run: mix deps.get
       - run: mix debt_ceiling --check --base origin/${{ github.base_ref }}
 ```
+
+A rule with a source of your own compiles the project first (see [Custom sources](#custom-sources)).
 
 `--check` alone compares the counts with the committed baselines, which the branch itself can raise.
 `--base` also compares them with the baselines committed on the base side, so a raised baseline cannot
