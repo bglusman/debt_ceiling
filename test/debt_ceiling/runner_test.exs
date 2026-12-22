@@ -215,6 +215,29 @@ defmodule DebtCeiling.RunnerTest do
       end
     end
 
+    test "a missing baseline notes it once, without \"no baseline yet\"", %{repo: repo} do
+      config(repo, debt: [])
+      stub(repo, %{debt: %{"lib/a.ex" => 1}})
+
+      assert %Outcome{notes: notes} = outcome(run!(repo, mode: :check), :debt)
+      assert notes == [@no_baseline]
+    end
+
+    test "a missing baseline fails whatever the tier even when the source fails", %{repo: repo} do
+      for tier <- [:hard, :reviewed, :advisory] do
+        config(repo, debt: [tier: tier])
+        stub(repo, %{debt: {:error, "lib/a.ex:3: syntax error"}})
+
+        report = run!(repo, mode: :check)
+
+        assert %Outcome{status: :fail, error: "lib/a.ex:3: syntax error", notes: notes} =
+                 outcome(report, :debt)
+
+        assert @no_baseline in notes
+        assert Report.exit_status(report) == 1
+      end
+    end
+
     test "a rise fails", %{repo: repo} do
       config(repo, debt: [])
       baseline(repo, :debt, %{"lib/a.ex" => 1})
@@ -478,8 +501,11 @@ defmodule DebtCeiling.RunnerTest do
         error = "configured path lib/typo does not exist"
 
         assert %Outcome{status: :fail, error: ^error, total: nil} = outcome(report, :hard)
-        assert %Outcome{status: :review, error: ^error} = outcome(report, :rev)
-        assert %Outcome{status: :pass, error: ^error} = outcome(report, :adv)
+        # No committed baseline for these two, which --check fails whatever the tier.
+        {rev_status, adv_status} = if mode == :check, do: {:fail, :fail}, else: {:review, :pass}
+
+        assert %Outcome{status: ^rev_status, error: ^error} = outcome(report, :rev)
+        assert %Outcome{status: ^adv_status, error: ^error} = outcome(report, :adv)
         assert %Outcome{status: :fail, error: ^error} = outcome(report, :led)
         assert %Outcome{status: :fail, error: ^error} = outcome(report, :sig)
         assert report.written == []
@@ -1273,6 +1299,21 @@ defmodule DebtCeiling.RunnerTest do
 
       assert {:error, "config must be a DebtCeiling.Config, got: [rules: []]"} =
                Runner.run(repo, config: [rules: []])
+    end
+
+    test "config: whose root is another tree is an error", %{repo: repo} do
+      config(repo, debt: [])
+      {:ok, loaded} = DebtCeiling.Config.load(repo)
+      other = GitRepo.new()
+      on_exit(fn -> GitRepo.cleanup(other) end)
+
+      assert {:error, message} = Runner.run(other, config: loaded)
+
+      assert message ==
+               "config root #{Path.expand(repo)} does not match run root #{Path.expand(other)}"
+
+      assert {:ok, %Report{}} =
+               Runner.run(Path.join(repo, "../#{Path.basename(repo)}"), config: loaded)
     end
 
     test "no config is the install message", %{repo: repo} do

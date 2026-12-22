@@ -61,6 +61,7 @@ defmodule DebtCeiling.Runner do
 
     with :ok <- validate_opts(opts),
          {:ok, config} <- load_config(root, opts[:config]),
+         :ok <- check_config_root(config, root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
          {:ok, base} <- Base.prepare(root, opts[:base]) do
       base_totals = Base.ceiling_totals(base, root, rules)
@@ -137,6 +138,12 @@ defmodule DebtCeiling.Runner do
       true ->
         :ok
     end
+  end
+
+  defp check_config_root(%Config{root: config_root}, root) do
+    if Path.expand(config_root) == root,
+      do: :ok,
+      else: {:error, "config root #{Path.expand(config_root)} does not match run root #{root}"}
   end
 
   defp load_config(_root, %Config{} = config), do: {:ok, config}

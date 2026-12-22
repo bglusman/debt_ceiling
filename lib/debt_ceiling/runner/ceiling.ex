@@ -38,6 +38,10 @@ defmodule DebtCeiling.Runner.Ceiling do
         {mode, {:error, _} = broken, findings} when mode != :update ->
           {%{failure(rule, :fail, committed_problem(rule, broken)) | notes: also(findings)}, nil}
 
+        # Under --check no committed baseline fails whatever the tier; the source error is kept.
+        {:check, :missing, {:error, message}} ->
+          {%{failure(rule, :fail, message) | notes: [no_baseline_message(rule.name)]}, nil}
+
         {_mode, _committed, {:error, message}} ->
           {failure(rule, Tier.status(rule.tier, true), message), nil}
 
@@ -106,7 +110,11 @@ defmodule DebtCeiling.Runner.Ceiling do
           else: outcome
 
       :missing ->
-        check_failure(outcome, no_baseline_message(rule.name))
+        # "no baseline yet" is the local-mode note; here the failure note says it.
+        check_failure(
+          %{outcome | notes: List.delete(outcome.notes, "no baseline yet")},
+          no_baseline_message(rule.name)
+        )
     end
   end
 
