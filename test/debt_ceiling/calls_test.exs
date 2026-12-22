@@ -1,0 +1,232 @@
+defmodule DebtCeiling.CallsTest do
+  # Not async: `root/0` and `calls_dir/0` read application env, and one test enters a Mix project.
+  use ExUnit.Case, async: false
+
+  alias DebtCeiling.AtomicFile
+  alias DebtCeiling.Calls
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    root = Path.join(dir, "project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "lib/a.ex"), "defmodule A do\nend\n")
+    File.write!(Path.join(root, "lib/b.ex"), "defmodule B do\nend\n")
+    %{root: root, calls: Path.join(dir, "calls")}
+  end
+
+  defp record(root, rel, overrides \\ []) do
+    content = File.read!(Path.join(root, rel))
+
+    Map.merge(
+      %{
+        file: rel,
+        sha256: Calls.hash(content),
+        version: Calls.version(),
+        calls: [
+          %{
+            caller: {A, :run, 0},
+            callee: {B, :go, 1},
+            line: 2,
+            kind: :remote_function,
+            via_macro: false
+          }
+        ],
+        errors: []
+      },
+      Map.new(overrides)
+    )
+  end
+
+  defp put_env(key, value) do
+    previous = Application.fetch_env(:debt_ceiling, key)
+    Application.put_env(:debt_ceiling, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:debt_ceiling, key, value)
+        :error -> Application.delete_env(:debt_ceiling, key)
+      end
+    end)
+  end
+
+  describe "write/2 and read_all/1" do
+    test "a record round-trips, named by the SHA-256 of its path", ctx do
+      record = record(ctx.root, "lib/a.ex")
+
+      assert Calls.write(ctx.calls, record) == :ok
+
+      digest = Base.encode16(:crypto.hash(:sha256, "lib/a.ex"), case: :lower)
+      assert Calls.record_path(ctx.calls, "lib/a.ex") == Path.join(ctx.calls, digest <> ".etf")
+      assert File.exists?(Calls.record_path(ctx.calls, "lib/a.ex"))
+      assert Calls.read_all(ctx.calls) == %{"lib/a.ex" => record}
+    end
+
+    test "a record that cannot be written is an error naming it", ctx do
+      File.write!(ctx.calls, "a file where the directory should be")
+
+      assert {:error, message} = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      assert message =~ ctx.calls
+    end
+
+    test "a missing directory reads as no records", ctx do
+      assert Calls.read_all(ctx.calls) == %{}
+    end
+
+    test "leaves out unreadable, malformed and misplaced records", ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      good = Calls.read_all(ctx.calls)
+
+      File.write!(Path.join(ctx.calls, "garbage.etf"), "not a term")
+      File.write!(Path.join(ctx.calls, "other.txt"), "ignored")
+
+      malformed = [
+        %{file: "lib/a.ex"},
+        record(ctx.root, "lib/b.ex", calls: [%{caller: :x}]),
+        record(ctx.root, "lib/b.ex", errors: [:not_a_string]),
+        record(ctx.root, "lib/b.ex", sha256: nil),
+        record(ctx.root, "lib/b.ex", extra: 1),
+        {:not, :a, :map}
+      ]
+
+      for {term, index} <- Enum.with_index(malformed) do
+        File.write!(Path.join(ctx.calls, "#{index}.etf"), :erlang.term_to_binary(term))
+      end
+
+      # A well-formed record under another file's name.
+      File.write!(
+        Calls.record_path(ctx.calls, "lib/b.ex"),
+        :erlang.term_to_binary(record(ctx.root, "lib/a.ex"))
+      )
+
+      assert Calls.read_all(ctx.calls) == good
+    end
+  end
+
+  describe "stale/3" do
+    test "lists files with no record, another content hash or another version", ctx do
+      File.write!(Path.join(ctx.root, "lib/c.ex"), "defmodule C do\nend\n")
+      File.write!(Path.join(ctx.root, "lib/d.ex"), "defmodule D do\nend\n")
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex"))
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/c.ex", version: "0.0.0-other"))
+      File.write!(Path.join(ctx.root, "lib/b.ex"), "defmodule B do\n  # edited\nend\n")
+
+      files = ["lib/d.ex", "lib/c.ex", "lib/b.ex", "lib/a.ex"]
+      assert Calls.stale(ctx.root, files, ctx.calls) == ["lib/b.ex", "lib/c.ex", "lib/d.ex"]
+    end
+
+    test "content decides, not mtimes", ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      File.touch!(Path.join(ctx.root, "lib/a.ex"), System.os_time(:second) + 100)
+
+      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == []
+    end
+
+    test "a corrupt record and a missing file are stale", ctx do
+      File.mkdir_p!(ctx.calls)
+      File.write!(Calls.record_path(ctx.calls, "lib/a.ex"), "corrupt")
+
+      assert Calls.stale(ctx.root, ["lib/a.ex", "lib/gone.ex"], ctx.calls) ==
+               ["lib/a.ex", "lib/gone.ex"]
+    end
+  end
+
+  describe "prune/2" do
+    test "removes the records of deleted files, corrupt records and leftover temporary files",
+         ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex"))
+      File.rm!(Path.join(ctx.root, "lib/b.ex"))
+      corrupt = Path.join(ctx.calls, "corrupt.etf")
+      File.write!(corrupt, "corrupt")
+      temp = AtomicFile.temp_path(Calls.record_path(ctx.calls, "lib/a.ex"))
+      File.write!(temp, "half")
+      unrelated = Path.join(ctx.calls, "notes.txt")
+      File.write!(unrelated, "kept")
+
+      assert Calls.prune(ctx.root, ctx.calls) == ["lib/b.ex"]
+
+      assert Map.keys(Calls.read_all(ctx.calls)) == ["lib/a.ex"]
+      refute File.exists?(Calls.record_path(ctx.calls, "lib/b.ex"))
+      refute File.exists?(corrupt)
+      refute File.exists?(temp)
+      assert File.exists?(unrelated)
+    end
+
+    test "a missing directory prunes nothing", ctx do
+      assert Calls.prune(ctx.root, ctx.calls) == []
+    end
+  end
+
+  describe "relative/2" do
+    test "a file inside the root is relative to it, with /", ctx do
+      assert Calls.relative(Path.join(ctx.root, "lib/a.ex"), ctx.root) == {:ok, "lib/a.ex"}
+      assert Calls.relative(Path.join(ctx.root, "lib/../lib/a.ex"), ctx.root) == {:ok, "lib/a.ex"}
+    end
+
+    test "a file outside the root, or the root itself, is not", ctx do
+      assert Calls.relative(Path.join(ctx.tmp_dir, "elsewhere.ex"), ctx.root) == :error
+      assert Calls.relative(ctx.root <> "-sibling/a.ex", ctx.root) == :error
+      assert Calls.relative(ctx.root, ctx.root) == :error
+      assert Calls.relative("nofile", ctx.root) == :error
+    end
+  end
+
+  describe "root/0 and calls_dir/0" do
+    test "default to the project's directory and build path" do
+      assert Calls.root() == File.cwd!()
+
+      assert Calls.calls_dir() ==
+               Path.expand(Path.join(Mix.Project.build_path(), "debt_ceiling/calls"))
+    end
+
+    test "application env overrides both (for tests)", ctx do
+      put_env(:root, ctx.root)
+      put_env(:calls_dir, ctx.calls)
+
+      assert Calls.root() == ctx.root
+      assert Calls.calls_dir() == ctx.calls
+    end
+
+    test "an umbrella child's root is the umbrella's", ctx do
+      umbrella = Path.join(ctx.tmp_dir, "umbrella")
+      child = Path.join(umbrella, "apps/child")
+      File.mkdir_p!(child)
+
+      File.write!(Path.join(child, "mix.exs"), """
+      defmodule DebtCeiling.CallsTest.ChildProject do
+        use Mix.Project
+
+        def project do
+          [
+            app: :calls_test_child,
+            version: "0.1.0",
+            build_path: "../../_build",
+            config_path: "../../config/config.exs",
+            deps_path: "../../deps",
+            lockfile: "../../mix.lock"
+          ]
+        end
+      end
+      """)
+
+      on_exit(fn ->
+        :code.purge(DebtCeiling.CallsTest.ChildProject)
+        :code.delete(DebtCeiling.CallsTest.ChildProject)
+      end)
+
+      {root, calls_dir} =
+        Mix.Project.in_project(:calls_test_child, child, fn _module ->
+          {Calls.root(), Calls.calls_dir()}
+        end)
+
+      assert root == umbrella
+
+      # MIX_BUILD_PATH (one build per Elixir version) overrides every project's build path, relative
+      # to the project's directory.
+      build = Path.expand(System.get_env("MIX_BUILD_PATH") || "../../_build/test", child)
+      assert calls_dir == Path.join(build, "debt_ceiling/calls")
+    end
+  end
+end
