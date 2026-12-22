@@ -134,9 +134,10 @@ defmodule DebtCeiling.Tracer do
 
   # Code compiled under the name of a file still compiling (a macro calling `Code.compile_string/2`
   # with `__CALLER__.file`) is part of that file: its events join the file's own, and only the
-  # outermost `:stop` writes the record.
-  defp stop(%{file: file} = state, rest) do
-    case Enum.find_index(rest, &match?(%{file: ^file}, &1)) do
+  # outermost `:stop` writes the record. `rel` names the record, so a relative form of the name
+  # matches too.
+  defp stop(%{rel: rel} = state, rest) do
+    case Enum.find_index(rest, &match?(%{rel: ^rel}, &1)) do
       nil -> write(state)
       index -> Process.put(@stack, List.update_at(rest, index, &merge(&1, state)))
     end

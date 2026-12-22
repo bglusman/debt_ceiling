@@ -23,7 +23,7 @@ defmodule DebtCeiling.RunnerPropertyTest do
     dir =
       Path.join(
         Path.expand(System.tmp_dir!()),
-        "debt_ceiling_prop_#{System.unique_integer([:positive])}"
+        "debt_ceiling_prop_#{System.pid()}_#{System.unique_integer([:positive])}"
       )
 
     File.mkdir_p!(dir)

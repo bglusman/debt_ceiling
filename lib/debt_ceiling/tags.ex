@@ -21,7 +21,7 @@ defmodule DebtCeiling.Tags do
     `target` is `{module, name, arity}` for a function or macro and the module for a module tag.
     `source` says where it was declared; `file` is the source file a doc tag was compiled from (as the
     compiler recorded it) or `".debt_ceiling.exs"` for a config tag, and `line` the line of the `def` or
-    `defmodule` (nil for a config tag). `problems` lists what is wrong with the tag's keys; a key with
+    `defmodule` (on Elixir 1.17, of the function's first `@doc`; nil for a config tag). `problems` lists what is wrong with the tag's keys; a key with
     a bad value is left at its default.
     """
 
@@ -136,7 +136,7 @@ defmodule DebtCeiling.Tags do
     case Code.fetch_docs(location) do
       {:docs_v1, anno, _language, _format, _moduledoc, metadata, docs}
       when is_map(metadata) and is_list(docs) ->
-        file = source_path(metadata)
+        file = source_path(metadata, location)
         {:ok, module_tag(module, anno, metadata, file) ++ function_tags(module, docs, file)}
 
       {:error, :chunk_not_found} ->
@@ -153,14 +153,30 @@ defmodule DebtCeiling.Tags do
     end
   end
 
-  defp source_path(%{source_path: path}) when is_list(path) or is_binary(path) do
+  defp source_path(%{source_path: path}, _location), do: path_string(path)
+
+  # Elixir 1.17 leaves the path out of the docs. The beam's compile info has it, unless the module was
+  # compiled with `:deterministic`.
+  defp source_path(_metadata, location) do
+    with beam when is_list(beam) <- beam_path(location),
+         {:ok, {_module, [compile_info: info]}} <- :beam_lib.chunks(beam, [:compile_info]) do
+      path_string(info[:source])
+    else
+      _ -> nil
+    end
+  end
+
+  defp beam_path(module) when is_atom(module), do: :code.which(module)
+  defp beam_path(path), do: String.to_charlist(path)
+
+  defp path_string(path) when is_binary(path) or (is_list(path) and path != []) do
     case :unicode.characters_to_binary(path) do
       file when is_binary(file) -> file
       _ -> nil
     end
   end
 
-  defp source_path(_metadata), do: nil
+  defp path_string(_path), do: nil
 
   defp module_tag(module, anno, %{debt: meta} = metadata, file),
     do: [tag(module, meta, :moduledoc, file, line(metadata, anno))]
@@ -181,7 +197,8 @@ defmodule DebtCeiling.Tags do
 
   defp arities(arity, _metadata), do: [arity]
 
-  # `source_annos` holds the `def` line; the doc's own anno can be an earlier `@doc` line.
+  # `source_annos` (new in Elixir 1.18) holds the `def` line; the doc's own anno can be an earlier `@doc`
+  # line.
   defp line(%{source_annos: [{line, _column} | _]}, _anno) when is_integer(line) and line > 0,
     do: line
 

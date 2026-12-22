@@ -202,7 +202,10 @@ defmodule DebtCeiling.WorktreeTest do
 
   test "a directory that is not in a git repository is an error" do
     dir =
-      Path.join(System.tmp_dir!(), "debt_ceiling_no_repo_#{System.unique_integer([:positive])}")
+      Path.join(
+        System.tmp_dir!(),
+        "debt_ceiling_no_repo_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
 
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)

@@ -50,7 +50,8 @@ defmodule DebtCeiling.TracerTest do
     end)
   end
 
-  # Compiles the fixture files (relative to the copied project) with the tracer; the modules are unloaded and `out` leaves the code path when the test exits.
+  # Compiles the fixture files (relative to the copied project) with the tracer; the modules are
+  # unloaded and `out` leaves the code path when the test exits.
   defp compile!(ctx, files) do
     {:ok, modules, _diagnostics} = compile(ctx, files)
     modules
@@ -357,57 +358,59 @@ defmodule DebtCeiling.TracerTest do
                calls_into(Calls.read_all(ctx.calls)["lib/rescued.ex"], [String])
     end
 
-    test "code a macro compiles under the caller's file name belongs to that file", ctx do
-      file = Path.join(ctx.project, "lib/nesting.ex")
+    for name <- ["__CALLER__.file", "Path.relative_to_cwd(__CALLER__.file)"] do
+      test "code a macro compiles as #{name} belongs to the caller's file", ctx do
+        file = Path.join(ctx.project, "lib/nesting.ex")
 
-      source = fn rest ->
-        """
-        defmodule DebtCeiling.Fixtures.Traced.Nester do
-          defmacro nest do
-            Code.compile_string(
-              ~s|defmodule DebtCeiling.Fixtures.Traced.Nested do
-                def a, do: String.upcase("a")
-              end|,
-              __CALLER__.file
-            )
+        source = fn rest ->
+          """
+          defmodule DebtCeiling.Fixtures.Traced.Nester do
+            defmacro nest do
+              Code.compile_string(
+                ~s|defmodule DebtCeiling.Fixtures.Traced.Nested do
+                  def a, do: String.upcase("a")
+                end|,
+                #{unquote(name)}
+              )
 
-            :ok
+              :ok
+            end
           end
+
+          defmodule DebtCeiling.Fixtures.Traced.Nesting do
+            require DebtCeiling.Fixtures.Traced.Nester
+            def b, do: String.downcase("B")
+            DebtCeiling.Fixtures.Traced.Nester.nest()
+            #{rest}
+          end
+          """
         end
 
-        defmodule DebtCeiling.Fixtures.Traced.Nesting do
-          require DebtCeiling.Fixtures.Traced.Nester
-          def b, do: String.downcase("B")
-          DebtCeiling.Fixtures.Traced.Nester.nest()
-          #{rest}
-        end
-        """
+        on_exit(fn -> unload(DebtCeiling.Fixtures.Traced.Nested) end)
+
+        # The nested compile ends well, but the module around it fails.
+        File.write!(file, source.(~s(raise "boom")))
+
+        capture_io(:stderr, fn ->
+          assert {:error, [%{message: message}], _warnings} = compile(ctx, ["lib/nesting.ex"])
+          assert message =~ "boom"
+        end)
+
+        assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) ==
+                 [{"lib/nesting.ex", :incomplete}]
+
+        # A good compile replaces the incomplete record, with the calls of both.
+        File.write!(file, source.(""))
+        capture_io(:stderr, fn -> compile!(ctx, ["lib/nesting.ex"]) end)
+        assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) == []
+
+        callees =
+          for call <- calls_into(Calls.read_all(ctx.calls)["lib/nesting.ex"], [String]) do
+            call.callee
+          end
+
+        assert Enum.sort(callees) == [{String, :downcase, 1}, {String, :upcase, 1}]
       end
-
-      on_exit(fn -> unload(DebtCeiling.Fixtures.Traced.Nested) end)
-
-      # The nested compile ends well, but the module around it fails.
-      File.write!(file, source.(~s(raise "boom")))
-
-      capture_io(:stderr, fn ->
-        assert {:error, [%{message: message}], _warnings} = compile(ctx, ["lib/nesting.ex"])
-        assert message =~ "boom"
-      end)
-
-      assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) ==
-               [{"lib/nesting.ex", :incomplete}]
-
-      # A good compile replaces the incomplete record, with the calls of both.
-      File.write!(file, source.(""))
-      capture_io(:stderr, fn -> compile!(ctx, ["lib/nesting.ex"]) end)
-      assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) == []
-
-      callees =
-        for call <- calls_into(Calls.read_all(ctx.calls)["lib/nesting.ex"], [String]) do
-          call.callee
-        end
-
-      assert Enum.sort(callees) == [{String, :downcase, 1}, {String, :upcase, 1}]
     end
 
     test "compiling some files again leaves the other files' records alone", ctx do

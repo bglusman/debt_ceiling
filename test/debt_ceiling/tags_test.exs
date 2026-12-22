@@ -192,7 +192,14 @@ defmodule DebtCeiling.TagsTest do
       tags = by_target(tags)
 
       assert %Tag{reason: "hidden first", line: first} = tags[{Funs, :hidden_first, 0}]
-      assert first == line_of("funs.ex", "def hidden_first")
+
+      # Elixir 1.17 records only the line of the first `@doc`, not that of the `def`.
+      expected =
+        if Version.match?(System.version(), ">= 1.18.0"),
+          do: "def hidden_first",
+          else: "@doc false"
+
+      assert first == line_of("funs.ex", expected)
       assert %Tag{reason: "hidden last"} = tags[{Funs, :hidden_last, 0}]
     end
 
