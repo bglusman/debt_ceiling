@@ -227,6 +227,12 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert text(report(), ansi: true) =~ "\e["
   end
 
+  test "a coloured label ends with one reset" do
+    out = text(report(), ansi: true)
+    assert out =~ "\e[31mFAIL\e[0m debt:"
+    refute out =~ "\e[0m\e[0m"
+  end
+
   test "an empty report renders" do
     assert text(%Report{root: "/p", mode: :local}) =~ "No rules"
   end

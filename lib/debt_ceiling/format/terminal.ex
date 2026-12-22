@@ -131,8 +131,9 @@ defmodule DebtCeiling.Format.Terminal do
     )
   end
 
+  # `IO.ANSI.format/2` appends the reset itself.
   defp paint(text, color, true),
-    do: IO.ANSI.format([color, text, :reset], true) |> IO.chardata_to_string()
+    do: IO.ANSI.format([color, text], true) |> IO.chardata_to_string()
 
   defp paint(text, _color, false), do: text
 end
