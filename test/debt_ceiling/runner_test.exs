@@ -602,6 +602,17 @@ defmodule DebtCeiling.RunnerTest do
       for {raw, error} <- [
             {{:ok, [:not_a_finding]},
              "DebtCeiling.Test.StubSource.findings/2 returned something other than findings"},
+            {{:ok,
+              [
+                DebtCeiling.Finding.new(
+                  rule: :debt,
+                  kind: :k,
+                  file: "lib/a.ex",
+                  message: "m",
+                  line: {1, 2}
+                )
+              ]},
+             "DebtCeiling.Test.StubSource.findings/2 returned a finding whose line is not a number: {1, 2}"},
             {{:error, :enoent}, ":enoent"},
             {:nonsense,
              "DebtCeiling.Test.StubSource.findings/2 returned :nonsense; expected {:ok, findings} or {:error, message}"}
@@ -1576,8 +1587,7 @@ defmodule DebtCeiling.RunnerTest do
 
     test "no config is the install message", %{repo: repo} do
       assert Runner.run(repo, []) ==
-               {:error,
-                "No .debt_ceiling.exs found. Run mix igniter.install debt_ceiling, or create one (see the README)."}
+               {:error, "No .debt_ceiling.exs found. Create one (see the README)."}
     end
 
     test "a broken config is its error", %{repo: repo} do

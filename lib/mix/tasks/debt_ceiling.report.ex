@@ -51,7 +51,7 @@ defmodule Mix.Tasks.DebtCeiling.Report do
     do: IO.iodata_to_binary(Format.Terminal.render(report, ansi: false))
 
   defp write!(out, content) do
-    path = Path.expand(out, File.cwd!())
+    path = Path.expand(out)
 
     with :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- File.write(path, content) do
