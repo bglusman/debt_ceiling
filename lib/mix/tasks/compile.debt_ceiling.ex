@@ -13,8 +13,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
         tracers: if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])
       ]
 
-  In an umbrella, both go in each app's `mix.exs`. Without a `.debt_ceiling.exs` at the project root (the
-  umbrella's in an umbrella) it does nothing.
+  `mix igniter.install debt_ceiling` adds them. In an umbrella, both go in each app's `mix.exs`, and so does
+  the dependency: Mix compiles an app with only its own dependencies loaded. Without a
+  `.debt_ceiling.exs` at the project root (the umbrella's in an umbrella) it does nothing.
 
   ## What it prints
 

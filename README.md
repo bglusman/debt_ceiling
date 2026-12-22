@@ -27,11 +27,31 @@ Planned, not in 0.1 yet:
   - calls to `Kernel`, `Kernel.SpecialForms` and `Module` (a config tag on one is an error);
   - code in dependencies, test files compiled by ExUnit and files outside the rule's paths;
 - packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
-- the Markdown report and the sticky PR comment;
-- the installer, `mix igniter.install debt_ceiling`, which will write `.debt_ceiling.exs`, seed the
-  baselines and write the CI workflow. Until then, write the config by hand (below).
+- the Markdown report and the sticky PR comment.
 
 ## Installation
+
+```
+mix igniter.install debt_ceiling
+```
+
+This needs [Igniter](https://hexdocs.pm/igniter): if you do not have it, run
+`mix archive.install hex igniter_new` first. It shows what it will change and asks before it writes:
+
+- the dependency, in `:dev` and `:test` only;
+- `.debt_ceiling.exs`, with a few rules to start from (config reads, `Process.sleep`, `String.to_atom`,
+  leftover `IO.inspect` and `dbg`, TODOs);
+- the compiler and tracer for [debt tags](#debt-tags-in-progress), next to the compilers and tracers your
+  `mix.exs` has (in an umbrella, each app's);
+- `.github/workflows/debt_ceiling.yml`, which checks pull requests, if the project has a `.github`
+  directory (`--ci` writes it anyway, `--no-ci` does not).
+
+Then it counts today's debt into `.debt_ceiling/`. Commit all of it. It leaves an existing config or
+workflow alone, and a second run changes nothing. In an umbrella, run it at the root. `--dry-run` and
+`--yes` are Igniter's; see `mix help debt_ceiling.install`.
+
+By hand: add the dependency, write a [config](#configuration-debt_ceilingexs), run `mix debt_ceiling` and
+commit what it writes.
 
 ```elixir
 def deps do
@@ -41,7 +61,8 @@ def deps do
 end
 ```
 
-It needs Elixir 1.17 or later and has no runtime dependencies. CI tests Elixir 1.17, 1.18, 1.19 and 1.20.
+It needs Elixir 1.17 or later and has no runtime dependencies (Igniter is optional, for the installer
+only). CI tests Elixir 1.17, 1.18, 1.19 and 1.20.
 
 ## Configuration: `.debt_ceiling.exs`
 
@@ -343,7 +364,8 @@ let the next branch seed a higher one.
 
 ## CI and `--base`
 
-Run the check on pull requests against the base branch:
+Run the check on pull requests against the base branch. The [installer](#installation) writes a workflow like
+this one:
 
 ```yaml
 on:
@@ -363,7 +385,9 @@ jobs:
           elixir-version: "1.18"
           otp-version: "27"
       - run: mix deps.get
-      - run: mix debt_ceiling --check --base origin/${{ github.base_ref }}
+      - run: mix debt_ceiling --check --base "origin/$BASE"
+        env:
+          BASE: ${{ github.base_ref }}
 ```
 
 A rule with a source of your own compiles the project first (see [Custom sources](#custom-sources)).
