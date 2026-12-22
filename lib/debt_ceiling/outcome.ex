@@ -10,6 +10,10 @@ defmodule DebtCeiling.Outcome do
   debt (an uncommitted fall, or no committed baseline). `rose` lists `{key, before, counted}` for each
   key whose count exceeds its row before: the base branch's row when the total rose against the base
   branch, otherwise the committed row.
+
+  For a ledger rule, `new`, `changed` and `resolved` split the findings against the base side:
+  `changed` lists the findings present on both sides whose `data` differs (they are also in `new`
+  when the rule sets `count_changed: true`).
   """
 
   alias DebtCeiling.Finding
@@ -28,6 +32,7 @@ defmodule DebtCeiling.Outcome do
     rose: [],
     findings: [],
     new: [],
+    changed: [],
     resolved: [],
     notes: []
   ]
@@ -43,6 +48,7 @@ defmodule DebtCeiling.Outcome do
           rose: [{[String.t()], non_neg_integer(), non_neg_integer()}],
           findings: [Finding.t()],
           new: [Finding.t()],
+          changed: [Finding.t()],
           resolved: [Finding.t()],
           notes: [String.t()],
           error: String.t() | nil,

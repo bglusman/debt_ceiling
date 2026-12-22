@@ -154,6 +154,29 @@ defmodule DebtCeiling.Format.JSONTest do
              %{"lib/k.ex" => "existing", "lib/n.ex" => "new", "lib/m.ex" => "new"}
   end
 
+  test "a changed ledger finding is \"changed\" unless it counts as new" do
+    changed = finding("lib/c.ex", fingerprint: "fp-changed")
+    old = finding("lib/k.ex", fingerprint: "fp-old")
+
+    o = %Outcome{
+      rule: :r,
+      policy: :ledger,
+      tier: :advisory,
+      status: :pass,
+      findings: [old, changed],
+      changed: [changed]
+    }
+
+    states = fn o ->
+      [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+      Map.new(rule["findings"], &{&1["file"], &1["state"]})
+    end
+
+    assert states.(o) == %{"lib/k.ex" => "existing", "lib/c.ex" => "changed"}
+    # count_changed: true puts it among the new findings too.
+    assert states.(%{o | new: [changed]}) == %{"lib/k.ex" => "existing", "lib/c.ex" => "new"}
+  end
+
   test "nil base and a bare report" do
     d = decode(%Report{root: "/p", mode: :local})
     assert d["base"] == nil

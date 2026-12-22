@@ -49,6 +49,26 @@ defmodule DebtCeiling.Policy.LedgerTest do
     assert out.new == []
     assert out.status == :pass
     assert out.notes == ["1 changed"]
+    assert [%{fingerprint: "a", data: %{n: 2}}] = out.changed
+  end
+
+  test "changed findings are listed whether or not they count as new" do
+    head = [finding("a", data: %{n: 2}), finding("b")]
+    base = [finding("a", data: %{n: 1}), finding("b")]
+
+    assert [%{fingerprint: "a"}] =
+             Ledger.evaluate(rule(count_changed: true), head, base, nil).changed
+
+    assert Ledger.evaluate(rule(), [finding("b")], base, nil).changed == []
+    assert Ledger.evaluate(rule(), head, nil, nil).changed == []
+  end
+
+  test "base findings sharing a fingerprint are resolved once" do
+    base = [finding("gone", line: 1), finding("gone", line: 2), finding("kept")]
+
+    out = Ledger.evaluate(rule(), [finding("kept")], base, nil)
+
+    assert [%{fingerprint: "gone", line: 1}] = out.resolved
   end
 
   test "count_changed: true notes changed findings once, inside the new count" do

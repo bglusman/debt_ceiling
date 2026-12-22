@@ -8,9 +8,10 @@ defmodule DebtCeiling.Format.JSON do
   key whose name is also a string key of the same map is written `":name"`, so both are kept.
 
   A ledger finding's `state` is `"new"` when its fingerprint is among the outcome's new findings,
-  `"existing"` otherwise, and `"resolved"` for the base findings HEAD no longer has. A `rose` entry is
-  `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose against the
-  base branch, otherwise the committed row.
+  `"changed"` when it is among the changed ones (present on both sides with different data) and not
+  new, `"existing"` otherwise, and `"resolved"` for the base findings HEAD no longer has. A `rose`
+  entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
+  against the base branch, otherwise the committed row.
   """
 
   alias DebtCeiling.{Finding, Outcome, Report}
@@ -75,12 +76,19 @@ defmodule DebtCeiling.Format.JSON do
 
   defp findings(%Outcome{policy: :ledger} = o) do
     new = MapSet.new(o.new, & &1.fingerprint)
+    changed = MapSet.new(o.changed, & &1.fingerprint)
 
     current =
-      Enum.map(
-        o.findings,
-        &finding(&1, if(MapSet.member?(new, &1.fingerprint), do: "new", else: "existing"))
-      )
+      Enum.map(o.findings, fn f ->
+        state =
+          cond do
+            MapSet.member?(new, f.fingerprint) -> "new"
+            MapSet.member?(changed, f.fingerprint) -> "changed"
+            true -> "existing"
+          end
+
+        finding(f, state)
+      end)
 
     current ++ Enum.map(o.resolved, &finding(&1, "resolved"))
   end

@@ -3,14 +3,15 @@ defmodule DebtCeiling.Policy.Ledger do
   # The ledger policy: findings are compared with the base branch's by fingerprint, and new ones violate.
   #
   # A finding in head only is `new`; in base only, `resolved`. A finding present on both sides with
-  # different `data` is `changed`: it is counted in the notes and is neither new nor a violation unless the
-  # rule sets `count_changed: true`, when the note reads `"N new (including M changed)"`. With
+  # different `data` is `changed`: it is listed in `changed` and counted in the notes, and is neither
+  # new nor a violation unless the rule sets `count_changed: true`, when it is also new and the note
+  # reads `"N new (including M changed)"`. With
   # `scope: :changed` and a list of changed files, only findings whose `file` or `data[:files]` intersect
   # that list are considered, on both sides. Without a base nothing can be
   # compared, so every finding is reported and there is no violation.
   #
   # Findings that share a fingerprint all stay in `findings` and `total`, but the new/changed/resolved split
-  # sees each fingerprint once (the first head finding with it).
+  # sees each fingerprint once (the first head finding with it, or the first base finding for resolved).
 
   alias DebtCeiling.{Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier
@@ -53,7 +54,12 @@ defmodule DebtCeiling.Policy.Ledger do
       |> Enum.split_with(&(not is_map_key(base_by_fp, &1.fingerprint)))
 
     changed = Enum.filter(present, &(&1.data != base_by_fp[&1.fingerprint].data))
-    resolved = Enum.reject(base, &MapSet.member?(head_fps, &1.fingerprint))
+
+    resolved =
+      base
+      |> Enum.reject(&MapSet.member?(head_fps, &1.fingerprint))
+      |> Enum.uniq_by(& &1.fingerprint)
+
     count_changed? = Keyword.get(rule.opts, :count_changed, false)
     new = if count_changed?, do: added ++ changed, else: added
 
@@ -62,6 +68,7 @@ defmodule DebtCeiling.Policy.Ledger do
       | status: Tier.status(rule.tier, new != []),
         violation: new != [],
         new: new,
+        changed: changed,
         resolved: resolved,
         notes: notes(added, changed, count_changed?)
     }
