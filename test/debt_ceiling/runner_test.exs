@@ -1577,7 +1577,7 @@ defmodule DebtCeiling.RunnerTest do
     test "no config is the install message", %{repo: repo} do
       assert Runner.run(repo, []) ==
                {:error,
-                "No .debt_ceiling.exs found. Run mix igniter.install debt_ceiling, or create one (see the README)."}
+                "No .debt_ceiling.exs found. Run `mix igniter.install debt_ceiling`, or create one (see the README)."}
     end
 
     test "a broken config is its error", %{repo: repo} do

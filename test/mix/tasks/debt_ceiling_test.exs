@@ -17,7 +17,7 @@ defmodule Mix.Tasks.DebtCeilingTest do
     def explain(opts), do: "Counts #{opts[:flavour]} things."
   end
 
-  @no_config "No .debt_ceiling.exs found. Run mix igniter.install debt_ceiling, or create one (see the README)."
+  @no_config "No .debt_ceiling.exs found. Run `mix igniter.install debt_ceiling`, or create one (see the README)."
 
   setup do
     previous_shell = Mix.shell()

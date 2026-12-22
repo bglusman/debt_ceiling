@@ -53,7 +53,7 @@ defmodule DebtCeiling.Runner do
 
   @modes [:local, :check, :update]
   @option_keys [:mode, :base, :rules, :today, :config]
-  @no_config "No .debt_ceiling.exs found. Run mix igniter.install debt_ceiling, or create one (see the README)."
+  @no_config "No .debt_ceiling.exs found. Run `mix igniter.install debt_ceiling`, or create one (see the README)."
 
   @type opts :: [
           mode: :local | :check | :update,
