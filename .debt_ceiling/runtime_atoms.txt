@@ -1,0 +1,2 @@
+# rule: runtime_atoms
+# version: 1

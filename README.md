@@ -328,6 +328,10 @@ jobs:
 
 A rule with a source of your own compiles the project first (see [Custom sources](#custom-sources)).
 
+This repository checks itself the same way: see its
+[`.debt_ceiling.exs`](https://github.com/bglusman/debt_ceiling/blob/main/.debt_ceiling.exs) and
+[CI workflow](https://github.com/bglusman/debt_ceiling/blob/main/.github/workflows/ci.yml).
+
 `--check` alone compares the counts with the committed baselines, which the branch itself can raise.
 `--base` also compares them with the baselines committed on the base side, so a raised baseline cannot
 hide a rise, and lists the rules that are new, removed, changed, or configured on the base side without a
