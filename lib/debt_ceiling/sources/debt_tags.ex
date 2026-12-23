@@ -239,7 +239,14 @@ defmodule DebtCeiling.Sources.DebtTags do
       line: tag.line,
       key: key,
       message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}",
-      data: if(called?, do: Deadlines.tag_data(tag, ctx.config, ctx.today), else: %{})
+      data:
+        Map.merge(
+          %{reason: tag.reason, instead: tag.instead, until: tag.until},
+          if(called?,
+            do: Deadlines.tag_data(tag, ctx.config, ctx.today),
+            else: %{overdue: false}
+          )
+        )
     )
   end
 

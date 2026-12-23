@@ -140,12 +140,24 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
       # The findings are marked as well.
       marked =
-        for %{"data" => %{"overdue" => overdue}} = finding <- rule["findings"],
-            do: {finding["kind"], is_map(overdue) and Map.take(overdue, ["until", "set_in"])}
+        for %{"data" => data} = finding <- rule["findings"],
+            do:
+              {finding["kind"], data["overdue"],
+               data["deadline"] && Map.take(data["deadline"], ["until", "set_in"])}
 
       due = %{"until" => "2020-01-31", "set_in" => "tag"}
-      calls = List.duplicate({"debt_call", false}, 3)
-      assert Enum.sort(marked) == calls ++ List.duplicate({"debt_tag", due}, 2)
+      calls = List.duplicate({"debt_call", true, nil}, 3)
+      # The third tag, `round/1`, has no calls.
+      assert Enum.sort(marked) ==
+               calls ++ [{"debt_tag", false, nil} | List.duplicate({"debt_tag", true, due}, 2)]
+
+      # What the tag says is in its finding too.
+      assert [%{"reason" => "v2", "until" => "2020-01-31", "instead" => nil}] =
+               for(
+                 %{"kind" => "debt_tag", "data" => %{"reason" => "v2"} = data} <-
+                   rule["findings"],
+                 do: data
+               )
     end
 
     test "a date that cannot be read is no pass, and fails with on_due: :fail", %{tmp_dir: dir} do

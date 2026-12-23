@@ -19,12 +19,13 @@ defmodule DebtCeiling.Format.JSON do
   with every file. It is empty, too, when the calls were not counted: no rule on `:debt_tags` ran, or that
   rule has an `error`.
 
-  In the findings of a rule on `:debt_tags`, a call of an overdue tag (kind `"debt_call"`) has
-  `"overdue": true` in its `data`. The tag's own finding (kind `"debt_tag"`) has there, while it is called,
-  `overdue` with `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` says
-  where `on_due` is from: `"tag"` (the tag's own), `"deadlines"` (the config's `deadlines:`) or `"default"`
-  (neither says, so it is `"warn"`), and `invalid_deadline` with `{"problems", "on_due"}` when the
-  tag has problems that may hide a deadline.
+  In the findings of a rule on `:debt_tags`, `data.overdue` is a boolean on both kinds: a call of an overdue
+  tag (kind `"debt_call"`) has `true`. The tag's own finding (kind `"debt_tag"`) has what the tag says,
+  `reason`, `instead` and `until`, and `overdue` is `true` while it is called after its date; then `deadline` is
+  `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` says where `on_due` is from: `"tag"`
+  (the tag's own), `"deadlines"` (the config's `deadlines:`) or `"default"` (neither says, so it is
+  `"warn"`). `invalid_deadline` is `{"problems", "on_due"}` when the tag has problems that may hide a
+  deadline.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "base", "status"}`: `baseline_total` is null when the
@@ -67,6 +68,7 @@ defmodule DebtCeiling.Format.JSON do
       "until" => Date.to_iso8601(entry.until),
       "days" => entry.days,
       "reason" => text(entry.reason),
+      "instead" => text(entry.instead),
       "call_sites" => entry.call_sites,
       "files" => Enum.map(entry.files, &text/1),
       "on_due" => to_string(entry.on_due)
