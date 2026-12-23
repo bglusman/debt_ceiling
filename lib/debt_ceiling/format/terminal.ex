@@ -3,10 +3,11 @@ defmodule DebtCeiling.Format.Terminal do
   Renders a `DebtCeiling.Report` for a terminal.
 
   Order: report notes and the rule lifecycle, then outcomes by status (`:fail`, `:review`, `:pass`) and
-  rule name. A violation (a rise, or new ledger findings) shows the keys that rose, with the lines
-  counted there, and the rule's message. A grouped ceiling lists its groups that rose or are new, whatever its status, in place of
-  their `new <group>: <total>` notes. The baselines the run wrote are not rendered here (the Mix task
-  prints them); the JSON report carries them. Output never depends on the terminal width.
+  rule name. An advisory rule with an error is listed as `REVIEW`, though it passes. A violation (a rise,
+  or new ledger findings) shows the keys that rose, with the lines counted there, and the rule's message.
+  A grouped ceiling lists its groups that rose or are new, whatever its status, in place of their
+  `new <group>: <total>` notes. The baselines the run wrote are not rendered here (the Mix task prints
+  them); the JSON report carries them. Output never depends on the terminal width.
   """
 
   alias DebtCeiling.{Finding, Outcome, Report}
@@ -50,7 +51,7 @@ defmodule DebtCeiling.Format.Terminal do
 
   defp outcome_sections(%Report{outcomes: outcomes, rules: rules}, ansi?) do
     outcomes
-    |> Enum.sort_by(&{Map.fetch!(@status_order, &1.status), to_string(&1.rule)})
+    |> Enum.sort_by(&{Map.fetch!(@status_order, shown_status(&1)), to_string(&1.rule)})
     |> Enum.flat_map(&outcome(&1, rules, ansi?))
   end
 
@@ -71,9 +72,13 @@ defmodule DebtCeiling.Format.Terminal do
       if(message, do: ["  #{oneline(message)}"], else: [])
   end
 
+  # An advisory rule passes with an error, but what could not be counted is not "ok".
+  defp shown_status(%Outcome{status: :pass, error: error}) when error != nil, do: :review
+  defp shown_status(%Outcome{status: status}), do: status
+
   defp header(%Outcome{} = o, ansi?) do
     {label, color} =
-      case o.status do
+      case shown_status(o) do
         :fail -> {"FAIL", :red}
         :review -> {"REVIEW", :yellow}
         :pass -> {"ok", :green}

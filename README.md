@@ -227,8 +227,8 @@ never errors in that compile, so a [strict tag](#debt-tags) cannot stop `mix deb
 - `:advisory` - a violation is reported only. The default for ledger and signal rules.
 
 A source that fails (an unreadable file, a missing configured path) is a violation at the rule's tier,
-never a count of zero. A baseline with merge conflict markers, or one that does not parse, fails its rule
-whatever the tier.
+never a count of zero. An advisory rule with such an error is listed as `REVIEW` too, not as `ok`. A
+baseline with merge conflict markers, or one that does not parse, fails its rule whatever the tier.
 
 ## Commands
 
