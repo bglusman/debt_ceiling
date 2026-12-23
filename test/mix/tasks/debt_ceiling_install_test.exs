@@ -145,6 +145,11 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
     end
   end
 
+  # Igniter's archive removes Igniter from the project when it is done; the next compile must not need it.
+  test "is compiled again when Igniter comes or goes" do
+    refute Install.__mix_recompile__?()
+  end
+
   describe "a new project" do
     test "gets a config, the compiler and the tracer, and its baselines" do
       igniter = install()

@@ -76,6 +76,10 @@ if Code.ensure_loaded?(Igniter) do
     @workflow ".github/workflows/debt_ceiling.yml"
     @check ~s(mix debt_ceiling --check --base "origin/<base branch>")
 
+    # `mix igniter.install` can remove Igniter from the project when it is done.
+    @doc false
+    def __mix_recompile__?, do: not Code.ensure_loaded?(Igniter)
+
     # `dep_opts` and not `only`, which Igniter (0.9.0 too) would write first: a list as a dependency's
     # first option gets no brackets, and `mix.exs` does not parse.
     @impl Igniter.Mix.Task
@@ -117,7 +121,7 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
-    # `mix igniter.install` can remove Igniter again when it is done, and this stays compiled as it is.
+    # Until it is compiled again (see above), this is still here when Igniter is not.
     @impl Mix.Task
     def run(argv) do
       if Code.ensure_loaded?(Igniter.Mix.Task),
@@ -327,6 +331,10 @@ else
     @moduledoc __MODULE__.Docs.moduledoc()
 
     use Mix.Task
+
+    # Igniter may be added to the project later.
+    @doc false
+    def __mix_recompile__?, do: Code.ensure_loaded?(Igniter)
 
     @impl Mix.Task
     def run(_args), do: __MODULE__.Docs.needs_igniter!()
