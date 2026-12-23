@@ -1,6 +1,7 @@
 defmodule DebtCeiling.Config do
   @moduledoc """
-  Loads and validates `.debt_ceiling.exs`.
+  Loads and validates `.debt_ceiling.exs`. Its `raw` field (the file's keyword list as evaluated) is
+  internal and may change.
 
   `paths:` lists the directories (searched recursively) and single files the rules read; a rule's own
   `paths:` replace them (`paths: []` selects nothing). `exclude:` entries of the config and of a rule
@@ -20,9 +21,14 @@ defmodule DebtCeiling.Config do
   letters, digits, `_`, `.` and `-`, not starting with `.` or `-` (it names the baseline file); two
   names may not differ only in case.
 
+  Every rule takes `message:`, what to do about a violation: it is printed under a rule that rose (or,
+  for a ledger, has new findings), and pattern and regex rules also give it to each finding in place
+  of their default text.
+
   Ledger rules also take `scope:` (`:all`, the default, or `:changed`) and `count_changed:` (a
   boolean), and ceiling rules `group_by:` (a key column index: each value of that column gets its own
-  ceiling), whatever their source; other policies refuse them.
+  ceiling), whatever their source; other policies refuse them. `group_by:` is experimental: its
+  behaviour may change before 1.0.
 
   `debt_tags:` tags code the project cannot edit, `[{Module, opts} | {{Module, :fun, arity}, opts}]`,
   with the keys of `@doc debt:` (see `DebtCeiling.Tags`); any problem with an entry is a config error,
@@ -75,9 +81,8 @@ defmodule DebtCeiling.Config do
   @doc """
   Loads `.debt_ceiling.exs` from `root`.
 
-  With `skip_unavailable_sources: true`, a rule whose source module cannot be loaded is left out
-  instead of being an error. The compiler uses it: the module may be in an app that is not compiled
-  yet.
+  The compiler passes an internal option that leaves out a rule whose source module cannot be loaded
+  (the module may be in an app that is not compiled yet).
   """
   @spec load(String.t(), keyword()) :: {:ok, t()} | {:error, :not_found} | {:error, String.t()}
   def load(root, opts \\ []) do
@@ -90,7 +95,7 @@ defmodule DebtCeiling.Config do
     end
   end
 
-  @doc "Validates a config keyword list and builds the config. The options are those of `load/2`."
+  @doc false
   @spec from_keyword(term(), String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def from_keyword(keyword, root, opts \\ []) do
     with :ok <- check_keyword(keyword, "config"),
@@ -130,12 +135,10 @@ defmodule DebtCeiling.Config do
     end
   end
 
-  @doc """
-  Evaluates config text that came from `file` and checks that it returns a list.
-
-  `file` is given to the compiler (for stack traces and diagnostics); errors name its base name. An
-  exception, a throw or an exit in the text is an error, not a crash.
-  """
+  # Evaluates config text that came from `file` and checks that it returns a list. `file` is given to
+  # the compiler (for stack traces and diagnostics); errors name its base name. An exception, a throw
+  # or an exit in the text is an error, not a crash.
+  @doc false
   @spec eval_string(String.t(), String.t()) :: {:ok, list()} | {:error, String.t()}
   def eval_string(text, file) do
     name = Path.basename(file)

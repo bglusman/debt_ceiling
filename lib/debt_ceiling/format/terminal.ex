@@ -176,7 +176,21 @@ defmodule DebtCeiling.Format.Terminal do
   defp lines(key, findings) do
     lines = for f <- findings, f.key == key, f.file in key, f.line, uniq: true, do: f.line
 
-    case lines |> Enum.sort() |> Enum.split(@max_lines) do
+    # A call a template makes has no line in its caller's file: it says where it is written.
+    lines_text(lines |> Enum.sort() |> Enum.split(@max_lines)) <> written_at(key, findings)
+  end
+
+  defp written_at(key, findings) do
+    places =
+      for %Finding{key: ^key, data: %{at: %{file: file, line: line}}} <- findings,
+          uniq: true,
+          do: "#{file}:#{line}"
+
+    if places == [], do: "", else: " (at #{Enum.join(Enum.sort(places), ", ")})"
+  end
+
+  defp lines_text(split) do
+    case split do
       {[], []} -> ""
       {[line], []} -> " (line #{line})"
       {lines, []} -> " (lines #{Enum.join(lines, ", ")})"

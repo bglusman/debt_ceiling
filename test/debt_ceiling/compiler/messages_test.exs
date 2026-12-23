@@ -110,6 +110,13 @@ defmodule DebtCeiling.Compiler.MessagesTest do
       assert text(new(tag(reason: nil))) =~ "(no reason given, due 2027-06-30)."
     end
 
+    test "a call written in a template says where, in the text" do
+      tag = tag()
+      new = new(tag, sites: [site(tag, line: 3, at: {"lib/page.eex", 3})])
+      assert text(new) =~ "now calls MyApp.Pricing.compute/2 at lib/page.eex:3 ("
+      refute text(new(tag)) =~ " at lib/"
+    end
+
     test "has a diagnostic for each call, at the place the code is written" do
       tag = tag()
       sites = [site(tag), site(tag, line: 3, at: {"lib/page.eex", 3})]
@@ -192,6 +199,14 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
       assert no_instead.(reason: nil) =~ "(1 day): no reason given."
       assert no_instead.(reason: "Use x!") =~ ~r/\(1 day\): Use x!\z/
+    end
+
+    test "a single call in a template says where, in the text" do
+      tag = tag()
+      message = Messages.overdue([site(tag, line: 3, at: {"lib/page.eex", 3})], 1)
+
+      assert message.text =~
+               "MyApp.Orders.total/1 calls MyApp.Pricing.compute/2 at lib/page.eex:3, overdue"
     end
 
     test "one line for the calls of a file, with each place" do

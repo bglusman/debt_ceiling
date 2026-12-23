@@ -161,6 +161,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
         for %{"kind" => "debt_call"} = finding <- rule["findings"],
             do: {finding["file"], finding["line"], finding["message"]}
 
+      assert [%{"file" => "lib/orders.eex", "line" => 4}] =
+               for(%{"kind" => "debt_call", "data" => %{"at" => at}} <- rule["findings"], do: at)
+
       assert Enum.sort(found) == [
                {"lib/orders.ex", 2,
                 "calls #{@compute}, tagged as debt: pricing v1 (use Shop.Pricing.quote/2)"},

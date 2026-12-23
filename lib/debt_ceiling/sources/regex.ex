@@ -13,7 +13,8 @@ defmodule DebtCeiling.Sources.Regex do
     * `allowed_in:` - files (exact paths or globs) where nothing is counted.
     * `exempt_marker:` - a text, read as in pattern rules: on a line where a match starts it exempts
       that line only; on a line with no match it exempts the next line.
-    * `message:` - the finding message (default: `match of regex ~r/.../`).
+    * `message:` - the rule's message (see `DebtCeiling.Config`), which is also each finding's
+      message (default: `match of regex ~r/.../`).
 
   A finding's `line` is the 1-based line where the match starts (so a match spanning lines is one
   finding), its `kind` is `:regex`, its `scope` is `nil` and its `key` is `[file]`. Two matches on a

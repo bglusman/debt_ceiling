@@ -320,6 +320,30 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "error: e\\nf\\x1B[1m"
   end
 
+  test "a risen call written in a template names the file and line it is written in" do
+    f =
+      finding(:debt, "lib/orders.ex", "calls X",
+        line: nil,
+        key: ["lib/orders.ex", "Shop.Pricing.round/1"],
+        data: %{at: %{file: "lib/orders.eex", line: 4}}
+      )
+
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      total: 1,
+      baseline_total: 0,
+      rose: [{["lib/orders.ex", "Shop.Pricing.round/1"], 0, 1}],
+      findings: [f],
+      violation: true
+    }
+
+    assert text(report(outcomes: [o])) =~
+             "lib/orders.ex Shop.Pricing.round/1: 0 -> 1 (at lib/orders.eex:4)"
+  end
+
   test "a risen file names the lines counted in it, at most ten" do
     at = fn file, line, key -> finding(:debt, file, "m", key: key) |> Map.put(:line, line) end
 

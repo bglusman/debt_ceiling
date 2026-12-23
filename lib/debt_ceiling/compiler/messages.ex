@@ -17,7 +17,7 @@ defmodule DebtCeiling.Compiler.Messages do
   @spec new_call(NewCalls.new(), rule(), boolean()) :: Message.t()
   def new_call(%{tag: tag, sites: [site | _] = sites} = new, rule, fails?) do
     text =
-      "debt: #{Join.caller_name(site.caller)} now calls #{Join.callee_name(tag.target)} " <>
+      "debt: #{Join.caller_name(site.caller)} now calls #{Join.callee_name(tag.target)}#{written_at(site)} " <>
         "(#{why(tag)}).\n  #{instead(tag)}#{effect(new, rule)}"
 
     %Message{
@@ -27,6 +27,10 @@ defmodule DebtCeiling.Compiler.Messages do
       reported?: true
     }
   end
+
+  # A call a template or other generated code makes is written in a file that is not the caller's.
+  defp written_at(%{at: {file, line}}), do: " at #{file}:#{line}"
+  defp written_at(_site), do: ""
 
   defp why(tag), do: reason(tag) <> if(tag.until, do: ", due #{tag.until}", else: "")
 
@@ -104,7 +108,7 @@ defmodule DebtCeiling.Compiler.Messages do
           "#{length(sites)} calls of #{callee} in #{file}"
 
         match?([_], sites) ->
-          "#{Join.caller_name(caller)} calls #{callee}"
+          "#{Join.caller_name(caller)} calls #{callee}#{written_at(hd(sites))}"
 
         true ->
           "#{Join.caller_name(caller)} calls #{callee} (#{length(sites)} times)"

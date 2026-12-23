@@ -1,8 +1,10 @@
 defmodule DebtCeiling.Runner do
   @moduledoc """
-  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing itself, but a source may:
-  `:debt_tags` compiles the project, and Mix prints that. The Mix tasks compile before the run, so that a
-  file the compile generates counts for every rule; a caller of `run/2` that needs this does the same.
+  Runs the configured rules and returns a `DebtCeiling.Report`.
+
+  It prints nothing itself, but a source may: `:debt_tags` compiles the project, and Mix prints that. The
+  Mix tasks compile before the run, so that a file the compile generates counts for every rule; a caller
+  of `run/2` that needs this does the same.
 
   Modes:
 
