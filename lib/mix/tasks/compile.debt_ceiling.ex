@@ -30,6 +30,13 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       debt: 12 known call sites of tagged code in files just compiled
 
+  A call of a tag whose `until:` date has passed, the baseline's calls too, in the files just compiled (all
+  of them are in the report of `mix debt_ceiling`):
+
+      debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 (12 days): pricing v1.
+
+  Today is the date in UTC, and the day of the deadline itself is not overdue.
+
   A counted file that no app compiles in this environment (`test/support` in `:dev`, say) counts with its
   rows in the baseline, and the message says how many of the calls are counted so.
 
@@ -44,6 +51,10 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   `elixirc_options`), a new call that raises the ceiling fails the compile if its tag has `strict: true`
   or `.debt_ceiling.exs` sets `warnings: :compiler`. `mix test --warnings-as-errors` does not pass the
   switch to compilers other than Elixir's; set the option in `elixirc_options` for that.
+
+  A missed deadline never fails a compile, whatever `on_due:`, `strict:` and the warning settings are: with
+  `on_due: :fail` it is `mix debt_ceiling` that fails. A date must not stop people from compiling code that
+  nobody changed.
 
   One thing always fails it: modules of the project compiled without docs (`docs: false` in
   `elixirc_options`), as their tags cannot be read and their calls would count as zero.

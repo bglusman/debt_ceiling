@@ -8,8 +8,13 @@ defmodule DebtCeiling.Tags do
 
   Keys: `reason` (required, a string), `instead` (a string naming a module or `Module.fun/arity`;
   a module in `@doc` metadata would create a compile-time dependency), `until` (a `Date`), `strict`
-  (a boolean, default `false`) and `on_due` (`:warn`, the default, or `:fail`). Unknown keys and a
-  missing `reason` are reported. A tag read from docs keeps its problems; in config they are errors.
+  (a boolean, default `false`) and `on_due` (`:warn` or `:fail`; without it the config's `deadlines:`
+  decides, `:warn` by default). Unknown keys and a missing `reason` are reported. A tag read from docs keeps its problems; in config they are errors.
+
+  A call of a tag whose `until` has passed is overdue. That is reported loudly and fails nothing, unless
+  `on_due` is `:fail`: then `mix debt_ceiling` fails until no call is left or the date is moved. The date
+  is compared with today's in UTC, and the day itself is not overdue. The tag of a dependency's own code
+  counts as any other; tag that code in `debt_tags:` to decide otherwise.
 
   A function with default arguments has one tag: calls of any arity it accepts are calls of that one
   function, named at its full arity. A config tag may give any of those arities.
@@ -30,7 +35,11 @@ defmodule DebtCeiling.Tags do
     `source` says where it was declared; `file` is the source file a doc tag was compiled from (as the
     compiler recorded it) or `".debt_ceiling.exs"` for a config tag, and `line` the line of the `def` or
     `defmodule` (on Elixir 1.17, of the function's first `@doc`; nil for a config tag). `problems` lists what is wrong with the tag's keys; a key with
-    a bad value is left at its default.
+    a bad value is left at its default. `deadline_problems` are those of them that leave the date, or what
+    a missed one does, unknown: a bad or repeated `until` or `on_due`, a misspelt key that holds a date
+    when there is no `until`, or a tag that is no keyword list.
+
+    `on_due` is nil when the tag does not say.
     """
 
     @enforce_keys [:target]
@@ -40,12 +49,13 @@ defmodule DebtCeiling.Tags do
       :reason,
       :instead,
       :until,
+      :on_due,
       strict: false,
-      on_due: :warn,
       source: :doc,
       file: nil,
       line: nil,
-      problems: []
+      problems: [],
+      deadline_problems: []
     ]
 
     @type target :: {module(), atom(), arity()} | module()
@@ -57,18 +67,22 @@ defmodule DebtCeiling.Tags do
             instead: String.t() | nil,
             until: Date.t() | nil,
             strict: boolean(),
-            on_due: :warn | :fail,
+            on_due: :warn | :fail | nil,
             source: :doc | :moduledoc | :config,
             file: String.t() | nil,
             line: pos_integer() | nil,
-            problems: [String.t()]
+            problems: [String.t()],
+            deadline_problems: [String.t()]
           }
   end
 
   alias DebtCeiling.{AtomicFile, Calls}
 
   @keys [:reason, :instead, :until, :strict, :on_due]
-  @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: :warn]
+  @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: nil]
+  @not_keyword "debt tag must be a keyword list"
+  @bad_until "until must be a Date"
+  @bad_on_due "on_due must be :warn or :fail"
   @config_file ".debt_ceiling.exs"
   @entry_shape "{Module, opts} or {{Module, :fun, arity}, opts}"
 
@@ -76,7 +90,7 @@ defmodule DebtCeiling.Tags do
   Validates a tag's keyword list.
 
   Returns every key, in the order `reason`, `instead`, `until`, `strict`, `on_due`, with the default
-  in place of a missing or bad value, and the problems found, each naming its key. Never raises.
+  (nil, and `false` for `strict`) in place of a missing or bad value, and the problems found, each naming its key. Never raises.
   """
   @spec parse(term()) :: {keyword(), [String.t()]}
   def parse(meta) do
@@ -97,7 +111,7 @@ defmodule DebtCeiling.Tags do
        Enum.map(duplicates, &"duplicate key #{inspect(&1)}") ++
          Enum.map(unknown, &"unknown key #{inspect(&1)}") ++ Enum.reverse(problems)}
     else
-      {@defaults, ["debt tag must be a keyword list"]}
+      {@defaults, [@not_keyword]}
     end
   end
 
@@ -116,12 +130,17 @@ defmodule DebtCeiling.Tags do
     )
   end
 
-  defp check(:until, {:ok, %Date{} = date}), do: {:ok, date}
-  defp check(:until, {:ok, _}), do: {:error, "until must be a Date"}
+  # A date struct can be written out with any fields, and one of another calendar may not compare.
+  defp check(:until, {:ok, %Date{calendar: Calendar.ISO, year: y, month: m, day: d} = date})
+       when is_integer(y) and is_integer(m) and is_integer(d) do
+    if Calendar.ISO.valid_date?(y, m, d), do: {:ok, date}, else: {:error, @bad_until}
+  end
+
+  defp check(:until, {:ok, _}), do: {:error, @bad_until}
   defp check(:strict, {:ok, strict}) when is_boolean(strict), do: {:ok, strict}
   defp check(:strict, {:ok, _}), do: {:error, "strict must be a boolean"}
   defp check(:on_due, {:ok, on_due}) when on_due in [:warn, :fail], do: {:ok, on_due}
-  defp check(:on_due, {:ok, _}), do: {:error, "on_due must be :warn or :fail"}
+  defp check(:on_due, {:ok, _}), do: {:error, @bad_on_due}
   defp check(key, :error), do: {:ok, @defaults[key]}
 
   defp non_blank_string(key, value, not_string) do
@@ -130,6 +149,20 @@ defmodule DebtCeiling.Tags do
       String.trim(value) == "" -> {:error, "#{key} must not be blank"}
       true -> {:ok, value}
     end
+  end
+
+  # Those of the problems `parse/1` found in `meta` that are about its deadline.
+  defp deadline_problems(_meta, []), do: []
+  defp deadline_problems(_meta, [@not_keyword] = problems), do: problems
+
+  defp deadline_problems(meta, problems) do
+    misspelt =
+      if Keyword.has_key?(meta, :until),
+        do: [],
+        else: for({key, %Date{}} <- meta, key not in @keys, do: "unknown key #{inspect(key)}")
+
+    about = ["duplicate key :until", "duplicate key :on_due", @bad_until, @bad_on_due | misspelt]
+    Enum.filter(problems, &(&1 in about))
   end
 
   @doc """
@@ -256,7 +289,8 @@ defmodule DebtCeiling.Tags do
           source: source,
           file: file,
           line: line,
-          problems: problems
+          problems: problems,
+          deadline_problems: deadline_problems(meta, problems)
         ]
     )
   end
@@ -338,7 +372,7 @@ defmodule DebtCeiling.Tags do
         }
 
   @cache_tag :debt_ceiling_tags
-  @cache_version 2
+  @cache_version 3
   # The package's own version, fixed when it is compiled: a cache from another version may hold tags
   # of another shape.
   @package_version Mix.Project.config()[:version]

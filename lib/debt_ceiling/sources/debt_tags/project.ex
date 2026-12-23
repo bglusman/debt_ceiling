@@ -18,11 +18,12 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
           records: [Calls.t()],
           tags: Join.tags(),
           own: MapSet.t(module()),
-          notes: [String.t()]
+          missing: [Tag.t()]
         }
 
   @doc false
-  # `own` are the modules of the project itself, as opposed to its dependencies'. `glob` is for the
+  # `own` are the modules of the project itself, as opposed to its dependencies', and `missing` the
+  # config's tags on functions that are not there. `glob` is for the
   # files the source reads: the compile may just have generated some.
   @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()} | Build.failure()
   def read(%Context{} = ctx, glob) do
@@ -191,14 +192,13 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
 
     with nil <- Enum.find(read, &match?({:error, _message}, &1)) do
       apps = Enum.map(read, &elem(&1, 1))
-      missing = apps |> Enum.flat_map(& &1.missing) |> Enum.uniq()
 
       {:ok,
        %{
          tags:
            Enum.reduce(apps, %{}, &Map.merge(&2, &1.tags, fn _, a, b -> whole_function(a, b) end)),
          own: MapSet.new(Enum.flat_map(apps, & &1.own)),
-         notes: Enum.map(missing, &ConfigTags.text/1)
+         missing: apps |> Enum.flat_map(& &1.missing) |> Enum.uniq()
        }}
     end
   end

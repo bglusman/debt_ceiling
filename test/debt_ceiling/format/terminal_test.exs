@@ -346,6 +346,63 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert render.(false) =~ "\n  - lib/o.ex:3 Review these.\n"
   end
 
+  describe "overdue debt" do
+    defp overdue(extra \\ []) do
+      Map.merge(
+        %{
+          tag: "MyApp.Pricing.compute/2",
+          until: ~D[2027-06-30],
+          days: 12,
+          reason: "pricing v1",
+          call_sites: 3,
+          files: ["lib/a.ex", "lib/b.ex"],
+          on_due: :warn
+        },
+        Map.new(extra)
+      )
+    end
+
+    test "comes before everything else, one line for each tag" do
+      entries = [
+        overdue(),
+        overdue(tag: "MyApp.Old", days: 1, call_sites: 1, files: ["lib/c.ex"], reason: nil)
+      ]
+
+      out = text(report(overdue: entries, notes: ["a note"]))
+
+      assert String.starts_with?(out, """
+             Overdue debt
+               MyApp.Pricing.compute/2 was due 2027-06-30 (12 days ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex.
+               MyApp.Old was due 2027-06-30 (1 day ago): no reason given. 1 call site in lib/c.ex.
+
+             New rules: fresh
+             """)
+
+      assert out =~ "Note: a note"
+    end
+
+    test "is not there without an overdue tag" do
+      refute text(report()) =~ "Overdue"
+      assert String.starts_with?(text(report()), "New rules: fresh\n")
+    end
+
+    test "names three files at most, and keeps to its line" do
+      files = for i <- 1..5, do: "lib/#{i}.ex"
+      entry = overdue(files: files, call_sites: 9, reason: "old\n  adapter\e[31m.\n")
+
+      assert text(report(overdue: [entry])) =~
+               "ago): old adapter\\x1B[31m. 9 call sites in lib/1.ex, lib/2.ex, lib/3.ex and 2 more.\n"
+    end
+
+    test "its heading is red when a tag fails the run, else yellow" do
+      warn = text(report(overdue: [overdue()]), ansi: true)
+      assert String.starts_with?(warn, "\e[33mOverdue debt\e[0m\n")
+
+      fail = text(report(overdue: [overdue(), overdue(on_due: :fail)]), ansi: true)
+      assert String.starts_with?(fail, "\e[31mOverdue debt\e[0m\n")
+    end
+  end
+
   test "a grouped ceiling lists only the groups that rose or are new" do
     o = %Outcome{
       rule: :debt,

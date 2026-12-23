@@ -19,7 +19,7 @@ defmodule DebtCeiling.TagsTest do
     files =
       opts
       |> Keyword.get(:files, ["*.ex"])
-      |> Enum.flat_map(&Path.wildcard(Path.join(@fixture, &1)))
+      |> Enum.flat_map(&Path.wildcard(Path.expand(&1, @fixture)))
 
     out = Path.join(dir, Keyword.get(opts, :out, "ebin"))
     File.mkdir_p!(out)
@@ -90,9 +90,9 @@ defmodule DebtCeiling.TagsTest do
                 ], []}
     end
 
-    test "fills defaults: no instead or until, not strict, on_due :warn" do
+    test "fills defaults: no instead, until or on_due, not strict" do
       assert Tags.parse(reason: "r") ==
-               {[reason: "r", instead: nil, until: nil, strict: false, on_due: :warn], []}
+               {[reason: "r", instead: nil, until: nil, strict: false, on_due: nil], []}
     end
 
     test "key order does not matter" do
@@ -110,8 +110,12 @@ defmodule DebtCeiling.TagsTest do
             {[reason: "r", until: "2027-01-01"], ["until must be a Date"], [until: nil]},
             {[reason: "r", until: ~N[2027-01-01 00:00:00]], ["until must be a Date"],
              [until: nil]},
+            {[reason: "r", until: %{~D[2027-01-01] | month: 13}], ["until must be a Date"],
+             [until: nil]},
+            {[reason: "r", until: %{~D[2027-01-01] | calendar: Some.Calendar}],
+             ["until must be a Date"], [until: nil]},
             {[reason: "r", strict: "yes"], ["strict must be a boolean"], [strict: false]},
-            {[reason: "r", on_due: :error], ["on_due must be :warn or :fail"], [on_due: :warn]},
+            {[reason: "r", on_due: :error], ["on_due must be :warn or :fail"], [on_due: nil]},
             {[reason: "r", untill: ~D[2027-01-01]], ["unknown key :untill"], [until: nil]},
             {[untill: 1, reson: "r"],
              ["unknown key :untill", "unknown key :reson", "reason is required"], [reason: nil]},
@@ -129,7 +133,7 @@ defmodule DebtCeiling.TagsTest do
 
     test "a value that is not a keyword list is one problem" do
       for meta <- ["text", :debt, true, nil, %{reason: "r"}, [1, 2], [{:reason, "r"} | :tail]] do
-        assert {[reason: nil, instead: nil, until: nil, strict: false, on_due: :warn],
+        assert {[reason: nil, instead: nil, until: nil, strict: false, on_due: nil],
                 ["debt tag must be a keyword list"]} = Tags.parse(meta)
       end
     end
@@ -308,6 +312,47 @@ defmodule DebtCeiling.TagsTest do
     refute Tags.source?(Path.join(dir, "none.beam"))
   end
 
+  describe "deadline_problems" do
+    # As the compiler reads them, from docs.
+    defp deadline_problems(dir, meta) do
+      n = System.unique_integer([:positive])
+      file = Path.join(dir, "due#{n}.ex")
+
+      File.write!(file, """
+      defmodule DebtCeiling.Fixtures.Due#{n} do
+        @doc debt: #{inspect(meta)}
+        def f, do: :ok
+      end
+      """)
+
+      [{module, beam}] = Map.to_list(compile!(dir, files: [file]))
+      {:ok, %{tags: tags}} = Tags.index([{module, beam}], Path.join(dir, "cache#{n}"))
+      [%Tag{} = tag] = Map.values(tags)
+      assert tag.deadline_problems -- tag.problems == []
+      tag.deadline_problems
+    end
+
+    test "are the problems that leave the date, or what it does, unknown", %{tmp_dir: dir} do
+      date = ~D[2027-06-30]
+
+      for {meta, expected} <- [
+            {[reason: "r", until: date, on_due: :fail], []},
+            {[reason: "r"], []},
+            {[until: date, instead: 1, strict: 1, other: 1], []},
+            {[reason: "r", until: "2027-06-30"], ["until must be a Date"]},
+            {[reason: "r", until: date, until: date], ["duplicate key :until"]},
+            {[reason: "r", until: date, on_due: :error], ["on_due must be :warn or :fail"]},
+            {[on_due: :fail, on_due: :warn], ["duplicate key :on_due"]},
+            # A misspelt `until:` would otherwise be no deadline.
+            {[reason: "r", untill: date], ["unknown key :untill"]},
+            {[reason: "r", until: date, since: date], []},
+            {"by 2027-06-30", ["debt tag must be a keyword list"]}
+          ] do
+        assert deadline_problems(dir, meta) == expected, inspect(meta)
+      end
+    end
+  end
+
   describe "from_config/1" do
     test "builds config tags for modules and functions" do
       assert Tags.from_config([
@@ -332,6 +377,14 @@ defmodule DebtCeiling.TagsTest do
                     file: ".debt_ceiling.exs"
                   }
                 ]}
+    end
+
+    test "a config tag that does not say on_due: leaves it to deadlines:" do
+      assert {:ok, [%Tag{on_due: nil}, %Tag{on_due: :warn}]} =
+               Tags.from_config([
+                 {Legacy, reason: "r"},
+                 {Jason, reason: "r", on_due: :warn}
+               ])
     end
 
     test "no entries is no tags" do
@@ -538,15 +591,15 @@ defmodule DebtCeiling.TagsTest do
             "not etf",
             :erlang.term_to_binary(:other),
             :erlang.term_to_binary({:debt_ceiling_tags, 999, version, %{}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 2, "0.0.0-other", %{}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 2, version, %{{"x", 1, 2} => :bad}}),
+            :erlang.term_to_binary({:debt_ceiling_tags, 3, "0.0.0-other", %{}}),
+            :erlang.term_to_binary({:debt_ceiling_tags, 3, version, %{{"x", 1, 2} => :bad}}),
             :erlang.term_to_binary(
-              {:debt_ceiling_tags, 2, version, %{{"x", 1, 2} => {[:bad], %{}}}}
+              {:debt_ceiling_tags, 3, version, %{{"x", 1, 2} => {[:bad], %{}}}}
             ),
             :erlang.term_to_binary(
-              {:debt_ceiling_tags, 2, version, %{{"x", 1, 2} => {[], :bad}}}
+              {:debt_ceiling_tags, 3, version, %{{"x", 1, 2} => {[], :bad}}}
             ),
-            :erlang.term_to_binary({:debt_ceiling_tags, 2, version, [:not_a_map]})
+            :erlang.term_to_binary({:debt_ceiling_tags, 3, version, [:not_a_map]})
           ] do
         File.write!(cache, content)
         assert Tags.index(Enum.to_list(beams), cache) == {:ok, expected}

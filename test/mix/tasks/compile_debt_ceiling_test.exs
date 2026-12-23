@@ -10,7 +10,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
   @pricing """
   defmodule Shop.Pricing do
-    @doc debt: [reason: "pricing v1", instead: "Shop.Pricing.quote/2", until: ~D[2027-06-30]]
+    @doc debt: [reason: "pricing v1", instead: "Shop.Pricing.quote/2", until: ~D[2999-06-30]]
     def compute(a, b), do: a * b
     def quote(a, b), do: a * b
   end
@@ -91,7 +91,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       write(dir, %{"lib/orders.ex" => with_new_call()})
 
       warning = """
-      debt: Shop.Orders.tax/1 now calls Shop.Pricing.compute/2 (pricing v1, due 2027-06-30).
+      debt: Shop.Orders.tax/1 now calls Shop.Pricing.compute/2 (pricing v1, due 2999-06-30).
         Use Shop.Pricing.quote/2. This raises its ceiling 2 -> 3; CI refuses the rise.\
       """
 
@@ -121,7 +121,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       shop(dir, %{"lib/pricing.ex" => strict(@pricing), "lib/orders.ex" => with_new_call()})
 
       assert {0, [line], _} = compile(dir, ["--warnings-as-errors"])
-      assert line =~ "debt: Shop.Pricing.compute/2 is tagged as debt (pricing v1, due 2027-06-30)"
+      assert line =~ "debt: Shop.Pricing.compute/2 is tagged as debt (pricing v1, due 2999-06-30)"
 
       assert line =~
                "has no ceiling yet: 2 call sites in shop.\n  Add a rule with source: :debt_tags"
@@ -184,6 +184,51 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
                "debt: Old.stop/0 is tagged as debt (use New)" <> _,
                "debt: Shop.Pricing.compute/2 is tagged as debt (from the config)" <> _
              ] = lines
+    end
+  end
+
+  describe "an overdue tag" do
+    test "is printed for each call in the files just compiled, and never fails the compile", %{
+      tmp_dir: dir
+    } do
+      overdue = String.replace(strict(@pricing), "2999-06-30]", "2020-01-31], on_due: :fail")
+
+      shop(dir, %{
+        ".debt_ceiling.exs" => "[warnings: :compiler, deadlines: [on_due: :fail]]",
+        "lib/pricing.ex" => overdue,
+        "lib/orders.ex" => with_new_call(),
+        "lib/cart.ex" => String.replace(@orders, "Orders", "Cart")
+      })
+
+      baseline(dir, [
+        {@tag_row, 1},
+        {@total_row, 1},
+        {["lib/orders.ex", "Shop.Orders.tax/1", "Shop.Pricing.compute/2"], 1},
+        {["lib/cart.ex", "Shop.Cart.total/1", "Shop.Pricing.compute/2"], 1}
+      ])
+
+      # A test may run over midnight, UTC.
+      days = fn -> Date.diff(Date.utc_today(), ~D[2020-01-31]) end
+      first = days.()
+
+      assert {0, [cart, total, tax, "debt: 3 known call sites" <> _], _} =
+               compile(dir, ["--warnings-as-errors"])
+
+      for {line, caller} <- [{cart, "Cart.total"}, {total, "Orders.total"}, {tax, "Orders.tax"}] do
+        assert line in for(
+                 n <- first..days.(),
+                 do:
+                   "debt: Shop.#{caller}/1 calls Shop.Pricing.compute/2, overdue since 2020-01-31 " <>
+                     "(#{n} days): pricing v1."
+               )
+      end
+
+      assert {0, [], _} = compile(dir)
+
+      # The other files' calls are in the report only.
+      write(dir, %{"lib/cart.ex" => "# Edited.\n" <> String.replace(@orders, "Orders", "Cart")})
+      assert {0, [again, "debt: 1 known call site" <> _], _} = compile(dir)
+      assert hd(String.split(again, " (")) == hd(String.split(cart, " ("))
     end
   end
 

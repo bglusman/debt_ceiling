@@ -87,6 +87,35 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     assert {0, [], _} = compile(dir)
   end
 
+  test "a call of an overdue tag is printed once, by the app it is in", %{tmp_dir: dir} do
+    umbrella(dir, %{
+      "apps/back/lib/pricing.ex" =>
+        String.replace(@tagged, "\"v1\"", "\"v1\", until: ~D[2020-01-31]"),
+      "apps/back/lib/report.ex" => """
+      defmodule Back.Report do
+        def sum(x), do: Back.Pricing.compute(x, 2)
+      end
+      """
+    })
+
+    overdue = fn lines ->
+      for line <- lines, line =~ "overdue", do: hd(String.split(line, ","))
+    end
+
+    back = "debt: Back.Report.sum/1 calls #{@callee}"
+    front = "debt: Front.Orders.total/1 calls #{@callee}"
+
+    # Without a ceiling, and with a new call that the last app decides.
+    assert {0, lines, _} = compile(dir)
+    assert overdue.(lines) == [back, front]
+
+    baseline(dir, [{@tag_row, 1}])
+    assert {0, lines, _} = compile(dir, ["--force"])
+    assert overdue.(lines) == [back, front]
+    assert {0, lines, _} = compile(dir)
+    assert overdue.(lines) == []
+  end
+
   test "the ceiling is the whole umbrella's, also before the other apps are compiled", %{
     tmp_dir: dir
   } do

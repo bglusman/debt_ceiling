@@ -11,6 +11,11 @@ defmodule DebtCeiling.Report do
   holds `{rule, old_total, new_total}` for each baseline file written; `old_total` is `nil` when there was
   no readable file before. `notes` are about the run (a branch behind its base, an unreadable base config),
   not about one rule. `rules` maps each run rule's name to the rule, so a renderer can show its message.
+
+  `overdue` lists the debt tags whose `until:` date has passed and that have calls left, those that fail
+  the run first, then the oldest. `days` is the number of days since the date, and `on_due` what applies:
+  the tag's own setting, or the config's. It is empty as well when no rule on `:debt_tags` ran or when
+  that rule's `error` says that the calls could not be counted.
   """
 
   alias DebtCeiling.Outcome
@@ -24,9 +29,20 @@ defmodule DebtCeiling.Report do
     outcomes: [],
     rules: %{},
     lifecycle: %{new_rules: [], removed_rules: [], changed_rules: [], missing_base_baselines: []},
+    overdue: [],
     written: [],
     notes: []
   ]
+
+  @type overdue :: %{
+          tag: String.t(),
+          until: Date.t(),
+          days: pos_integer(),
+          reason: String.t() | nil,
+          call_sites: pos_integer(),
+          files: [String.t()],
+          on_due: :warn | :fail
+        }
 
   @type t :: %__MODULE__{
           root: String.t(),
@@ -47,6 +63,7 @@ defmodule DebtCeiling.Report do
             changed_rules: [atom()],
             missing_base_baselines: [atom()]
           },
+          overdue: [overdue()],
           written: [{atom(), non_neg_integer() | nil, non_neg_integer()}],
           notes: [String.t()],
           today: Date.t()

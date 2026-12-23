@@ -1623,6 +1623,22 @@ defmodule DebtCeiling.RunnerTest do
                Runner.run(Path.join(repo, "../#{Path.basename(repo)}"), config: loaded)
     end
 
+    test "deadlines: that fail the run need a rule on debt tags", %{repo: repo} do
+      note =
+        "deadlines: [on_due: :fail] checks nothing: no rule has source: :debt_tags, which counts the " <>
+          "calls of tagged code"
+
+      for {deadlines, notes} <- [{"deadlines: [on_due: :fail], ", [note]}, {"", []}] do
+        GitRepo.write(
+          repo,
+          ".debt_ceiling.exs",
+          "[" <> deadlines <> "rules: [todos: [source: :regex, regex: ~r/TODO/, paths: []]]]"
+        )
+
+        assert run!(repo, []).notes == notes
+      end
+    end
+
     test "no config is the install message", %{repo: repo} do
       assert Runner.run(repo, []) ==
                {:error, "No .debt_ceiling.exs found. Create one (see the README)."}

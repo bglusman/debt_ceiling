@@ -3,7 +3,7 @@ defmodule DebtCeiling.Compiler.Messages do
   # The texts of the `:debt_ceiling` compiler. They are read by people and by coding agents, so each says
   # what happened, where, and what to do about it.
 
-  alias DebtCeiling.{Baseline, Join}
+  alias DebtCeiling.{Baseline, Join, Words}
   alias DebtCeiling.Compiler.{Message, NewCalls}
   alias DebtCeiling.Tags.Tag
 
@@ -86,6 +86,21 @@ defmodule DebtCeiling.Compiler.Messages do
         "debt: #{Join.callee_name(tag.target)} is tagged as debt (#{why(tag)}) and has no ceiling " <>
           "yet: #{count(sites, "call site")} in #{app}.\n  #{how}",
       places: Enum.map(Enum.take(sites, 1), &(&1.at || {&1.file, &1.line}))
+    }
+  end
+
+  @doc false
+  # The calls of one caller to a tag whose deadline passed `days` ago. A warning whatever `on_due:` is: a
+  # date fails `mix debt_ceiling`, never a compile.
+  @spec overdue([Join.site(), ...], pos_integer()) :: Message.t()
+  def overdue([%{caller: caller, callee_tag: tag} | _] = sites, days) do
+    times = if match?([_], sites), do: "", else: " (#{length(sites)} times)"
+
+    %Message{
+      text:
+        "debt: #{Join.caller_name(caller)} calls #{Join.callee_name(tag.target)}#{times}, overdue " <>
+          "since #{tag.until} (#{count(days, "day")}): #{Words.reason(tag.reason)}.",
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
     }
   end
 

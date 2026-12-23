@@ -178,6 +178,44 @@ defmodule DebtCeiling.Format.JSONTest do
     assert states.(%{o | new: [changed]}) == %{"lib/k.ex" => "existing", "lib/c.ex" => "new"}
   end
 
+  test "overdue debt, with every file" do
+    files = for i <- 1..5, do: "lib/#{i}.ex"
+
+    entry = %{
+      tag: "MyApp.Pricing.compute/2",
+      until: ~D[2027-06-30],
+      days: 12,
+      reason: "pricing v1",
+      call_sites: 9,
+      files: files,
+      on_due: :fail
+    }
+
+    report = %Report{root: "/p", mode: :check, overdue: [entry, %{entry | reason: nil}]}
+
+    expected = %{
+      "tag" => "MyApp.Pricing.compute/2",
+      "until" => "2027-06-30",
+      "days" => 12,
+      "reason" => "pricing v1",
+      "call_sites" => 9,
+      "files" => files,
+      "on_due" => "fail"
+    }
+
+    assert decode(report)["overdue"] == [expected, %{expected | "reason" => nil}]
+    assert decode(%{report | overdue: []})["overdue"] == []
+  end
+
+  test "a date in a finding's data is written as ISO 8601" do
+    odd = %{~D[2027-06-30] | calendar: Some.Calendar}
+    f = finding("lib/n.ex", data: %{until: ~D[2027-06-30], odd: %{odd | month: 13}})
+    o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+    assert %{"until" => "2027-06-30", "odd" => text} = hd(rule["findings"])["data"]
+    assert is_binary(text)
+  end
+
   test "nil base and a bare report" do
     d = decode(%Report{root: "/p", mode: :local})
     assert d["base"] == nil

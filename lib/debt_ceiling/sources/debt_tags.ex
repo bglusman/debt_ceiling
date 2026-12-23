@@ -32,6 +32,19 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   A tag in `debt_tags:` on a function that its module does not have counts nothing: a note says so.
 
+  ## Deadlines
+
+  A call of a tag whose `until:` date has passed is overdue. The report starts with the overdue tags, and
+  `DebtCeiling.Report` has them in `overdue`. They change no status, unless `on_due: :fail` is set, in the
+  tag or for all tags in `deadlines:` (the tag's own setting wins): then the rule fails, whatever its tier,
+  until no call is left or the date is moved. That is no violation of the ceiling, so a local run still
+  writes a fall. `mix debt_ceiling.update` writes the counts and does not fail for it.
+
+  Today is the date in UTC, or `--today`; the day of the deadline itself is not overdue. A tag past its
+  date that this rule counts no calls of gets a note that it can go. A deadline that is not valid, such as
+  `until: "2027-06-30"`, gets a note too, and while the tag has calls the rule is `:review`, or `:fail` with
+  `on_due: :fail`.
+
   ## Compiling
 
   The project is compiled first, as `mix compile` does, with warnings that are not errors: by the Mix
@@ -47,7 +60,8 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   @behaviour DebtCeiling.Source
 
-  alias DebtCeiling.{Context, Files, Finding, Join, Words}
+  alias DebtCeiling.{Context, Deadlines, Files, Finding, Join, Words}
+  alias DebtCeiling.Compiler.ConfigTags
   alias DebtCeiling.Sources.DebtTags.Project
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Tags.Tag
@@ -106,7 +120,10 @@ defmodule DebtCeiling.Sources.DebtTags do
           "debt_tags:, and each tag once, with a ceiling for each tag.",
         generated,
         "Not counted: calls from the tagged module itself, dynamic calls, and files Mix does not " <>
-          "compile (.exs)."
+          "compile (.exs).",
+        "A tag with until: is overdue from the day after that date (UTC) while it has calls. The report " <>
+          "starts with the overdue tags. They fail the run, whatever the tier, only with " <>
+          "on_due: :fail in the tag or in deadlines:."
       ],
       "\n"
     )
@@ -116,7 +133,7 @@ defmodule DebtCeiling.Sources.DebtTags do
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts),
          :ok <- check_scripts(ctx),
-         {:ok, %{records: records, tags: tags, own: own, notes: notes}} <-
+         {:ok, %{records: records, tags: tags, own: own, missing: missing}} <-
            Project.read(ctx, file_glob(opts)) do
       sites = Join.call_sites(records, tags, opts)
       called = MapSet.new(sites, & &1.callee_tag.target)
@@ -128,10 +145,12 @@ defmodule DebtCeiling.Sources.DebtTags do
             do: tag
 
       {:ok,
-       Enum.map(sites, &call(&1, ctx.rule.name)) ++
+       Enum.map(sites, &call(&1, ctx)) ++
          (declared
           |> Enum.map(&tag(&1, ctx.rule.name, ctx.root))
-          |> Enum.sort_by(& &1.key)), notes ++ skipped_scripts(ctx)}
+          |> Enum.sort_by(& &1.key)),
+       Enum.map(missing, &ConfigTags.text/1) ++
+         deadline_notes(declared -- missing, called, ctx) ++ skipped_scripts(ctx)}
     end
   end
 
@@ -162,7 +181,34 @@ defmodule DebtCeiling.Sources.DebtTags do
     end
   end
 
-  defp call(%{callee_tag: tag, at: at} = site, rule) do
+  # The deadlines that are not valid, and those of the tags that have no calls left.
+  defp deadline_notes(tags, called, ctx) do
+    for tag <- Enum.sort_by(tags, &Join.callee_name(&1.target)),
+        note = deadline_note(tag, tag.target in called, ctx),
+        do: note
+  end
+
+  defp deadline_note(%Tag{deadline_problems: [_ | _] = problems} = tag, called?, ctx) do
+    fails =
+      if called? and Deadlines.on_due(tag, ctx.config) == :fail,
+        do: "; with on_due: :fail, mix debt_ceiling fails until it is",
+        else: ""
+
+    "the deadline of #{Join.callee_name(tag.target)}#{Join.tag_place(tag, ctx.root)} is not valid: " <>
+      Enum.join(problems, "; ") <> fails
+  end
+
+  defp deadline_note(tag, false, ctx) do
+    if Deadlines.days_overdue(tag, ctx.today) do
+      "#{Join.callee_name(tag.target)} was due #{tag.until} and this rule counts no calls of it: if " <>
+        "nothing else calls it, remove it or its debt tag#{Join.tag_place(tag, ctx.root)}; to keep " <>
+        "refusing new calls, remove only until:"
+    end
+  end
+
+  defp deadline_note(_tag, true, _ctx), do: nil
+
+  defp call(%{callee_tag: tag, at: at} = site, ctx) do
     # The line is of the file the call is written in.
     {line, place} =
       case at do
@@ -171,13 +217,14 @@ defmodule DebtCeiling.Sources.DebtTags do
       end
 
     Finding.new(
-      rule: rule,
+      rule: ctx.rule.name,
       kind: :debt_call,
       file: site.file,
       line: if(line != 0, do: line),
       key: Join.site_key(site),
       scope: site.caller,
-      message: "calls #{Join.callee_name(tag.target)}#{place}, tagged as debt: #{why(tag)}"
+      message: "calls #{Join.callee_name(tag.target)}#{place}, tagged as debt: #{why(tag)}",
+      data: Deadlines.data(tag, ctx.config, ctx.today)
     )
   end
 

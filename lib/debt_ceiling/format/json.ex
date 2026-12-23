@@ -4,7 +4,8 @@ defmodule DebtCeiling.Format.JSON do
 
   Output is deterministic: objects are written with keys in alphabetical order. A finding's `data` is
   converted so that JSON can hold it: keys and atoms become strings, and values JSON cannot encode
-  (tuples, structs, PIDs, references, functions) are rendered with `inspect/1`, at any depth. A
+  (tuples, structs, PIDs, references, functions) are rendered with `inspect/1`, at any depth, but a
+  date is written as `"2027-06-30"`. A
   key that is not a string, and whose name another key of the same map has, gets a leading `:`, so both
   are kept.
 
@@ -13,6 +14,10 @@ defmodule DebtCeiling.Format.JSON do
   new, `"existing"` otherwise, and `"resolved"` for the base findings HEAD no longer has. A `rose`
   entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
   against the base branch, otherwise the committed row.
+
+  `overdue` is the report's (see `DebtCeiling.Report`): each entry is `{"tag", "until", "days", "reason",
+  "call_sites", "files", "on_due"}`, with every file. The findings of those calls are marked: their `data`
+  has an `overdue` object with `until`, `days`, `reason` and `on_due`.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "status"}`: `baseline_total` is null when the
@@ -35,12 +40,25 @@ defmodule DebtCeiling.Format.JSON do
       "mode" => to_string(r.mode),
       "base" => base(r.base),
       "lifecycle" => lifecycle(r.lifecycle),
+      "overdue" => Enum.map(r.overdue, &overdue/1),
       "written" =>
         Enum.map(r.written, fn {rule, old, new} ->
           %{"rule" => to_string(rule), "old" => old, "new" => new}
         end),
       "notes" => r.notes,
       "rules" => Enum.map(r.outcomes, &outcome/1)
+    }
+  end
+
+  defp overdue(entry) do
+    %{
+      "tag" => text(entry.tag),
+      "until" => Date.to_iso8601(entry.until),
+      "days" => entry.days,
+      "reason" => text(entry.reason),
+      "call_sites" => entry.call_sites,
+      "files" => Enum.map(entry.files, &text/1),
+      "on_due" => to_string(entry.on_due)
     }
   end
 
@@ -142,6 +160,12 @@ defmodule DebtCeiling.Format.JSON do
   defp json_value(value) when is_boolean(value) or is_number(value), do: value
   defp json_value(value) when is_binary(value), do: text(value)
   defp json_value(value) when is_atom(value), do: Atom.to_string(value)
+
+  # Any other date struct may not be one that can be written.
+  defp json_value(%Date{calendar: Calendar.ISO, year: y, month: m, day: d} = date)
+       when is_integer(y) and is_integer(m) and is_integer(d),
+       do: if(Calendar.ISO.valid_date?(y, m, d), do: Date.to_iso8601(date), else: inspect(date))
+
   defp json_value(%_{} = struct), do: inspect(struct)
 
   defp json_value(map) when is_map(map) do

@@ -13,7 +13,7 @@ defmodule DebtCeiling.Compiler.Check do
   # undecided and fails nothing. Its key is kept in the app's manifest, and the first later app whose
   # check can decide it does, at the latest the last one compiled.
 
-  alias DebtCeiling.{Baseline, Calls, Config, Join, Rule}
+  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Join, Rule}
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
   alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
   alias DebtCeiling.Tags.Tag
@@ -36,8 +36,10 @@ defmodule DebtCeiling.Compiler.Check do
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
   # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing` and
   # `undecided` what the manifest keeps.
-  @spec run(App.t(), Config.t(), Manifest.t(), boolean()) :: result()
-  def run(%App{} = app, %Config{} = config, %Manifest{} = manifest, warnings_as_errors?) do
+  @spec run(App.t(), Config.t(), Manifest.t(), boolean(), Date.t()) :: result()
+  def run(app, config, manifest, warnings_as_errors?, today \\ Date.utc_today())
+
+  def run(%App{} = app, %Config{} = config, %Manifest{} = manifest, warnings_as_errors?, today) do
     {rule, tier} = rule(config)
     files = App.files(app, config, rule)
     {all_records, all_stale} = load(app, App.files(app), manifest)
@@ -84,13 +86,26 @@ defmodule DebtCeiling.Compiler.Check do
             dropped(stale, records) ++
             tag_messages ++
             missing_functions(app, config, calling) ++
-            private_tags(result.files) ++ judged.messages
+            private_tags(result.files) ++ judged.messages ++ overdue(context, tags, today)
 
         Map.merge(result, %{judged | messages: messages})
 
       {:error, messages} ->
         %{result | messages: messages}
     end
+  end
+
+  # The calls of overdue tags in the app's files just compiled, also those the baseline has. Neither the
+  # baseline nor a later app changes what is said of them.
+  defp overdue(%{records: records, compiled: compiled} = context, tags, today) do
+    records
+    |> Map.take(MapSet.to_list(compiled))
+    |> sites(context, tags)
+    |> Enum.filter(&Deadlines.days_overdue(&1.callee_tag, today))
+    |> Enum.group_by(&Join.site_key/1)
+    |> Map.values()
+    |> Enum.sort_by(&{hd(&1).file, hd(&1).line})
+    |> Enum.map(&Messages.overdue(&1, Deadlines.days_overdue(hd(&1).callee_tag, today)))
   end
 
   # In an umbrella only by the apps that have or call the module, not by each app.
