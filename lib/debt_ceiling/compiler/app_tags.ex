@@ -2,13 +2,13 @@ defmodule DebtCeiling.Compiler.AppTags do
   @moduledoc false
   # Reads the debt tags an app's calls can be calls of.
 
-  alias DebtCeiling.{Calls, Join, Tags}
+  alias DebtCeiling.{Join, Tags}
   alias DebtCeiling.Compiler.{App, Message, Messages}
   alias DebtCeiling.Tags.Tag
 
   @doc false
-  # The tags in force: the doc tags of the app's modules and of the other modules that `records` call,
-  # and the config's; with the messages about the doc tags.
+  # The tags in force: the doc tags of the app's modules and of the other modules that the app calls
+  # (`called`), and the config's; with the messages about the doc tags.
   #
   # Also returned, by callee: the tags read from an umbrella app that this one does not declare, each with
   # its file and what to call that in a message. Such an app may be compiled later, so the tag may be gone.
@@ -16,12 +16,12 @@ defmodule DebtCeiling.Compiler.AppTags do
   # Modules of the project (the app and the umbrella's other apps it calls) without docs are an error:
   # their tags would read as none, and their calls as zero. Those of an undeclared app are a warning, as
   # an error would stop the compile that brings the docs.
-  @spec read(App.t(), [Tag.t()], [Calls.t()]) ::
+  @spec read(App.t(), [Tag.t()], [module()]) ::
           {:ok, Join.tags(), %{String.t() => {String.t(), String.t()}}, [Message.t()]}
           | {:error, [Message.t(), ...]}
-  def read(app, config_tags, records) do
+  def read(app, config_tags, called) do
     own = App.modules(app)
-    named = callee_modules(records) ++ Enum.map(config_tags, &module(&1.target))
+    named = called ++ Enum.map(config_tags, &module(&1.target))
     deps = app |> App.dep_modules(named -- Enum.map(own, &elem(&1, 0))) |> one_each()
     beams = own ++ Enum.map(deps, fn {module, beam, _dep} -> {module, beam} end)
 
@@ -69,12 +69,6 @@ defmodule DebtCeiling.Compiler.AppTags do
       file = Join.tag_file(tag, app.root)
       there? = file != nil and File.regular?(Path.join(app.root, file))
       {Join.callee_name(tag.target), {file || name, if(there?, do: file, else: name)}}
-    end
-  end
-
-  defp callee_modules(records) do
-    for %{calls: calls} <- records, %{callee: callee} <- calls, uniq: true do
-      elem(callee, 0)
     end
   end
 

@@ -13,7 +13,7 @@ defmodule DebtCeiling.Compiler.Check do
   # undecided and fails nothing. Its key is kept in the app's manifest, and the first later app whose
   # check can decide it does, at the latest the last one compiled.
 
-  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Join, Rule}
+  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Join, ManyFiles, Rule}
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
   alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
   alias DebtCeiling.Tags.Tag
@@ -43,51 +43,59 @@ defmodule DebtCeiling.Compiler.Check do
 
   def run(%App{} = app, %Config{} = config, %Manifest{} = manifest, warnings_as_errors?, today) do
     {rule, tier} = rule(config)
-    files = App.files(app, config, rule)
-    {all_records, all_stale} = load(app, App.files(app), manifest)
-    compiled = compiled(all_records, manifest)
+    listed = App.listed(app)
+    files = App.files(app, config, rule, listed)
+    {all_outlines, all_stale} = load(app, App.all(listed), manifest)
+    compiled = compiled(all_outlines, manifest)
 
     # The files the rule does not count are only searched for tags on private functions.
-    records = Map.take(all_records, files)
+    outlines = Map.take(all_outlines, files)
     counted = MapSet.new(files)
     stale = for {file, _reason} = entry <- all_stale, file in counted, do: entry
     if deleted?(app, manifest), do: Calls.prune(app.root, app.calls_dir)
-
-    context = %{
-      app: app,
-      config: config,
-      rule: rule,
-      named: %{name: rule.name, tier: tier},
-      files: files,
-      records: records,
-      outdated: for({file, :outdated} <- stale, do: file),
-      unsure: for({file, reason} <- stale, reason != :incomplete, do: file),
-      pending: pending(app),
-      compiled: compiled,
-      warnings_as_errors?: warnings_as_errors?
-    }
 
     result = %{
       messages: [],
       known: 0,
       failed: 0,
       compiled?: compiled != MapSet.new(),
-      files: manifest_files(app, all_records, manifest, compiled),
+      files: manifest_files(app, all_outlines, manifest, compiled),
       missing: for({file, :missing} <- all_stale, into: %{}, do: {file, mtime(app, file)}),
       undecided: %{}
     }
 
-    calling = Map.values(records) ++ Map.values(context.pending.records)
+    pending = pending(app)
+    called = Calls.called_modules(Map.values(outlines) ++ Map.values(pending.records))
 
-    case AppTags.read(app, config.debt_tags, calling) do
+    case AppTags.read(app, config.debt_tags, called) do
       {:ok, tags, late, tag_messages} ->
-        judged = context |> Map.put(:late, late) |> judge(tags)
+        # The calls of the other apps' tags too: what they left undecided is judged by the whole total.
+        {records, unreadable} = Join.calling(outlines, Map.merge(tags, pending.tags))
+        stale = unread(stale, unreadable)
+
+        context = %{
+          app: app,
+          config: config,
+          rule: rule,
+          named: %{name: rule.name, tier: tier},
+          files: files,
+          # Those of the files that call tagged code.
+          records: records,
+          outdated: for({file, :outdated} <- stale, do: file),
+          unsure: for({file, reason} <- stale, reason != :incomplete, do: file),
+          pending: pending,
+          late: late,
+          compiled: compiled,
+          warnings_as_errors?: warnings_as_errors?
+        }
+
+        judged = judge(context, tags)
 
         messages =
           unrecorded(stale) ++
-            dropped(stale, records) ++
+            dropped(stale, outlines) ++
             tag_messages ++
-            missing_functions(app, config, calling) ++
+            missing_functions(app, config, called) ++
             private_tags(result.files) ++ overdue(context, tags, today) ++ judged.messages
 
         Map.merge(result, %{judged | messages: messages})
@@ -95,6 +103,14 @@ defmodule DebtCeiling.Compiler.Check do
       {:error, messages} ->
         %{result | messages: messages}
     end
+  end
+
+  # A record whose calls cannot be read is worth no more than one that is not there.
+  defp unread(stale, unreadable) do
+    Enum.sort(
+      Enum.reject(stale, fn {file, _reason} -> file in unreadable end) ++
+        Enum.map(unreadable, &{&1, :missing})
+    )
   end
 
   # The calls of overdue tags in the app's files just compiled, also those the baseline has. Neither the
@@ -122,14 +138,14 @@ defmodule DebtCeiling.Compiler.Check do
   end
 
   # In an umbrella only by the apps that have or call the module, not by each app.
-  defp missing_functions(app, config, records) do
+  defp missing_functions(app, config, called) do
     concerned? =
       if App.siblings(app) == [] do
         fn _module -> true end
       else
         own = for {module, _beam} <- App.modules(app), do: module
-        called = for %{calls: calls} <- records, %{callee: callee} <- calls, do: elem(callee, 0)
-        &(&1 in MapSet.new(own ++ called))
+        concerned = MapSet.new(own ++ called)
+        &(&1 in concerned)
       end
 
     for tag <- ConfigTags.missing(app, config.debt_tags, App.undeclared(app)),
@@ -154,8 +170,9 @@ defmodule DebtCeiling.Compiler.Check do
   # could have been compiled just now: another file was, or the file is not as it was when its record was
   # missing last time.
   defp load(app, files, manifest) do
-    {records, stale} = Calls.load(app.root, files, app.calls_dir)
-    compiled? = compiled(records, manifest) != MapSet.new()
+    load = &Calls.outlines(app.root, &1, app.calls_dir)
+    {outlines, stale} = load.(files)
+    compiled? = compiled(outlines, manifest) != MapSet.new()
 
     awaited =
       for {file, :missing} <- stale,
@@ -163,12 +180,12 @@ defmodule DebtCeiling.Compiler.Check do
             manifest.missing[file] != mtime(app, file),
           do: file
 
-    {late, still} = Calls.await(app.root, awaited, app.calls_dir)
-    {Map.merge(records, late), Enum.reject(stale, fn {file, _} -> file in awaited end) ++ still}
+    {late, still} = Calls.await(awaited, load)
+    {Map.merge(outlines, late), Enum.reject(stale, fn {file, _} -> file in awaited end) ++ still}
   end
 
   defp mtime(app, file) do
-    case File.stat(Path.join(app.root, file), time: :posix) do
+    case ManyFiles.stat(Path.join(app.root, file)) do
       {:ok, %File.Stat{mtime: mtime}} -> mtime
       {:error, _} -> nil
     end
@@ -183,8 +200,8 @@ defmodule DebtCeiling.Compiler.Check do
     end
   end
 
-  defp dropped(stale, records) do
-    case for {file, :errors} <- stale, do: {file, records[file].errors} do
+  defp dropped(stale, outlines) do
+    case for {file, :errors} <- stale, do: {file, outlines[file].errors} do
       [] -> []
       files -> [Messages.dropped(Enum.sort(files))]
     end
@@ -232,19 +249,19 @@ defmodule DebtCeiling.Compiler.Check do
   end
 
   defp manifest_files(app, records, manifest, compiled) do
-    Map.new(records, fn {file, record} ->
-      if file in compiled do
-        tags =
-          case File.read(Path.join(app.root, file)) do
-            {:ok, source} -> PrivateTags.scan(source)
-            {:error, _} -> []
-          end
+    scanned =
+      compiled
+      |> MapSet.to_list()
+      |> ManyFiles.map(fn file ->
+        case ManyFiles.read(Path.join(app.root, file)) do
+          {:ok, source} -> {file, PrivateTags.scan(source)}
+          {:error, _} -> {file, []}
+        end
+      end)
 
-        {file, %{compiled_at: record.compiled_at, private_tags: tags}}
-      else
-        {file, manifest.files[file]}
-      end
-    end)
+    for {file, tags} <- scanned,
+        into: Map.take(manifest.files, Map.keys(records)),
+        do: {file, %{compiled_at: records[file].compiled_at, private_tags: tags}}
   end
 
   defp private_tags(files) do
@@ -345,7 +362,10 @@ defmodule DebtCeiling.Compiler.Check do
     others = App.source_files(context.config, context.rule) -- context.files
     late = Map.take(context.late, Enum.map(new_tags, &Join.callee_name(&1.target)))
     files = Enum.uniq(others ++ for({_callee, {file, _name}} <- late, do: file))
-    {recorded, stale} = Calls.load(app.root, files, app.calls_dir)
+    new_tags = Join.at_every_arity(new_tags)
+    {outlines, stale} = Calls.outlines(app.root, files, app.calls_dir)
+    {recorded, unreadable} = Join.calling(outlines, new_tags)
+    stale = unread(stale, unreadable)
 
     unrecorded =
       for {file, reason} <- stale,
@@ -362,7 +382,7 @@ defmodule DebtCeiling.Compiler.Check do
       sites:
         current
         |> Map.merge(Map.drop(context.records, context.outdated))
-        |> sites(context, Join.at_every_arity(new_tags)),
+        |> sites(context, new_tags),
       waiting: unrecorded_others -- uncompiled,
       uncompiled: uncompiled,
       unsure: context.unsure ++ for({file, :errors} <- stale, file in others, do: file),

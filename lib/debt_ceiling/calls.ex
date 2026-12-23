@@ -34,9 +34,13 @@ defmodule DebtCeiling.Calls do
   # content and its version the package's. Content, not mtime, decides, so a CI cache restored with reset
   # mtimes stays current.
   #
+  # A project has hundreds of calls for each one of tagged code, and to decode them all is most of the work of
+  # a compile in which nothing changed. So a record's file has its calls packed, as a binary, with the list
+  # of what they call beside it: an outline (`outlines/3`), whose calls only `expand/1` decodes.
+  #
   # `DebtCeiling.Calls.Paths` says where the records and the root are.
 
-  alias DebtCeiling.AtomicFile
+  alias DebtCeiling.{AtomicFile, ManyFiles}
   alias DebtCeiling.Calls.Shape
 
   @type caller :: {module(), atom(), arity()} | {module(), :body}
@@ -59,6 +63,18 @@ defmodule DebtCeiling.Calls do
           errors: [String.t()]
         }
 
+  @typedoc "A record with its calls packed, and what they call, each once."
+  @type outline :: %{
+          file: String.t(),
+          sha256: String.t(),
+          version: String.t(),
+          compiled_at: integer(),
+          complete: boolean() | :rescued,
+          callees: [callee()],
+          calls: binary(),
+          errors: [String.t()]
+        }
+
   # Every module calls these, and the compiler adds calls to them of its own.
   @compiler_modules [Kernel, Kernel.SpecialForms, Module]
 
@@ -68,7 +84,7 @@ defmodule DebtCeiling.Calls do
   # hold calls of another shape.
   @version Mix.Project.config()[:version]
 
-  # How long `await/3` waits: `@attempts` times `@pause` ms.
+  # How long `await/2` waits: `@attempts` times `@pause` ms.
   @attempts 15
   @pause 20
 
@@ -95,17 +111,49 @@ defmodule DebtCeiling.Calls do
   def record_path(calls_dir, rel), do: Path.join(calls_dir, hash(rel) <> ".etf")
 
   @doc false
-  # Writes a record through `AtomicFile`, creating the directory.
+  # Writes a record through `AtomicFile`, creating the directory when it is not there. Every compiled file
+  # has one written while the others compile: looking for the directory each time took more time than all
+  # else the tracer does.
   @spec write(Path.t(), t()) :: :ok | {:error, String.t()}
   def write(calls_dir, %{file: rel} = record) do
     path = record_path(calls_dir, rel)
+    binary = :erlang.term_to_binary(pack(record))
 
-    with :ok <- mkdir(calls_dir),
-         :ok <- AtomicFile.write(path, :erlang.term_to_binary(record)) do
-      :ok
-    else
-      {:error, reason} -> {:error, "cannot write #{path}: #{reason}"}
-    end
+    written =
+      with {:error, _no_directory} <- AtomicFile.write(path, binary),
+           :ok <- mkdir(calls_dir),
+           do: AtomicFile.write(path, binary)
+
+    with {:error, reason} <- written, do: {:error, "cannot write #{path}: #{reason}"}
+  end
+
+  # The calls apart from the rest, so that a run decodes only those of the files that call tagged code.
+  # Level 1 makes a record about an eighth of its size, in the time that it saves on writing.
+  defp pack(%{calls: calls} = record) do
+    record
+    |> Map.put(:callees, callees(record))
+    |> Map.put(:calls, :erlang.term_to_binary(calls, compressed: 1))
+  end
+
+  @doc false
+  # What the calls of a record or an outline call, each once.
+  @spec callees(t() | outline()) :: [callee()]
+  def callees(%{callees: callees}), do: callees
+  def callees(%{calls: calls}), do: for(%{callee: callee} <- calls, uniq: true, do: callee)
+
+  @doc false
+  # The modules that the calls of these records or outlines are into.
+  @spec called_modules([t() | outline()]) :: [module()]
+  def called_modules(records) do
+    for record <- records, callee <- callees(record), uniq: true, do: elem(callee, 0)
+  end
+
+  @doc false
+  # The record of an outline; `:invalid` when its calls are not what this version writes.
+  @spec expand(outline()) :: {:ok, t()} | :invalid
+  def expand(%{calls: packed} = outline) do
+    record = outline |> Map.delete(:callees) |> Map.put(:calls, decode(packed))
+    if Shape.record?(record), do: {:ok, record}, else: :invalid
   end
 
   defp mkdir(dir) do
@@ -121,7 +169,10 @@ defmodule DebtCeiling.Calls do
   # records are included: `stale/3` tells them apart.
   @spec read_all(Path.t()) :: %{String.t() => t()}
   def read_all(calls_dir) do
-    for {_path, {:ok, record}} <- scan(calls_dir), into: %{}, do: {record.file, record}
+    for {_path, {:ok, outline}} <- scan(calls_dir),
+        {:ok, record} <- [expand(outline)],
+        into: %{},
+        do: {record.file, record}
   end
 
   @doc false
@@ -130,38 +181,45 @@ defmodule DebtCeiling.Calls do
   # it is `:missing`.
   @spec load(Path.t(), [String.t()], Path.t()) ::
           {%{String.t() => t()}, [{String.t(), stale_reason()}]}
-  def load(root, files, calls_dir) do
-    {records, stale} =
-      for rel <- files, reduce: {[], []} do
-        {records, stale} ->
-          case read(record_path(calls_dir, rel)) do
-            {:ok, record} ->
-              reason = stale_reason(record, root)
-              {[{rel, record} | records], if(reason, do: [{rel, reason} | stale], else: stale)}
+  def load(root, files, calls_dir), do: load(root, files, calls_dir, &expand/1)
 
-            :invalid ->
-              {records, [{rel, :missing} | stale]}
-          end
-      end
+  @doc false
+  # `load/3` with the calls still packed. Those that `expand/1` cannot read are not among the stale ones.
+  @spec outlines(Path.t(), [String.t()], Path.t()) ::
+          {%{String.t() => outline()}, [{String.t(), stale_reason()}]}
+  def outlines(root, files, calls_dir), do: load(root, files, calls_dir, &{:ok, &1})
 
-    {Map.new(records), Enum.sort(stale)}
+  defp load(root, files, calls_dir, unpack) do
+    loaded =
+      ManyFiles.map(files, fn rel ->
+        with {:ok, outline} <- read(record_path(calls_dir, rel)),
+             {:ok, record} <- unpack.(outline) do
+          {rel, record, stale_reason(record, root)}
+        else
+          :invalid -> {rel, nil, :missing}
+        end
+      end)
+
+    {for({rel, record, _reason} when record != nil <- loaded, into: %{}, do: {rel, record}),
+     Enum.sort(for {rel, _record, reason} when reason != nil <- loaded, do: {rel, reason})}
   end
 
   @doc false
-  # `load/3` for files whose record is missing but may still be being written (see `stale/3`): looks
-  # again for a short while, until every file has a record.
-  @spec await(Path.t(), [String.t()], Path.t()) ::
-          {%{String.t() => t()}, [{String.t(), stale_reason()}]}
-  def await(root, files, calls_dir), do: await(root, files, calls_dir, @attempts)
+  # What `load` (`load/3` or `outlines/3`) gives for files whose record is missing but may still be being
+  # written (see `stale/3`): looks again for a short while, until every file has a record.
+  @spec await([String.t()], ([String.t()] -> {%{String.t() => record}, stale})) ::
+          {%{String.t() => record}, stale}
+        when record: t() | outline(), stale: [{String.t(), stale_reason()}]
+  def await(files, load), do: await(files, load, @attempts)
 
-  defp await(_root, [], _calls_dir, _attempts), do: {%{}, []}
-  defp await(_root, files, _calls_dir, 0), do: {%{}, Enum.map(files, &{&1, :missing})}
+  defp await([], _load, _attempts), do: {%{}, []}
+  defp await(files, _load, 0), do: {%{}, Enum.map(files, &{&1, :missing})}
 
-  defp await(root, files, calls_dir, attempts) do
+  defp await(files, load, attempts) do
     Process.sleep(@pause)
-    {records, stale} = load(root, files, calls_dir)
+    {records, stale} = load.(files)
     {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
-    {late, still} = await(root, Enum.map(missing, &elem(&1, 0)), calls_dir, attempts - 1)
+    {late, still} = await(Enum.map(missing, &elem(&1, 0)), load, attempts - 1)
     {Map.merge(records, late), Enum.sort(other ++ still)}
   end
 
@@ -185,7 +243,7 @@ defmodule DebtCeiling.Calls do
   # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
   # record. The tracer waits for it at the end of a whole `compile`, for a second at most, but not when
   # `compile.elixir` is run directly. Straight after a compile in the same VM a record may thus still be
-  # missing for a moment: callers should check again (`await/3`) before they act on `:missing`.
+  # missing for a moment: callers should check again (`await/2`) before they act on `:missing`.
   @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
   def stale(root, files, calls_dir), do: root |> load(files, calls_dir) |> elem(1)
 
@@ -200,7 +258,7 @@ defmodule DebtCeiling.Calls do
 
   defp matches?(record, root) do
     with true <- record.version == @version,
-         {:ok, content} <- File.read(Path.join(root, record.file)) do
+         {:ok, content} <- ManyFiles.read(Path.join(root, record.file)) do
       record.sha256 == hash(content)
     else
       _ -> false
@@ -219,10 +277,10 @@ defmodule DebtCeiling.Calls do
     calls_dir
     |> scan()
     |> Enum.flat_map(fn
-      {path, {:ok, record}} ->
-        if File.regular?(Path.join(root, record.file)),
+      {path, {:ok, outline}} ->
+        if File.regular?(Path.join(root, outline.file)),
           do: [],
-          else: [remove(path, record.file)]
+          else: [remove(path, outline.file)]
 
       {path, :invalid} ->
         _ = File.rm(path)
@@ -286,11 +344,11 @@ defmodule DebtCeiling.Calls do
   # trusted as `.beam` files there are; their shape is still checked, and a record must sit under its
   # own file's name.
   defp read(path) do
-    with {:ok, binary} <- File.read(path),
-         record = decode(binary),
-         true <- Shape.record?(record),
-         true <- Path.basename(path) == Path.basename(record_path("", record.file)) do
-      {:ok, record}
+    with {:ok, binary} <- ManyFiles.read(path),
+         outline = decode(binary),
+         true <- Shape.outline?(outline),
+         true <- Path.basename(path) == Path.basename(record_path("", outline.file)) do
+      {:ok, outline}
     else
       _ -> :invalid
     end

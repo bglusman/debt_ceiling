@@ -8,7 +8,7 @@ defmodule DebtCeiling.Files do
   # glob characters (`*?[{`) is a directory prefix, anything else is a glob matched against the whole
   # path relative to the project root. Paths and excludes are normalized (`./lib`, `lib/`, `lib//x`).
 
-  alias DebtCeiling.{Config, Rule}
+  alias DebtCeiling.{Config, ManyFiles, Rule}
 
   @default_glob "**/*.{ex,exs}"
   @glob_chars ["*", "?", "[", "{"]
@@ -20,7 +20,14 @@ defmodule DebtCeiling.Files do
   file named directly in `paths` is always considered.
   """
   @spec for_rule(Config.t(), Rule.t(), String.t()) :: [String.t()]
-  def for_rule(%Config{} = config, %Rule{} = rule, glob \\ @default_glob) do
+  def for_rule(%Config{} = config, %Rule{} = rule, glob \\ @default_glob),
+    do: for_rule(config, rule, glob, %{})
+
+  @doc """
+  `for_rule/3` for who has listed some of the paths already: `listed` has what `list/3` gave for them.
+  """
+  @spec for_rule(Config.t(), Rule.t(), String.t(), %{String.t() => [String.t()]}) :: [String.t()]
+  def for_rule(%Config{} = config, %Rule{} = rule, glob, listed) do
     {globs, prefixes} =
       (config.exclude ++ rule.exclude)
       |> Enum.map(&normalize/1)
@@ -30,7 +37,7 @@ defmodule DebtCeiling.Files do
 
     (rule.paths || config.paths)
     |> Enum.map(&normalize/1)
-    |> Enum.flat_map(&select(config.root, &1, glob))
+    |> Enum.flat_map(&(listed[&1] || list(config.root, &1, glob)))
     |> Enum.uniq()
     |> Enum.reject(fn path ->
       under_prefix?(path, prefixes) or Enum.any?(patterns, &Regex.match?(&1, path))
@@ -38,21 +45,46 @@ defmodule DebtCeiling.Files do
     |> Enum.sort()
   end
 
-  defp select(root, path, glob) do
+  @doc "The files that a normalized `path` selects: those in it that match `glob`, or the file it is."
+  @spec list(String.t(), String.t(), String.t()) :: [String.t()]
+  def list(root, path, glob) do
     full = Path.join(root, path)
 
     if File.regular?(full) do
       last_segment = glob |> String.split("/") |> List.last()
       if Regex.match?(regex!(last_segment), Path.basename(path)), do: [path], else: []
     else
-      # The directory is a name, not a glob: `lib/[v1]` is that directory, not `lib/v`.
-      full
-      |> escape()
-      |> Path.join(glob)
-      |> Path.wildcard()
-      |> Enum.filter(&File.regular?/1)
-      |> Enum.map(&Path.relative_to(&1, root))
+      full |> walk(glob) |> Enum.map(&Path.relative_to(&1, root))
     end
+  end
+
+  # `Path.wildcard/2` asks for the names in every file it finds, as if it were a directory, and then each
+  # is looked at again: with thousands of files that is most of what an idle `mix compile` pays.
+  defp walk(directory, "**/*.ex"), do: elixir_files([directory])
+
+  # The directory is a name, not a glob: `lib/[v1]` is that directory, not `lib/v`.
+  defp walk(directory, glob) do
+    directory
+    |> escape()
+    |> Path.join(glob)
+    |> Path.wildcard()
+    |> Enum.filter(&File.regular?/1)
+  end
+
+  # Links are followed. One to a directory above it ends when the system refuses the path.
+  defp elixir_files([]), do: []
+
+  defp elixir_files(directories) do
+    found =
+      for directory <- directories,
+          {:ok, names} <- [File.ls(directory)],
+          name <- names,
+          not String.starts_with?(name, "."),
+          do: Path.join(directory, name)
+
+    types = for {path, {:ok, %File.Stat{type: type}}} <- ManyFiles.stats(found), do: {type, path}
+    files = for {:regular, path} <- types, String.ends_with?(path, ".ex"), do: path
+    files ++ elixir_files(for {:directory, path} <- types, do: path)
   end
 
   @doc """

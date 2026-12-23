@@ -12,7 +12,8 @@ defmodule DebtCeiling.AtomicFile do
   def write(path, iodata) do
     temp = temp_path(path)
 
-    with :ok <- File.write(temp, iodata),
+    # Raw: without it Erlang starts a process for each file, through its file server.
+    with :ok <- File.write(temp, iodata, [:raw]),
          :ok <- File.rename(temp, path) do
       :ok
     else

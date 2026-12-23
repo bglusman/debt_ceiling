@@ -50,21 +50,29 @@ defmodule DebtCeiling.Compiler.App do
     end
   end
 
+  @glob "**/*.ex"
+
+  @doc false
+  # The files in each of the app's source paths, relative to the root.
+  @spec listed(t()) :: %{String.t() => [String.t()]}
+  def listed(%__MODULE__{root: root, source_paths: paths}),
+    do: Map.new(paths, &{&1, Files.list(root, &1, @glob)})
+
   @doc false
   # Every file the app compiles, relative to the root.
   @spec files(t()) :: [String.t()]
-  def files(%__MODULE__{root: root, source_paths: paths}),
-    do: source_files(%Config{root: root}, everything(paths))
+  def files(%__MODULE__{} = app), do: app |> listed() |> all()
 
-  # A rule only as `DebtCeiling.Files` needs one.
-  defp everything(paths),
-    do: Rule.new(name: :all, source: nil, policy: :ceiling, tier: :hard, paths: paths)
+  @doc false
+  # Those in what `listed/1` gave.
+  @spec all(%{String.t() => [String.t()]}) :: [String.t()]
+  def all(listed), do: listed |> Map.values() |> Enum.concat() |> Enum.uniq() |> Enum.sort()
 
   @doc false
   # The files the app compiles that the rule counts, relative to the root. Only the app's own
-  # directories are walked, not the whole umbrella for each of its apps.
-  @spec files(t(), Config.t(), Rule.t()) :: [String.t()]
-  def files(%__MODULE__{} = app, config, rule) do
+  # directories are walked, not the whole umbrella for each of its apps, and those in `listed` not again.
+  @spec files(t(), Config.t(), Rule.t(), %{String.t() => [String.t()]}) :: [String.t()]
+  def files(%__MODULE__{} = app, config, rule, listed \\ %{}) do
     counted = Enum.map(rule.paths || config.paths, &Files.normalize/1)
 
     paths =
@@ -74,7 +82,7 @@ defmodule DebtCeiling.Compiler.App do
           uniq: true,
           do: both
 
-    source_files(config, %{rule | paths: paths})
+    Files.for_rule(config, %{rule | paths: paths}, @glob, listed)
   end
 
   # Of two directories, the one inside the other.
@@ -91,7 +99,7 @@ defmodule DebtCeiling.Compiler.App do
   @doc false
   # The rule's files that the Elixir compiler may compile.
   @spec source_files(Config.t(), Rule.t()) :: [String.t()]
-  def source_files(config, rule), do: Files.for_rule(config, rule, "**/*.ex")
+  def source_files(config, rule), do: Files.for_rule(config, rule, @glob)
 
   @doc false
   # Whether a file (relative to the root) is in the app's source paths.
@@ -132,12 +140,18 @@ defmodule DebtCeiling.Compiler.App do
 
     case File.ls(ebin) do
       {:ok, names} ->
-        for file <- Enum.sort(names),
-            Path.extname(file) == ".beam",
-            name = Path.rootname(file),
-            wanted?.(name),
-            # debt_ceiling:ok - the name of a compiled module, so an atom the build has anyway.
-            do: {String.to_atom(name), Path.join(ebin, file)}
+        # Dependencies have thousands of modules, few of them wanted.
+        wanted =
+          for file <- names,
+              String.ends_with?(file, ".beam"),
+              name = binary_part(file, 0, byte_size(file) - byte_size(".beam")),
+              wanted?.(name),
+              do: name
+
+        for name <- Enum.sort(wanted) do
+          # debt_ceiling:ok - the name of a compiled module, so an atom the build has anyway.
+          {String.to_atom(name), Path.join(ebin, name <> ".beam")}
+        end
 
       {:error, _} ->
         []

@@ -280,6 +280,65 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert %{known: 2, compiled?: true} = run(app, config, manifest)
   end
 
+  # Nothing is taken over from the run before but what it printed once: the known calls, and what is overdue.
+  test "a run after a compile that did nothing notices every change", %{app: app, config: config} do
+    source = Path.join(app.root, "lib/a.ex")
+    record = record(app)
+    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.run/0", "Old"] => 2}
+    baseline = %Baseline{rule: :debt_calls, rows: rows}
+    [call | _] = record.calls
+    untagged = %{call | callee: {New, :go, 1}}
+    record = %{record | calls: [untagged | record.calls]}
+
+    reset = fn ->
+      File.write!(source, "defmodule A do\nend\n")
+      File.touch!(source, 1_700_000_000)
+      :ok = Calls.write(app.calls_dir, record)
+      :ok = Baseline.write(app.root, baseline)
+    end
+
+    unchanged = config
+    reset.()
+    manifest = %Manifest{files: run(app, config).files}
+    {:ok, tagged} = Config.from_keyword([debt_tags: [{New, reason: "n"}]], app.root)
+    path = Calls.record_path(app.calls_dir, "lib/a.ex")
+    not_counted = "debt: the calls in 1 file are not counted"
+
+    changes = [
+      {"a call", fn -> Calls.write(app.calls_dir, %{record | calls: [call | record.calls]}) end,
+       config, "debt: A.run/0 now calls Old"},
+      {"the record gone", fn -> File.rm(path) end, config, not_counted},
+      {"the record cut short", fn -> File.write(path, binary_part(File.read!(path), 0, 99)) end,
+       config, not_counted},
+      {"its calls of another shape",
+       fn -> Calls.write(app.calls_dir, %{record | calls: [%{callee: {Old, :go, 1}}]}) end,
+       config, not_counted},
+      {"the source, of the same size and time",
+       fn ->
+         File.write!(source, "defmodule B do\nend\n")
+         File.touch!(source, 1_700_000_000)
+       end, config, not_counted},
+      {"the baseline",
+       fn ->
+         Baseline.write(app.root, %{
+           baseline
+           | rows: Map.delete(rows, ["lib/a.ex", "A.run/0", "Old"])
+         })
+       end, config, "debt: A.run/0 now calls Old"},
+      {"the baseline gone", fn -> File.rm(Baseline.path(app.root, :debt_calls)) end, config,
+       "debt: Old is tagged as debt"},
+      {"the config's tags", fn -> :ok end, tagged, "debt: New is tagged as debt"}
+    ]
+
+    for {name, change, config, expected} <- changes do
+      reset.()
+      assert texts(run(app, unchanged, manifest)) == []
+      change.()
+      assert [text | _] = texts(run(app, config, manifest))
+      assert String.starts_with?(text, expected), "#{name}: #{text}"
+    end
+  end
+
   describe "an overdue tag" do
     setup %{tmp_dir: root, app: app} do
       # Whatever would fail a new call's compile.

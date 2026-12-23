@@ -122,10 +122,11 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   end
 
   defp load_files(app, files) do
-    {records, stale} = Calls.load(app.root, files, app.calls_dir)
+    load = &Calls.load(app.root, &1, app.calls_dir)
+    {records, stale} = load.(files)
     {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
     # The compile that has just run may still be writing them.
-    {late, still} = Calls.await(app.root, Enum.map(missing, &elem(&1, 0)), app.calls_dir)
+    {late, still} = Calls.await(Enum.map(missing, &elem(&1, 0)), load)
     {Map.merge(records, late), other ++ still}
   end
 
@@ -178,9 +179,9 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     read =
       EachApp.map(fn ->
         app = App.current()
-        calling = records |> Map.take(files[app.name]) |> Map.values()
+        called = records |> Map.take(files[app.name]) |> Map.values() |> Calls.called_modules()
 
-        case AppTags.read(app, config.debt_tags, calling) do
+        case AppTags.read(app, config.debt_tags, called) do
           {:ok, tags, _late, _messages} ->
             own = Enum.map(App.modules(app), &elem(&1, 0))
             {:ok, %{tags: tags, own: own, missing: ConfigTags.missing(app, config.debt_tags)}}

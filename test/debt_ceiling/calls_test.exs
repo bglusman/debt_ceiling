@@ -53,7 +53,7 @@ defmodule DebtCeiling.CallsTest do
     end)
   end
 
-  describe "await/3" do
+  describe "await/2" do
     test "waits for records still being written, and gives up on those that never come", ctx do
       late = record(ctx.root, "lib/a.ex", complete: false)
 
@@ -63,11 +63,13 @@ defmodule DebtCeiling.CallsTest do
           Calls.write(ctx.calls, late)
         end)
 
-      assert Calls.await(ctx.root, ["lib/b.ex", "lib/a.ex"], ctx.calls) ==
+      load = &Calls.load(ctx.root, &1, ctx.calls)
+
+      assert Calls.await(["lib/b.ex", "lib/a.ex"], load) ==
                {%{"lib/a.ex" => late}, [{"lib/a.ex", :incomplete}, {"lib/b.ex", :missing}]}
 
       assert Task.await(task) == :ok
-      assert Calls.await(ctx.root, [], ctx.calls) == {%{}, []}
+      assert Calls.await([], load) == {%{}, []}
     end
   end
 
@@ -97,6 +99,18 @@ defmodule DebtCeiling.CallsTest do
       assert Calls.read_all(ctx.calls) == %{}
     end
 
+    test "the directory is made when it is not there, also when it goes between two records",
+         ctx do
+      calls = Path.join(ctx.calls, "deeper")
+      a = record(ctx.root, "lib/a.ex")
+
+      for _ <- 1..2 do
+        assert Calls.write(calls, a) == :ok
+        assert Calls.read_all(calls) == %{"lib/a.ex" => a}
+        File.rm_rf!(calls)
+      end
+    end
+
     test "a record that cannot be written is an error naming it", ctx do
       File.write!(ctx.calls, "a file where the directory should be")
 
@@ -115,27 +129,41 @@ defmodule DebtCeiling.CallsTest do
       File.write!(Path.join(ctx.calls, "garbage.etf"), "not a term")
       File.write!(Path.join(ctx.calls, "other.txt"), "ignored")
 
+      # The good record's file, changed.
+      stored = fn overrides ->
+        Calls.record_path(ctx.calls, "lib/a.ex")
+        |> File.read!()
+        |> :erlang.binary_to_term()
+        |> Map.merge(Map.new([file: "lib/b.ex"] ++ overrides))
+      end
+
+      File.write!(Calls.record_path(ctx.calls, "lib/b.ex"), :erlang.term_to_binary(stored.([])))
+      assert %{"lib/b.ex" => _} = Calls.read_all(ctx.calls)
+
       malformed = [
-        %{file: "lib/a.ex"},
-        record(ctx.root, "lib/b.ex", calls: [%{caller: :x}]),
-        record(ctx.root, "lib/b.ex", errors: [:not_a_string]),
-        record(ctx.root, "lib/b.ex", errors: ["an improper" | "list"]),
-        record(ctx.root, "lib/b.ex", sha256: nil),
-        record(ctx.root, "lib/b.ex", compiled_at: nil),
-        record(ctx.root, "lib/b.ex", extra: 1),
+        %{file: "lib/b.ex"},
+        # With its calls as they are, not packed.
+        record(ctx.root, "lib/b.ex"),
+        stored.(calls: "not a term"),
+        stored.(calls: :erlang.term_to_binary([%{caller: :x}])),
+        stored.(callees: :none),
+        stored.(callees: [:not_a_callee]),
+        stored.(errors: [:not_a_string]),
+        stored.(errors: ["an improper" | "list"]),
+        stored.(sha256: nil),
+        stored.(compiled_at: nil),
+        stored.(extra: 1),
         {:not, :a, :map}
       ]
 
-      for {term, index} <- Enum.with_index(malformed) do
-        File.write!(Path.join(ctx.calls, "#{index}.etf"), :erlang.term_to_binary(term))
+      # Each where a good record of its file is read.
+      for term <- malformed do
+        File.write!(Calls.record_path(ctx.calls, "lib/b.ex"), :erlang.term_to_binary(term))
+        assert Calls.read_all(ctx.calls) == good
       end
 
       # A well-formed record under another file's name.
-      File.write!(
-        Calls.record_path(ctx.calls, "lib/b.ex"),
-        :erlang.term_to_binary(record(ctx.root, "lib/a.ex"))
-      )
-
+      File.cp!(Calls.record_path(ctx.calls, "lib/a.ex"), Calls.record_path(ctx.calls, "lib/b.ex"))
       assert Calls.read_all(ctx.calls) == good
     end
   end
@@ -155,6 +183,41 @@ defmodule DebtCeiling.CallsTest do
 
       assert Calls.load(ctx.root, ["lib/a.ex"], Path.join(ctx.tmp_dir, "none")) ==
                {%{}, [{"lib/a.ex", :missing}]}
+    end
+  end
+
+  describe "outlines/3" do
+    test "gives what load/3 gives, with the callees for the calls until expand/1", ctx do
+      [call] = record(ctx.root, "lib/a.ex").calls
+      calls = [call, %{call | line: 3}, %{call | callee: {B, :struct}, line: 4}]
+      a = record(ctx.root, "lib/a.ex", calls: calls)
+      b = record(ctx.root, "lib/b.ex", complete: false, calls: [])
+      :ok = Calls.write(ctx.calls, a)
+      :ok = Calls.write(ctx.calls, b)
+      files = ["lib/none.ex", "lib/b.ex", "lib/a.ex"]
+
+      assert {outlines, stale} = Calls.outlines(ctx.root, files, ctx.calls)
+      assert {records, ^stale} = Calls.load(ctx.root, files, ctx.calls)
+      assert Map.keys(outlines) == ["lib/a.ex", "lib/b.ex"]
+
+      for {file, outline} <- outlines do
+        assert Calls.expand(outline) == {:ok, records[file]}
+        assert Calls.callees(outline) == Calls.callees(records[file])
+      end
+
+      assert Calls.callees(outlines["lib/a.ex"]) == [{B, :go, 1}, {B, :struct}]
+    end
+
+    test "calls that are not of this version's shape are found by expand/1, and by load/3", ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex", calls: [%{callee: {B, :go, 1}}]))
+
+      assert {%{"lib/a.ex" => outline}, []} =
+               Calls.outlines(ctx.root, ["lib/a.ex"], ctx.calls)
+
+      assert Calls.expand(outline) == :invalid
+      assert Calls.expand(%{outline | calls: "corrupt"}) == :invalid
+
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) == {%{}, [{"lib/a.ex", :missing}]}
     end
   end
 
