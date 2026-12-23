@@ -44,7 +44,7 @@ defmodule DebtCeiling.Runner.Ceiling do
           {%{failure(rule, :fail, message) | notes: [no_baseline_message(rule.name)]}, nil}
 
         {_mode, _committed, {:error, message}} ->
-          {failure(rule, Tier.status(rule.tier, true), message), nil}
+          {failure(rule, Tier.error_status(rule.tier), message), nil}
 
         {:update, committed, {:ok, findings}} ->
           update(rule, findings, committed, base_total, root)
@@ -66,12 +66,12 @@ defmodule DebtCeiling.Runner.Ceiling do
 
   defp check_keys(_rule, {:error, _message} = error), do: error
 
-  # A base baseline git could not read is treated like a failing source: a failure at the tier,
-  # signalled by `error` and status, not by `violation`.
+  # A base baseline git could not read is treated like a failing source: signalled by `error` and status,
+  # not by `violation`.
   defp base_failed(outcome, _rule, nil), do: outcome
 
   defp base_failed(%Outcome{} = outcome, rule, message) do
-    status = worst(outcome.status, Tier.status(rule.tier, true))
+    status = worst(outcome.status, Tier.error_status(rule.tier))
 
     if outcome.error,
       do: %{outcome | status: status, notes: outcome.notes ++ [message]},

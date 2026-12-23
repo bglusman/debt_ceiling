@@ -113,6 +113,39 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     assert {0, [^raised], _} = compile(dir)
   end
 
+  test "a new strict call fails also when a file of another app rescued a module of its own", %{
+    tmp_dir: dir
+  } do
+    umbrella(dir, %{
+      "apps/back/lib/pricing.ex" => String.replace(@tagged, "[reason", "[strict: true, reason"),
+      "apps/back/lib/optional.ex" => """
+      try do
+        defmodule Back.Optional do
+          def price(x), do: Back.Pricing.compute(x, 2)
+          raise "not here"
+        end
+      rescue
+        RuntimeError -> :ok
+      end
+      """
+    })
+
+    baseline(dir, [
+      {@tag_row, 1},
+      {["apps/back/lib/optional.ex", "Back.Optional.price/1", @callee], 1}
+    ])
+
+    raised =
+      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 2 -> 3."
+
+    # From nothing, and when only the check runs again.
+    for _ <- 1..2 do
+      assert {1, lines, _} = compile(dir, ["--warnings-as-errors"])
+      assert raised in lines
+      refute Enum.any?(lines, &(&1 =~ "not decided"))
+    end
+  end
+
   describe "a new strict call while a file of an app compiled later changed" do
     @strict String.replace(@tagged, "[reason", "[strict: true, reason")
     @report String.replace(@caller, "Front.Orders", "Back.Report")

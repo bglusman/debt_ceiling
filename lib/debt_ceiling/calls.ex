@@ -9,7 +9,7 @@ defmodule DebtCeiling.Calls do
   #       sha256: content hash,
   #       version: package version,
   #       compiled_at: when the record was written,
-  #       complete: boolean,
+  #       complete: true | false | :rescued,
   #       calls: [call],
   #       errors: [String.t()]
   #     }
@@ -21,14 +21,18 @@ defmodule DebtCeiling.Calls do
   # `at: {file, line}`, for display; its `line` is then that file's line. `errors` holds what went wrong
   # inside the tracer for that file (it never raises into the compiler).
   #
-  # `compiled_at` (`System.os_time/0`) only tells one compile of a file from the next, for a reader that
-  # keeps the one it saw last.
+  # `compiled_at` (`System.os_time/0`) tells one compile of a file from the next, for a reader that keeps
+  # the one it saw last, and whether the record is of the compile that has just ended.
   #
-  # `complete` is false when a module of the file failed to compile, so later calls may be missing.
+  # `complete` is false when a module of the file failed to compile, so later calls may be missing. It
+  # becomes `:rescued` once the compile has succeeded: the file rescues that failure, and there are no more
+  # calls to have. The tracer does this at the end of the compile, or else the `:debt_tags` source after a
+  # forced one. A compile that fails leaves no records, if Mix runs the whole `compile` task: after a
+  # `compile.elixir` run directly, the tracer does not get the result.
   #
-  # A record is current when it is complete and without errors, its hash matches the file's content and
-  # its version the package's. Content, not mtime, decides, so a CI cache restored with reset mtimes
-  # stays current.
+  # A record is current when `complete` is not false, it has no errors, its hash matches the file's
+  # content and its version the package's. Content, not mtime, decides, so a CI cache restored with reset
+  # mtimes stays current.
   #
   # `DebtCeiling.Calls.Paths` says where the records and the root are.
 
@@ -50,7 +54,7 @@ defmodule DebtCeiling.Calls do
           sha256: String.t(),
           version: String.t(),
           compiled_at: integer(),
-          complete: boolean(),
+          complete: boolean() | :rescued,
           calls: [call()],
           errors: [String.t()]
         }
@@ -63,6 +67,10 @@ defmodule DebtCeiling.Calls do
   # The package's own version, fixed when it is compiled: a record written by another version may
   # hold calls of another shape.
   @version Mix.Project.config()[:version]
+
+  # How long `await/3` waits: `@attempts` times `@pause` ms.
+  @attempts 15
+  @pause 20
 
   # A temporary file younger than this may belong to a compile still running.
   @temp_seconds 60
@@ -140,6 +148,24 @@ defmodule DebtCeiling.Calls do
   end
 
   @doc false
+  # `load/3` for files whose record is missing but may still be being written (see `stale/3`): looks
+  # again for a short while, until every file has a record.
+  @spec await(Path.t(), [String.t()], Path.t()) ::
+          {%{String.t() => t()}, [{String.t(), stale_reason()}]}
+  def await(root, files, calls_dir), do: await(root, files, calls_dir, @attempts)
+
+  defp await(_root, [], _calls_dir, _attempts), do: {%{}, []}
+  defp await(_root, files, _calls_dir, 0), do: {%{}, Enum.map(files, &{&1, :missing})}
+
+  defp await(root, files, calls_dir, attempts) do
+    Process.sleep(@pause)
+    {records, stale} = load(root, files, calls_dir)
+    {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
+    {late, still} = await(root, Enum.map(missing, &elem(&1, 0)), calls_dir, attempts - 1)
+    {Map.merge(records, late), Enum.sort(other ++ still)}
+  end
+
+  @doc false
   # Removes the records of `files` (relative to the root).
   @spec delete(Path.t(), [String.t()]) :: :ok
   def delete(calls_dir, files), do: Enum.each(files, &File.rm(record_path(calls_dir, &1)))
@@ -153,12 +179,12 @@ defmodule DebtCeiling.Calls do
   #     another package version;
   #   * `:errors`: the record is of this content, but the tracer failed on some of its calls (the
   #     record's `errors`), which are therefore not in it. Compiling the file again gives the same;
-  #   * `:incomplete`: the record is of this content, but a module of the file failed to compile. After
-  #     a compile that succeeded, the file rescued that failure, and compiling it again gives the same.
+  #   * `:incomplete`: the record is of this content, but a module of the file failed to compile, and it is
+  #     not known (`:rescued`) whether that failed the compile too.
   #
   # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
   # record. Straight after a compile in the same VM a record may thus still be missing for a moment:
-  # callers should check again briefly before they act on `:missing`.
+  # callers should check again (`await/3`) before they act on `:missing`.
   @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
   def stale(root, files, calls_dir), do: root |> load(files, calls_dir) |> elem(1)
 
@@ -166,7 +192,7 @@ defmodule DebtCeiling.Calls do
     cond do
       not matches?(record, root) -> :outdated
       record.errors != [] -> :errors
-      not record.complete -> :incomplete
+      record.complete == false -> :incomplete
       true -> nil
     end
   end

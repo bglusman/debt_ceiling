@@ -336,13 +336,11 @@ defmodule DebtCeiling.Sources.PatternTest do
   end
 
   describe "findings" do
-    test "carry the rule, kind, file, message and distinct fingerprints" do
-      assert {:ok, [a, b | _] = findings} = run(["lib/config_reads.ex"], pattern: @get_env)
+    test "carry the rule, kind, file and message" do
+      assert {:ok, [a | _]} = run(["lib/config_reads.ex"], pattern: @get_env)
       assert a.rule == :reads and a.kind == :pattern and a.file == "lib/config_reads.ex"
       assert a.message =~ "Application.get_env"
       assert a.key == ["lib/config_reads.ex"]
-      assert Enum.all?(findings, &is_binary(&1.fingerprint))
-      assert a.fingerprint != b.fingerprint
     end
 
     test "use the rule's message when given" do

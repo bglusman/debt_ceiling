@@ -1,7 +1,14 @@
 defmodule DebtCeiling.ConfigTest do
   use ExUnit.Case, async: true
 
-  alias DebtCeiling.{Config, Rule, TestBadSource, TestLedgerSource, TestSource}
+  alias DebtCeiling.{
+    Config,
+    Rule,
+    TestBadSource,
+    TestLedgerSource,
+    TestPoliciesSource,
+    TestSource
+  }
 
   setup {DebtCeiling.Test.TmpDir, :unique}
 
@@ -213,6 +220,30 @@ defmodule DebtCeiling.ConfigTest do
   test "a config file that throws is an error, not a crash", %{tmp_dir: dir} do
     File.write!(Path.join(dir, ".debt_ceiling.exs"), "throw(:up)")
     assert Config.load(dir) == {:error, ".debt_ceiling.exs failed to load: ** (throw) :up"}
+  end
+
+  test "policies/0 limits the rule's policy; anything but a list of policies is an error", %{
+    tmp_dir: dir
+  } do
+    load = fn returned, policy ->
+      Process.put(TestPoliciesSource, returned)
+      rule = [source: TestPoliciesSource, policy: policy]
+      Config.from_keyword([rules: [r: rule]], dir)
+    end
+
+    assert {:ok, _} = load.([:ceiling, :signal], :signal)
+
+    assert load.([:ceiling, :signal], :ledger) ==
+             {:error,
+              "rule :r: DebtCeiling.TestPoliciesSource supports only policy :ceiling or :signal, " <>
+                "got: :ledger"}
+
+    for bad <- [nil, :ceiling, [], [:ceiling | :signal], [:nope], ["ceiling"], %{}] do
+      assert load.(bad, :ceiling) ==
+               {:error,
+                "rule :r: DebtCeiling.TestPoliciesSource.policies/0 returned #{inspect(bad)}; " <>
+                  "expected a non-empty list of [:ceiling, :ledger, :signal]"}
+    end
   end
 
   test "a validate_opts/1 with an unexpected return is an error, not a crash", %{tmp_dir: dir} do

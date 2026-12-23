@@ -188,20 +188,17 @@ defmodule DebtCeiling.Compiler.CheckTest do
                   "undecided, add the :debt_ceiling compiler and the tracer to that app.", 1}
     end
 
-    test "holds with an incomplete record only if that app was checked with it", %{
+    test "holds with an incomplete record only if the file is known to rescue its failure", %{
       one: one,
       config: config,
       other: other
     } do
       :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :complete, false)))
+      seen = %{"apps/two/lib/b.ex" => %{compiled_at: other.compiled_at, private_tags: []}}
+      :ok = Manifest.write(Path.join(one.root, "two.manifest"), %Manifest{files: seen})
       assert {"Whether this raises" <> _, 1} = verdict(one, config)
 
-      two = Path.join(one.root, "two.manifest")
-      seen = &%Manifest{files: %{"apps/two/lib/b.ex" => %{compiled_at: &1, private_tags: []}}}
-      :ok = Manifest.write(two, seen.(6))
-      assert {"Whether this raises" <> _, 1} = verdict(one, config)
-
-      :ok = Manifest.write(two, seen.(7))
+      :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :complete, :rescued)))
       assert {"Its ceiling of 3 holds" <> _, 0} = verdict(one, config)
     end
 

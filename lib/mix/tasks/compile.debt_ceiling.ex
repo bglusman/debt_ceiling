@@ -34,9 +34,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   A counted file that no app compiles in this environment (`test/support` in `:dev`, say) counts with its
   rows in the baseline, and the message says how many of the calls are counted so.
 
-  It also reports a tag with unknown keys or bad values, `@doc debt:` on a private function (Elixir drops
-  the docs of private functions), files whose calls were not recorded, and a config or baseline it
-  cannot read.
+  It also reports a tag with unknown keys or bad values, one in `debt_tags:` on a function that its module
+  does not have, `@doc debt:` on a private function (Elixir drops the docs of private functions), files
+  whose calls were not recorded, and a config or baseline it cannot read.
 
   ## What fails a compile
 

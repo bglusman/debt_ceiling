@@ -53,6 +53,24 @@ defmodule DebtCeiling.CallsTest do
     end)
   end
 
+  describe "await/3" do
+    test "waits for records still being written, and gives up on those that never come", ctx do
+      late = record(ctx.root, "lib/a.ex", complete: false)
+
+      task =
+        Task.async(fn ->
+          Process.sleep(60)
+          Calls.write(ctx.calls, late)
+        end)
+
+      assert Calls.await(ctx.root, ["lib/b.ex", "lib/a.ex"], ctx.calls) ==
+               {%{"lib/a.ex" => late}, [{"lib/a.ex", :incomplete}, {"lib/b.ex", :missing}]}
+
+      assert Task.await(task) == :ok
+      assert Calls.await(ctx.root, [], ctx.calls) == {%{}, []}
+    end
+  end
+
   describe "write/2 and read_all/1" do
     test "a record round-trips, named by the SHA-256 of its path", ctx do
       record = record(ctx.root, "lib/a.ex")
@@ -209,6 +227,17 @@ defmodule DebtCeiling.CallsTest do
       assert %{"lib/a.ex" => %{complete: false}} = Calls.read_all(ctx.calls)
     end
 
+    test "a record of a file known to rescue a failure is current, until it is written again",
+         ctx do
+      rescued = record(ctx.root, "lib/a.ex", complete: :rescued)
+      :ok = Calls.write(ctx.calls, rescued)
+
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) == {%{"lib/a.ex" => rescued}, []}
+
+      :ok = Calls.write(ctx.calls, %{rescued | sha256: Calls.hash("other")})
+      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == [{"lib/a.ex", :outdated}]
+    end
+
     test "a record the tracer dropped a call from is stale, whatever compiles again", ctx do
       errors = [":remote_function: ** (RuntimeError) boom"]
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex", errors: errors))
@@ -320,11 +349,17 @@ defmodule DebtCeiling.CallsTest do
         :code.delete(DebtCeiling.CallsTest.ChildProject)
       end)
 
-      {root, calls_dir} =
+      in_child = fn ->
         Mix.Project.in_project(:calls_test_child, child, fn _module ->
           {Paths.root(), Paths.calls_dir()}
         end)
+      end
 
+      # A lockfile kept in a directory that is no project does not make that directory the root.
+      assert {^child, _} = in_child.()
+
+      File.write!(Path.join(umbrella, "mix.exs"), "")
+      {root, calls_dir} = in_child.()
       assert root == umbrella
 
       # MIX_BUILD_PATH (one build per Elixir version) overrides every project's build path, relative

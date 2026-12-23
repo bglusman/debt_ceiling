@@ -14,7 +14,8 @@ defmodule DebtCeiling.Compiler.Check do
   # check can decide it does, at the latest the last one compiled.
 
   alias DebtCeiling.{Baseline, Calls, Config, Join, Rule}
-  alias DebtCeiling.Compiler.{App, AppTags, Manifest, Message, Messages, NewCalls, PrivateTags}
+  alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
+  alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
   alias DebtCeiling.Tags.Tag
 
   @type result :: %{
@@ -31,10 +32,6 @@ defmodule DebtCeiling.Compiler.Check do
   # The debt rule's source, by name: a config without such a rule gets the default name.
   @source DebtCeiling.Sources.DebtTags
   @default_rule :debt_calls
-
-  # How long to wait for records still being written: `@attempts` times `@pause` ms.
-  @attempts 15
-  @pause 20
 
   @doc false
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
@@ -89,7 +86,9 @@ defmodule DebtCeiling.Compiler.Check do
           unrecorded(stale) ++
             dropped(stale, records) ++
             Enum.map(no_docs, &elem(&1, 1)) ++
-            tag_messages ++ private_tags(result.files) ++ judged.messages
+            tag_messages ++
+            missing_functions(app, config, calling) ++
+            private_tags(result.files) ++ judged.messages
 
         result
         |> Map.merge(%{judged | messages: messages})
@@ -98,6 +97,22 @@ defmodule DebtCeiling.Compiler.Check do
       {:error, messages} ->
         %{result | messages: messages}
     end
+  end
+
+  # In an umbrella only by the apps that have or call the module, not by each app.
+  defp missing_functions(app, config, records) do
+    concerned? =
+      if App.siblings(app) == [] do
+        fn _module -> true end
+      else
+        own = for {module, _beam} <- App.modules(app), do: module
+        called = for %{calls: calls} <- records, %{callee: callee} <- calls, do: elem(callee, 0)
+        &(&1 in MapSet.new(own ++ called))
+      end
+
+    for tag <- ConfigTags.missing(app, config.debt_tags, App.undeclared(app)),
+        concerned?.(elem(tag.target, 0)),
+        do: Messages.problem(ConfigTags.text(tag))
   end
 
   # Without a rule the calls are still compared with the default rule's baseline, if there is one, but
@@ -125,18 +140,8 @@ defmodule DebtCeiling.Compiler.Check do
             manifest.missing[file] != mtime(app, file),
           do: file
 
-    {late, still} = await(app, awaited, @attempts)
+    {late, still} = Calls.await(app.root, awaited, app.calls_dir)
     {Map.merge(records, late), Enum.reject(stale, fn {file, _} -> file in awaited end) ++ still}
-  end
-
-  defp await(_app, [], _attempts), do: {%{}, []}
-  defp await(_app, files, 0), do: {%{}, Enum.map(files, &{&1, :missing})}
-
-  defp await(app, files, attempts) do
-    Process.sleep(@pause)
-    {records, stale} = Calls.load(app.root, files, app.calls_dir)
-    {late, still} = await(app, for({file, :missing} <- stale, do: file), attempts - 1)
-    {Map.merge(records, late), Enum.reject(stale, &match?({_, :missing}, &1)) ++ still}
   end
 
   defp mtime(app, file) do
@@ -146,8 +151,8 @@ defmodule DebtCeiling.Compiler.Check do
     end
   end
 
-  # A file with a module that failed to compile, in a compile that succeeded, rescued the failure: its
-  # record is all there is.
+  # An incomplete record is of a compile that succeeded, or this compiler would not run: the file rescued
+  # the failure of its module, though the record does not say so yet.
   defp unrecorded(stale) do
     case for {file, reason} <- stale, reason in [:missing, :outdated], do: file do
       [] -> []
@@ -340,8 +345,7 @@ defmodule DebtCeiling.Compiler.Check do
 
     unrecorded =
       for {file, reason} <- stale,
-          reason in [:missing, :outdated] or
-            (reason == :incomplete and not accepted?(recorded[file], context.pending.manifests)),
+          reason != :errors,
           into: MapSet.new(),
           do: file
 
@@ -369,9 +373,4 @@ defmodule DebtCeiling.Compiler.Check do
         into: %{},
         do: {Path.basename(path, Path.extname(path)), source_paths}
   end
-
-  # An incomplete record is all there will be when the file's own app was checked after it was written:
-  # that compile succeeded. Otherwise it failed, and the file is compiled again.
-  defp accepted?(%{file: file, compiled_at: at}, manifests),
-    do: Enum.any?(manifests, fn {_path, seen} -> seen.files[file][:compiled_at] == at end)
 end

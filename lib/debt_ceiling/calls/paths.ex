@@ -8,8 +8,8 @@ defmodule DebtCeiling.Calls.Paths do
 
   @doc false
   # The directory record paths are relative to: the `:root` env override, else the umbrella root
-  # when the current Mix project is an umbrella child (its lockfile lives in an ancestor directory),
-  # else the current directory.
+  # when the current Mix project is an umbrella child (its lockfile lives in an ancestor directory that
+  # has a `mix.exs`), else the current directory.
   @spec root() :: Path.t()
   def root do
     case Application.fetch_env(:debt_ceiling, :root) do
@@ -22,7 +22,8 @@ defmodule DebtCeiling.Calls.Paths do
     with true <- mix_project?(),
          lockfile when is_binary(lockfile) <- Mix.Project.config()[:lockfile],
          dir = lockfile |> Path.expand(cwd) |> Path.dirname(),
-         {:ok, _} <- relative(cwd, dir) do
+         {:ok, _} <- relative(cwd, dir),
+         true <- File.regular?(Path.join(dir, "mix.exs")) do
       dir
     else
       _ -> cwd
@@ -44,8 +45,10 @@ defmodule DebtCeiling.Calls.Paths do
     end
   end
 
+  @doc false
   # Mix may be absent (plain `elixirc`) or not running a project.
-  defp mix_project? do
+  @spec mix_project?() :: boolean()
+  def mix_project? do
     Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil
   catch
     :exit, _ -> false

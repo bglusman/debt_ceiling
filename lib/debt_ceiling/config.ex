@@ -462,6 +462,7 @@ defmodule DebtCeiling.Config do
     case source do
       :pattern -> {:ok, DebtCeiling.Sources.Pattern}
       :regex -> {:ok, DebtCeiling.Sources.Regex}
+      :debt_tags -> {:ok, DebtCeiling.Sources.DebtTags}
       nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
       mod when is_atom(mod) -> {:ok, mod}
       other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
@@ -477,7 +478,7 @@ defmodule DebtCeiling.Config do
 
     case Keyword.get(spec, :policy, default) do
       p when p in @policies ->
-        {:ok, p}
+        supported_policy(name, source, p)
 
       nil ->
         {:error, "rule #{inspect(name)} needs a policy: the source has no default"}
@@ -486,6 +487,31 @@ defmodule DebtCeiling.Config do
         {:error,
          "rule #{inspect(name)}: policy must be one of #{inspect(@policies)}, got: #{inspect(other)}"}
     end
+  end
+
+  defp supported_policy(name, source, policy) do
+    supported =
+      if function_exported?(source, :policies, 0), do: source.policies(), else: @policies
+
+    cond do
+      not policies?(supported) ->
+        {:error,
+         "rule #{inspect(name)}: #{inspect(source)}.policies/0 returned #{inspect(supported)}; " <>
+           "expected a non-empty list of #{inspect(@policies)}"}
+
+      policy in supported ->
+        {:ok, policy}
+
+      true ->
+        {:error,
+         "rule #{inspect(name)}: #{inspect(source)} supports only policy " <>
+           "#{Enum.map_join(supported, " or ", &inspect/1)}, got: #{inspect(policy)}"}
+    end
+  end
+
+  defp policies?(term) do
+    is_list(term) and term != [] and not List.improper?(term) and
+      Enum.all?(term, &(&1 in @policies))
   end
 
   defp tier(name, policy, spec) do
