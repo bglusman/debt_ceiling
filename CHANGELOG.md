@@ -23,6 +23,16 @@
   higher (`lifecycle.raised_allowances` in JSON), and says when the base branch's total has reached `to`.
   The compiler's line for a new call says that CI allows the rise when it is within `to`. JSON rules have
   `allow_rise` (`to`, `reason`, `applied`), and `mix debt_ceiling.explain` shows it.
+- Debt tags count `apply(Mod, :fun, [args])`, `Kernel.apply/3`, `:erlang.apply/3` and
+  `Function.capture(Mod, :fun, arity)` as calls when the module, the function and the argument list (or
+  arity) are literal after expansion: aliases, `__MODULE__`, a pipe into `apply/3`. They have the same
+  warnings, `strict:` and report lines as other calls. A module, function or list known only at runtime
+  stays uncounted, as does code in a module body; on Elixir 1.18 an `apply/3` that a macro writes is
+  missed unless its module has another one. The tracer reads the module's debug info for this, only in
+  modules where such a call was seen; a module there compiled with `debug_info: false` fails the rule
+  and says so. The record format is now 3: records written by an earlier build are recompiled once, and
+  said to be missing until then.
+- A call-record error that is not the tracer's bug (a module with no debug info) no longer says it is one.
 
 ## 0.1.0-alpha.1 (2026-12-23)
 
@@ -60,8 +70,8 @@ First release.
 - There is no pull request comment yet; the report is for the terminal and JSON.
 - The Credo adapter, the structure pack (runtime cycles, fixed-shape maps) and hotspots are planned.
   `packs:` is read, but no pack ships, so any pack name is an error.
-- The tracer does not see `apply/3` (even with literal arguments), `Function.capture/3`, or
-  `Module.create/3` unless it is given `__ENV__` in the compiling process. See
+- The tracer does not see an `apply/3` or `Function.capture/3` with a runtime module, function or argument
+  list, or `Module.create/3` unless it is given `__ENV__` in the compiling process. See
   [What is not counted](guides/debt-tags.md#what-is-not-counted).
 - Calls in `.exs` files and in Erlang modules are not counted by debt tags.
 - Until 0.1.0, anything may change: config keys, the baseline format, the JSON report, and the modules,

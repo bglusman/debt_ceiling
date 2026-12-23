@@ -89,9 +89,10 @@ defmodule DebtCeiling.Calls do
 
   # What a record's file has: `{@tag, @format, version, outline}`. A record of another version or format may
   # hold calls of another shape, or lack some, so nothing else of it is read. Change the format whenever a
-  # record's shape changes. The version is the package's own, fixed when it is compiled.
+  # record's shape or meaning changes (3: calls of `apply/3` and `Function.capture/3` with literal arguments, of
+  # kind `:apply` and `:capture`; a record of format 2 lacks them). The version is the package's own, fixed when it is compiled.
   @tag :debt_ceiling_calls
-  @format 2
+  @format 3
   @version Mix.Project.config()[:version]
 
   # How long `await/2` waits: `@attempts` times `@pause` ms.
@@ -110,6 +111,20 @@ defmodule DebtCeiling.Calls do
   @spec compiler_module?(module()) :: boolean()
   def compiler_module?(module) when module in @compiler_modules, do: true
   def compiler_module?(module), do: String.starts_with?(Atom.to_string(module), "elixir_")
+
+  @doc false
+  # What to do about an error a record holds: most are the tracer's bug; a module compiled without debug info
+  # is the project's to change, and says how.
+  @spec error_advice(String.t()) :: String.t()
+  def error_advice(error) do
+    if String.contains?(error, "has no debug info"),
+      do:
+        "Compile with debug info, which Mix does by default (no `debug_info: false` in " <>
+          "`elixirc_options` or `@compile`), or leave the file out of the rule's paths.",
+      else:
+        "This is a bug in debt_ceiling: please report it at " <>
+          "https://github.com/bglusman/debt_ceiling/issues."
+  end
 
   @doc false
   # Lower-case hex SHA-256 of a file's content.

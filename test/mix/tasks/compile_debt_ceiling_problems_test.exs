@@ -19,6 +19,26 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       assert {0, [^warning], _} = compile(dir, ["--no-deps-check", "--no-start"])
     end
 
+    test "a strict tag's new call through apply/3 or Function.capture/3 fails it too", %{
+      tmp_dir: dir
+    } do
+      orders = """
+      defmodule Shop.Orders do
+        def total(x), do: Shop.Pricing.compute(x, 2)
+        def tax(x), do: apply(Shop.Pricing, :compute, [x, 3])
+        def fee(x), do: Function.capture(Shop.Pricing, :compute, 2).(x, 4)
+      end
+      """
+
+      shop(dir, %{"lib/pricing.ex" => strict(@pricing), "lib/orders.ex" => orders})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+
+      assert {0, [tax, fee, "debt: 1 known" <> _], _} = compile(dir)
+      assert tax =~ "debt: Shop.Orders.tax/1 now calls Shop.Pricing.compute/2"
+      assert fee =~ "debt: Shop.Orders.fee/1 now calls Shop.Pricing.compute/2"
+      assert {1, _, _} = compile(dir, ["--warnings-as-errors"])
+    end
+
     test "any new call fails it with strict: true and the elixirc option", %{tmp_dir: dir} do
       shop(dir, %{
         "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),

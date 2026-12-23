@@ -6,7 +6,18 @@ defmodule DebtCeiling.TracerTest do
   import ExUnit.CaptureIO
 
   alias DebtCeiling.Calls
-  alias DebtCeiling.Fixtures.Traced.{Caller, Keeper, Relocated, Second, Slow, Target, Waiting}
+
+  alias DebtCeiling.Fixtures.Traced.{
+    Caller,
+    Dynamic,
+    Keeper,
+    Relocated,
+    Second,
+    Slow,
+    Target,
+    Waiting
+  }
+
   alias DebtCeiling.Tracer
 
   setup {DebtCeiling.Test.TmpDir, :unique}
@@ -64,7 +75,10 @@ defmodule DebtCeiling.TracerTest do
     out = Path.join(ctx.tmp_dir, "ebin")
     File.mkdir_p!(out)
     previous = Code.get_compiler_option(:tracers)
+    debug_info = Code.get_compiler_option(:debug_info)
     Code.put_compiler_option(:tracers, [Tracer, Probe])
+    # Mix compiles with debug info; a bare compiler does not.
+    Code.put_compiler_option(:debug_info, true)
     :persistent_term.put({Probe, :test}, self())
 
     try do
@@ -85,6 +99,7 @@ defmodule DebtCeiling.TracerTest do
       result
     after
       Code.put_compiler_option(:tracers, previous)
+      Code.put_compiler_option(:debug_info, debug_info)
       :persistent_term.erase({Probe, :test})
     end
   end
@@ -191,6 +206,130 @@ defmodule DebtCeiling.TracerTest do
       assert Enum.sort(calls_into(record, [Target])) == Enum.sort(expected)
       assert record.calls == Enum.sort_by(record.calls, & &1.line)
       assert record.errors == []
+    end
+
+    test "counts apply/3 and Function.capture/3 whose module, function and arguments are literal",
+         ctx do
+      compile!(ctx, ["lib/target.ex", "lib/dynamic.ex"])
+      %{"lib/dynamic.ex" => record} = Calls.read_all(ctx.calls)
+      line = &line_of(ctx, "lib/dynamic.ex", &1)
+      fun = {Target, :fun, 1}
+      defaults = {Target, :defaults, 2}
+      caller = fn name, arity -> {Dynamic, name, arity} end
+
+      expected = [
+        call(caller.(:plain, 0), fun, line.("def plain"), :apply),
+        call(caller.(:kernel, 0), fun, line.("def kernel"), :apply),
+        call(caller.(:erlang, 0), fun, line.("def erlang"), :apply),
+        call(caller.(:piped, 0), fun, line.("def piped"), :apply),
+        call(caller.(:full_name, 0), defaults, line.("def full_name"), :apply),
+        call(caller.(:two_on_a_line, 0), fun, line.("def two_on_a_line"), :apply),
+        call(
+          caller.(:two_on_a_line, 0),
+          {Target, :defaults, 1},
+          line.("def two_on_a_line"),
+          :apply
+        ),
+        call(caller.(:empty_list, 0), {Target, :fun, 0}, line.("def empty_list"), :apply),
+        call(caller.(:with_tail, 0), fun, line.("def with_tail"), :apply),
+        call(caller.(:self, 0), {Dynamic, :plain, 0}, line.("def self"), :apply),
+        call(caller.(:capture, 0), fun, line.("def capture"), :capture),
+        call(caller.(:lambda, 0), fun, line.("def lambda"), :apply)
+      ]
+
+      dynamic = Enum.filter(record.calls, &(&1.kind in [:apply, :capture]))
+      macros = [line.("def macro"), line.("def generated")]
+      {written, by_macro} = Enum.split_with(dynamic, &(&1.line not in macros))
+
+      assert Enum.sort(written) == Enum.sort(expected)
+
+      # Elixir 1.18 tells the tracer nothing of an apply/3 that a macro writes, and so does not count it
+      # in a module whose own calls are the macro's; here the file's other calls make it read.
+      assert [
+               %{callee: ^fun, caller: {Dynamic, :macro, 0}, via_macro: false},
+               %{callee: ^fun, caller: {Dynamic, :generated, 0}, via_macro: true}
+             ] = Enum.sort_by(by_macro, & &1.line)
+
+      assert record.errors == []
+    end
+
+    test "leaves out dynamic calls whose module, function or arguments are only known at runtime",
+         ctx do
+      compile!(ctx, ["lib/target.ex", "lib/dynamic.ex"])
+      %{"lib/dynamic.ex" => record} = Calls.read_all(ctx.calls)
+
+      runtime =
+        for text <- ~w(runtime_module runtime_function runtime_args runtime_tail runtime_arity),
+            do: line_of(ctx, "lib/dynamic.ex", "def #{text}")
+
+      refute Enum.any?(record.calls, &(&1.kind in [:apply, :capture] and &1.line in runtime))
+      # Module-body code has no definition to read.
+      refute Enum.any?(record.calls, &(&1.caller == {Dynamic, :body} and &1.kind == :apply))
+      # `&Target.fun/1` is an ordinary call, counted once as such.
+      ordinary = line_of(ctx, "lib/dynamic.ex", "def ordinary_capture")
+      assert [%{kind: :remote_function}] = Enum.filter(record.calls, &(&1.line == ordinary))
+    end
+
+    test "reads the calls of nested modules, each in its own module", ctx do
+      File.write!(Path.join(ctx.project, "lib/nested_dynamic.ex"), """
+      defmodule DebtCeiling.Fixtures.Traced.Outer do
+        def a, do: apply(DebtCeiling.Fixtures.Traced.Target, :fun, [1])
+
+        defmodule Inner do
+          def b, do: apply(DebtCeiling.Fixtures.Traced.Target, :fun, [2])
+        end
+
+        def c, do: apply(DebtCeiling.Fixtures.Traced.Target, :fun, [3])
+      end
+      """)
+
+      compile!(ctx, ["lib/target.ex", "lib/nested_dynamic.ex"])
+      %{"lib/nested_dynamic.ex" => record} = Calls.read_all(ctx.calls)
+      outer = DebtCeiling.Fixtures.Traced.Outer
+      inner = DebtCeiling.Fixtures.Traced.Outer.Inner
+
+      assert Enum.map(calls_into(record, [Target]), &{&1.caller, &1.line}) ==
+               [{{outer, :a, 0}, 2}, {{inner, :b, 0}, 5}, {{outer, :c, 0}, 8}]
+    end
+
+    test "counts an apply/3 a macro writes, except on Elixir 1.18, which tells the tracer nothing of it",
+         ctx do
+      File.write!(Path.join(ctx.project, "lib/macro_only.ex"), """
+      defmodule DebtCeiling.Fixtures.Traced.MacroOnly do
+        require DebtCeiling.Fixtures.Traced.Target
+        def a, do: DebtCeiling.Fixtures.Traced.Target.dynamic(1)
+      end
+      """)
+
+      compile!(ctx, ["lib/target.ex", "lib/macro_only.ex"])
+      %{"lib/macro_only.ex" => record} = Calls.read_all(ctx.calls)
+      applies = Enum.filter(record.calls, &(&1.kind == :apply))
+
+      if Version.match?(System.version(), "~> 1.18.0"),
+        do: assert(applies == []),
+        else: assert([%{callee: {Target, :fun, 1}}] = applies)
+    end
+
+    test "says so when a module that uses apply/3 has no debug info to read", ctx do
+      File.write!(Path.join(ctx.project, "lib/no_debug.ex"), """
+      defmodule DebtCeiling.Fixtures.Traced.NoDebug do
+        @compile {:debug_info, false}
+        def a, do: apply(DebtCeiling.Fixtures.Traced.Target, :fun, [1])
+      end
+
+      defmodule DebtCeiling.Fixtures.Traced.NoDebugNoApply do
+        @compile {:debug_info, false}
+        def a, do: DebtCeiling.Fixtures.Traced.Target.fun(1)
+      end
+      """)
+
+      compile!(ctx, ["lib/target.ex", "lib/no_debug.ex"])
+      %{"lib/no_debug.ex" => record} = Calls.read_all(ctx.calls)
+
+      assert [error] = record.errors
+      assert error =~ "NoDebug uses apply/3"
+      assert error =~ "debug_info: false"
+      assert stale(ctx, ["lib/no_debug.ex"]) == [{"lib/no_debug.ex", :errors}]
     end
 
     test "records the modules the file defined, nested ones included", ctx do

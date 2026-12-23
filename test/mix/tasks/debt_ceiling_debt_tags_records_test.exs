@@ -326,6 +326,27 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
       assert output =~ "all have the result"
     end
 
+    test "a module with an apply/3 and no debug info fails the rule, and says how to mend it",
+         ctx do
+      orders = """
+      defmodule Shop.Orders do
+        @compile {:debug_info, false}
+        def total(x), do: apply(Shop.Pricing, :compute, [x, 2])
+      end
+      """
+
+      write(ctx.tmp_dir, %{"lib/orders.ex" => orders})
+
+      assert {1, output} = debt(ctx.tmp_dir)
+
+      assert output =~
+               "Shop.Orders uses apply/3 or Function.capture/3, and the module has no debug info"
+
+      assert output =~ "Compile with debug info"
+      refute output =~ "bug in debt_ceiling"
+      assert rows(ctx.tmp_dir) == ctx.rows
+    end
+
     test "with the tracer's own errors fail the rule, naming the bug", ctx do
       # A compiler that writes an error into a record, as the tracer does when it fails on a call.
       broken = """
