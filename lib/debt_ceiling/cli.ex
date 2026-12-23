@@ -1,0 +1,179 @@
+defmodule DebtCeiling.CLI do
+  @moduledoc false
+  # Shared plumbing for the Mix tasks: option parsing, the project root, output and exit status.
+  # All output goes through `Mix.shell/0`; every error ends the task with `exit({:shutdown, 1})`.
+
+  alias DebtCeiling.{Baseline, Config, Format, Report, Runner}
+
+  @doc "The project root: the current directory."
+  @spec root() :: String.t()
+  def root, do: File.cwd!()
+
+  @builtin_sources [:pattern, :regex, DebtCeiling.Sources.Pattern, DebtCeiling.Sources.Regex]
+
+  @doc """
+  Makes the project's code available to the run: its dependencies' load paths, and the project
+  compiled when `.debt_ceiling.exs` names a source module of its own (one in `lib/` is not there on a
+  fresh checkout, and a stale one would run old code). Rules on built-in sources need no
+  compilation. The config is parsed, not evaluated (the run evaluates it once): any `source:` whose
+  value is not a built-in source, written literally, compiles the project. A config that does not
+  parse compiles nothing; the run reports it. `run_task` runs a Mix task by name.
+  """
+  @spec prepare_project((String.t() -> term()), String.t()) :: :ok
+  def prepare_project(run_task \\ &Mix.Task.run/1, root \\ root()) do
+    run_task.("loadpaths")
+    if custom_sources?(root), do: run_task.("compile")
+    :ok
+  end
+
+  defp custom_sources?(root) do
+    with {:ok, text} <- File.read(Path.join(root, ".debt_ceiling.exs")),
+         {:ok, ast} <- Code.string_to_quoted(text) do
+      {_ast, custom?} =
+        Macro.prewalk(ast, false, fn
+          {:source, value} = node, custom? -> {node, custom? or not builtin_source?(value)}
+          node, custom? -> {node, custom?}
+        end)
+
+      custom?
+    else
+      _ -> false
+    end
+  end
+
+  defp builtin_source?({:__aliases__, _, parts}) when is_list(parts) do
+    parts = with [:"Elixir" | rest] <- parts, do: rest
+    Enum.all?(parts, &is_atom/1) and Module.concat(parts) in @builtin_sources
+  end
+
+  defp builtin_source?(value), do: value in @builtin_sources
+
+  @doc "Parses `args` against `switches` (strict); a stray argument is an error."
+  @spec parse!([String.t()], keyword()) :: {keyword(), []}
+  def parse!(args, switches) do
+    case parse_with_args!(args, switches) do
+      {opts, []} ->
+        {opts, []}
+
+      {_opts, [arg | _]} ->
+        fail!("unexpected argument #{inspect(arg)}; #{valid_switches(switches)}")
+    end
+  end
+
+  @doc "Like `parse!/2`, but returns the positional arguments."
+  @spec parse_with_args!([String.t()], keyword()) :: {keyword(), [String.t()]}
+  def parse_with_args!(args, switches) do
+    case OptionParser.parse(args, strict: switches) do
+      {opts, positional, []} ->
+        {opts, positional}
+
+      {_opts, _args, invalid} ->
+        names = Enum.map_join(invalid, ", ", fn {name, _} -> name end)
+        fail!("invalid switch #{names}; #{valid_switches(switches)}")
+    end
+  end
+
+  @doc """
+  The runner options for the rules given with `--rule`: `[]` when there are none, otherwise the
+  names resolved against the configured rules by string comparison (no atom is made from input) and
+  the config they were resolved in, so the run does not load it again.
+  """
+  @spec rule_opts(keyword()) :: keyword()
+  def rule_opts(opts) do
+    case Keyword.get_values(opts, :rule) do
+      [] -> []
+      names -> resolve_rules(names)
+    end
+  end
+
+  defp resolve_rules(names) do
+    config = load_config!()
+    known = Map.new(config.rules, &{Atom.to_string(&1.name), &1.name})
+
+    case Enum.uniq(names) -- Map.keys(known) do
+      [] ->
+        [rules: Enum.map(names, &Map.fetch!(known, &1)), config: config]
+
+      unknown ->
+        fail!(
+          "unknown rule #{Enum.map_join(unknown, ", ", &":#{&1}")}; configured rules: " <>
+            if(known == %{},
+              do: "(none)",
+              else: known |> Map.keys() |> Enum.sort() |> Enum.map_join(", ", &":#{&1}")
+            )
+        )
+    end
+  end
+
+  @doc "Loads the config, ending the task with the no-config message when there is none."
+  @spec load_config!() :: Config.t()
+  def load_config! do
+    case Config.load(root()) do
+      {:ok, config} -> config
+      {:error, :not_found} -> fail!(Runner.no_config_message())
+      {:error, message} -> fail!(message)
+    end
+  end
+
+  @doc "The `--today` date, `nil` when not given."
+  @spec today!(keyword()) :: Date.t() | nil
+  def today!(opts) do
+    case opts[:today] do
+      nil ->
+        nil
+
+      text ->
+        case Date.from_iso8601(text) do
+          {:ok, date} -> date
+          {:error, _} -> fail!("--today must be a date like 2026-01-31, got: #{inspect(text)}")
+        end
+    end
+  end
+
+  @doc "Runs the rules at the project root; an error ends the task."
+  @spec run_report!(keyword()) :: Report.t()
+  def run_report!(run_opts) do
+    case Runner.run(root(), run_opts) do
+      {:ok, %Report{} = report} -> report
+      {:error, message} -> fail!(message)
+    end
+  end
+
+  @doc "Prints the terminal report."
+  @spec print_report(Report.t()) :: :ok
+  def print_report(%Report{} = report),
+    do: Mix.shell().info(IO.iodata_to_binary(Format.Terminal.render(report)))
+
+  @doc "Prints a line for each baseline the run wrote."
+  @spec print_written(Report.t()) :: :ok
+  def print_written(%Report{written: written}) do
+    for {rule, old, new} <- written do
+      Mix.shell().info(
+        "Updated #{Baseline.relative_path(rule)} (#{old || "none"} -> #{new}). Commit this change."
+      )
+    end
+
+    :ok
+  end
+
+  @doc "Returns on exit status 0; exits `{:shutdown, 1}` otherwise."
+  @spec finish(Report.t()) :: :ok
+  def finish(%Report{} = report) do
+    case Report.exit_status(report) do
+      0 -> :ok
+      1 -> exit({:shutdown, 1})
+    end
+  end
+
+  @doc "Prints `message` as an error and exits `{:shutdown, 1}`."
+  @spec fail!(String.t()) :: no_return()
+  def fail!(message) do
+    Mix.shell().error(message)
+    exit({:shutdown, 1})
+  end
+
+  defp valid_switches(switches),
+    do: "valid switches: " <> Enum.map_join(Keyword.keys(switches), ", ", &switch_name/1)
+
+  defp switch_name(name), do: "--" <> String.replace(to_string(name), "_", "-")
+end

@@ -1,0 +1,310 @@
+defmodule DebtCeiling.Runner do
+  @moduledoc """
+  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing.
+
+  Modes:
+
+    * `:local` - writes a ceiling rule's baseline when its rows differ from the counts and the rule
+      has neither a violation nor an error: the counted total is not above the committed one nor,
+      with `base:`, the base side's, and the source and the base side's baseline could be read (a
+      missing file is written on the same terms). Never raises a total.
+    * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall, and
+      a ceiling rule with no committed baseline would let a later branch seed a higher one: either fails
+      the rule with a note, whatever the tier. Stale rows with an equal total pass.
+    * `:update` - writes every ceiling rule's counts, rises included, replacing a file with merge
+      conflict markers or one that does not parse. The written baseline is what the rule is judged
+      against, so only the base side can report the rise.
+
+  Every finding a source returns is given a fingerprint (`DebtCeiling.Finding.assign_fingerprints/1`)
+  unless it carries one.
+
+  In `:local` and `:check` modes a baseline with merge conflict markers, or one that does not parse,
+  fails its rule whatever the tier. A source that fails is a violation at the rule's tier, with its
+  message in the outcome's `error`; it is never counted as zero findings, and no baseline is written for
+  it.
+
+  With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
+  base side's baseline files whatever state its config is in), and the report lists new, removed and
+  changed rules, and rules the base config has but whose base baseline is missing. A base baseline git
+  cannot read is a violation at the rule's tier, like a failing source.
+
+  With `base:`, ledger rules compare HEAD's findings with the base side's, found by running the same
+  source with HEAD's config on a temporary `git worktree` of the base commit under
+  `_build/debt_ceiling/worktrees` (removed afterwards) and cached under `_build/debt_ceiling/cache/ledger`. A
+  source that fails there, or a checkout that cannot be made, is a violation at the rule's tier. Ledger
+  sources that need compiled code (`needs: :compiled`) are refused, with or without a base.
+
+  Options: `mode:` (default `:local`), `base:` (a git ref), `rules:` (names to run; writes apply only to
+  them), `today:` (default `Date.utc_today/0`) and `config:` (a `DebtCeiling.Config` already loaded
+  from `root`, used instead of reading `.debt_ceiling.exs` again).
+  """
+
+  alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.Policy.{Ledger, Signal, Tier}
+  alias DebtCeiling.Runner.{Base, LedgerBase}
+  alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
+
+  @modes [:local, :check, :update]
+  @option_keys [:mode, :base, :rules, :today, :config]
+  @no_config "No .debt_ceiling.exs found. Create one (see the README)."
+
+  @type opts :: [
+          mode: :local | :check | :update,
+          base: String.t() | nil,
+          rules: [atom()] | nil,
+          today: Date.t(),
+          config: Config.t() | nil
+        ]
+
+  @doc false
+  @spec no_config_message() :: String.t()
+  def no_config_message, do: @no_config
+
+  @spec run(String.t(), opts()) :: {:ok, Report.t()} | {:error, String.t()}
+  def run(root, opts \\ []) do
+    root = Path.expand(root)
+
+    with :ok <- validate_opts(opts),
+         {:ok, config} <- load_config(root, opts[:config]),
+         :ok <- check_config_root(config, root),
+         {:ok, rules} <- select_rules(config, opts[:rules]),
+         {:ok, base} <- Base.prepare(root, opts[:base]) do
+      base_totals = Base.ceiling_totals(base, root, rules)
+      today = opts[:today] || Date.utc_today()
+
+      # HEAD's context, without a rule.
+      context = %Context{
+        root: root,
+        config: config,
+        rule: nil,
+        changed_files: base && base.changed_files,
+        cache_dir: Path.join(root, "_build/debt_ceiling/cache"),
+        today: today
+      }
+
+      {ledger_base, ledger_notes} = LedgerBase.findings(base, rules, context, &findings/2)
+
+      run = %{
+        root: root,
+        context: context,
+        mode: Keyword.get(opts, :mode, :local),
+        base: base,
+        base_totals: base_totals,
+        ledger_base: ledger_base,
+        today: today
+      }
+
+      {outcomes, written} =
+        rules
+        |> Enum.map(&run_rule(&1, run))
+        |> Enum.unzip()
+
+      {:ok,
+       %Report{
+         root: root,
+         mode: run.mode,
+         base: Base.info(base),
+         outcomes: outcomes,
+         rules: Map.new(rules, &{&1.name, &1}),
+         lifecycle: Base.lifecycle(base, config, rules, base_totals),
+         written: Enum.reject(written, &is_nil/1),
+         notes: if(base, do: base.notes ++ ledger_notes, else: []),
+         today: run.today
+       }}
+    end
+  end
+
+  defp validate_opts(opts) do
+    cond do
+      not Keyword.keyword?(opts) ->
+        {:error, "options must be a keyword list, got: #{inspect(opts)}"}
+
+      (unknown = Keyword.keys(opts) -- @option_keys) != [] ->
+        {:error,
+         "unknown option #{Enum.map_join(unknown, ", ", &inspect/1)}; known options: " <>
+           Enum.map_join(@option_keys, ", ", &inspect/1)}
+
+      Keyword.get(opts, :mode, :local) not in @modes ->
+        {:error,
+         "mode must be one of #{inspect(@modes)}, got: #{inspect(Keyword.get(opts, :mode))}"}
+
+      not (is_nil(opts[:base]) or is_binary(opts[:base])) ->
+        {:error, "base must be a git ref string, got: #{inspect(opts[:base])}"}
+
+      not (is_nil(opts[:rules]) or (is_list(opts[:rules]) and Enum.all?(opts[:rules], &is_atom/1))) ->
+        {:error, "rules must be a list of rule names, got: #{inspect(opts[:rules])}"}
+
+      not (is_nil(opts[:today]) or is_struct(opts[:today], Date)) ->
+        {:error, "today must be a Date, got: #{inspect(opts[:today])}"}
+
+      not (is_nil(opts[:config]) or is_struct(opts[:config], Config)) ->
+        {:error, "config must be a DebtCeiling.Config, got: #{inspect(opts[:config])}"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp check_config_root(%Config{root: config_root}, root) do
+    if Path.expand(config_root) == root,
+      do: :ok,
+      else: {:error, "config root #{Path.expand(config_root)} does not match run root #{root}"}
+  end
+
+  defp load_config(_root, %Config{} = config), do: {:ok, config}
+
+  defp load_config(root, nil) do
+    case Config.load(root) do
+      {:ok, config} -> {:ok, config}
+      {:error, :not_found} -> {:error, @no_config}
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  defp select_rules(config, nil), do: {:ok, config.rules}
+  defp select_rules(_config, []), do: {:error, "rules: [] selects no rules"}
+
+  defp select_rules(config, names) do
+    known = Enum.map(config.rules, & &1.name)
+
+    case Enum.uniq(names) -- known do
+      [] ->
+        {:ok, Enum.filter(config.rules, &(&1.name in names))}
+
+      unknown ->
+        {:error,
+         "unknown rule #{Enum.map_join(unknown, ", ", &inspect/1)}; configured rules: " <>
+           if(known == [], do: "(none)", else: Enum.map_join(known, ", ", &inspect/1))}
+    end
+  end
+
+  # Returns the rule's outcome and the `{rule, old, new}` it wrote, or nil.
+  defp run_rule(%Rule{policy: :ceiling} = rule, run) do
+    RunnerCeiling.run(
+      rule,
+      run.mode,
+      run.root,
+      head_findings(rule, run.context),
+      run.base_totals[rule.name]
+    )
+  end
+
+  defp run_rule(%Rule{policy: :ledger} = rule, run) do
+    if LedgerBase.compiled?(rule) do
+      {source_failed(rule, LedgerBase.compiled_message(rule)), nil}
+    else
+      with {:ok, head} <- head_findings(rule, run.context),
+           {:ok, base_findings, changed_files} <- ledger_base(rule, run) do
+        {Ledger.evaluate(rule, head, base_findings, changed_files), nil}
+      else
+        {:error, message} -> {source_failed(rule, message), nil}
+      end
+    end
+  end
+
+  defp run_rule(%Rule{policy: :signal} = rule, run) do
+    case head_findings(rule, run.context) do
+      {:ok, findings} -> {Signal.evaluate(rule, findings), nil}
+      {:error, message} -> {source_failed(rule, message), nil}
+    end
+  end
+
+  # The base side of a ledger rule: its base findings and the files changed since the base, both nil
+  # without a base (the ledger then reports HEAD alone).
+  defp ledger_base(_rule, %{base: nil}), do: {:ok, nil, nil}
+
+  defp ledger_base(rule, run) do
+    with {:ok, base_findings} <- Map.fetch!(run.ledger_base, rule.name),
+         do: {:ok, base_findings, run.base.changed_files}
+  end
+
+  # HEAD's findings. A configured path that does not exist there fails the rule (a typo or a renamed
+  # directory must not count as a fall); the base side may lack a path HEAD added.
+  defp head_findings(rule, %Context{} = context) do
+    case Files.missing_paths(context.config, rule) do
+      [] -> findings(rule, context)
+      [path] -> {:error, "configured path #{path} does not exist"}
+      paths -> {:error, "configured paths #{Enum.join(paths, ", ")} do not exist"}
+    end
+  end
+
+  # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
+  defp findings(rule, %Context{} = context) do
+    with {:ok, glob} <- file_glob(rule) do
+      context = %{context | rule: rule, files: Files.for_rule(context.config, rule, glob)}
+      call_source(rule.source, context, rule.opts)
+    end
+  end
+
+  @default_glob "**/*.{ex,exs}"
+
+  # The source's `file_glob/1`, checked: a glob that does not parse would raise when files are selected.
+  defp file_glob(%Rule{source: source, opts: opts}) do
+    if function_exported?(source, :file_glob, 1) do
+      glob = source.file_glob(opts)
+
+      if is_binary(glob) and glob != "" and Files.validate_glob(glob) == :ok,
+        do: {:ok, glob},
+        else:
+          {:error, "#{inspect(source)}.file_glob/1 returned #{inspect(glob)}; expected a glob"}
+    else
+      {:ok, @default_glob}
+    end
+  rescue
+    e -> {:error, "#{inspect(source)}.file_glob/1 raised: #{Exception.message(e)}"}
+  catch
+    kind, value ->
+      {:error, "#{inspect(source)}.file_glob/1 failed: #{Exception.format_banner(kind, value)}"}
+  end
+
+  defp call_source(source, context, opts) do
+    source.findings(context, opts) |> check_findings(source)
+  rescue
+    e -> {:error, "#{inspect(source)}.findings/2 raised: #{Exception.message(e)}"}
+  catch
+    kind, value ->
+      {:error, "#{inspect(source)}.findings/2 failed: #{Exception.format_banner(kind, value)}"}
+  end
+
+  # Every finding leaves here with a key the policies can count (a non-empty list of strings) and a
+  # fingerprint (one the source gave is kept), whatever the policy.
+  defp check_findings({:ok, findings}, source) when is_list(findings) do
+    cond do
+      not Enum.all?(findings, &is_struct(&1, Finding)) ->
+        {:error, "#{inspect(source)}.findings/2 returned something other than findings"}
+
+      bad = Enum.find(findings, &(not key?(&1.key))) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned a finding whose key is not a non-empty list of " <>
+           "strings: #{inspect(bad.key)}"}
+
+      bad = Enum.find(findings, &(not line?(&1.line))) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned a finding whose line is not a number: " <>
+           inspect(bad.line)}
+
+      true ->
+        {:ok, Finding.assign_fingerprints(findings)}
+    end
+  end
+
+  defp check_findings({:error, message}, _source) when is_binary(message), do: {:error, message}
+  defp check_findings({:error, reason}, _source), do: {:error, inspect(reason)}
+
+  defp check_findings(other, source) do
+    {:error,
+     "#{inspect(source)}.findings/2 returned #{inspect(other)}; expected {:ok, findings} or {:error, message}"}
+  end
+
+  defp key?([_ | _] = key), do: not List.improper?(key) and Enum.all?(key, &is_binary/1)
+  defp key?(_key), do: false
+
+  defp line?(line), do: is_nil(line) or (is_integer(line) and line >= 0)
+
+  defp base_outcome(rule, status, error) do
+    %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
+  end
+
+  defp source_failed(rule, message),
+    do: base_outcome(rule, Tier.status(rule.tier, true), message)
+end

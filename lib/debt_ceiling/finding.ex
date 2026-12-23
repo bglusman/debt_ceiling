@@ -1,0 +1,94 @@
+defmodule DebtCeiling.Finding do
+  @moduledoc """
+  One occurrence of debt, produced by a source and counted by a rule's policy.
+
+  `file` is relative to the project root with `/` separators. `line` is for display only and never
+  takes part in identity. `key` is the ceiling key and defaults to `[file]`. `scope` is the enclosing
+  `{module, function, arity}`, or `{module, :body}` for code in a module body.
+  """
+
+  @enforce_keys [:rule, :kind, :file, :message]
+  defstruct [
+    :rule,
+    :kind,
+    :file,
+    :line,
+    :key,
+    :scope,
+    :message,
+    :fingerprint,
+    data: %{}
+  ]
+
+  @type scope :: {module(), atom(), arity()} | {module(), :body} | nil
+
+  @type t :: %__MODULE__{
+          rule: atom(),
+          kind: atom(),
+          file: String.t(),
+          line: pos_integer() | nil,
+          key: [String.t()],
+          scope: scope(),
+          message: String.t(),
+          fingerprint: String.t() | nil,
+          data: map()
+        }
+
+  @doc """
+  Builds a finding from a keyword list, defaulting `key` to `[file]`.
+
+  `:rule`, `:kind`, `:file` and `:message` are required.
+
+      iex> DebtCeiling.Finding.new(rule: :r, kind: :call, file: "lib/a.ex", message: "m").key
+      ["lib/a.ex"]
+  """
+  @spec new(keyword()) :: t()
+  def new(fields) do
+    finding = struct!(__MODULE__, fields)
+    %{finding | key: finding.key || [finding.file]}
+  end
+
+  @doc """
+  Replaces every run of digits with `N`, so "complexity 14" and "complexity 15" match.
+
+      iex> DebtCeiling.Finding.normalize_message("complexity 14 > 9")
+      "complexity N > N"
+  """
+  @spec normalize_message(String.t()) :: String.t()
+  def normalize_message(message), do: String.replace(message, ~r/\d+/, "N")
+
+  @doc """
+  Gives each finding without a fingerprint a stable one.
+
+  The fingerprint is the lowercase hex SHA-256 of
+  `rule|file|inspect(scope)|normalize_message(message)|occurrence_index`, where the occurrence index counts
+  earlier findings (in input order) with the same rule, file, scope and normalized message. Findings that
+  already carry a fingerprint keep it and do not take part in the count.
+  """
+  @spec assign_fingerprints([t()]) :: [t()]
+  def assign_fingerprints(findings) do
+    {assigned, _counts} =
+      Enum.map_reduce(findings, %{}, fn
+        %__MODULE__{fingerprint: fp} = finding, counts when is_binary(fp) ->
+          {finding, counts}
+
+        finding, counts ->
+          identity =
+            {finding.rule, finding.file, finding.scope, normalize_message(finding.message)}
+
+          index = Map.get(counts, identity, 0)
+
+          {%{finding | fingerprint: fingerprint(identity, index)},
+           Map.put(counts, identity, index + 1)}
+      end)
+
+    assigned
+  end
+
+  defp fingerprint({rule, file, scope, message}, index) do
+    [to_string(rule), file, inspect(scope), message, Integer.to_string(index)]
+    |> Enum.join("|")
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+  end
+end

@@ -1,0 +1,197 @@
+defmodule DebtCeiling.Format.JSON do
+  @moduledoc """
+  Renders a `DebtCeiling.Report` as JSON (schema 1).
+
+  Output is deterministic: objects are written with keys in alphabetical order. A finding's `data` is
+  converted so that JSON can hold it: keys and atoms become strings, and values JSON cannot encode
+  (tuples, structs, PIDs, references, functions) are rendered with `inspect/1`, at any depth. A
+  key that is not a string, and whose name another key of the same map has, gets a leading `:`, so both
+  are kept.
+
+  A ledger finding's `state` is `"new"` when its fingerprint is among the outcome's new findings,
+  `"changed"` when it is among the changed ones (present on both sides with different data) and not
+  new, `"existing"` otherwise, and `"resolved"` for the base findings HEAD no longer has. A `rose`
+  entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
+  against the base branch, otherwise the committed row.
+  """
+
+  alias DebtCeiling.{Finding, Outcome, Report}
+
+  @doc "Renders `report` as a JSON string."
+  @spec render(Report.t()) :: String.t()
+  def render(%Report{} = report) do
+    report |> to_term() |> encode() |> IO.iodata_to_binary()
+  end
+
+  defp to_term(%Report{} = r) do
+    %{
+      "schema" => 1,
+      "mode" => to_string(r.mode),
+      "base" => base(r.base),
+      "lifecycle" => lifecycle(r.lifecycle),
+      "written" =>
+        Enum.map(r.written, fn {rule, old, new} ->
+          %{"rule" => to_string(rule), "old" => old, "new" => new}
+        end),
+      "notes" => r.notes,
+      "rules" => Enum.map(r.outcomes, &outcome/1)
+    }
+  end
+
+  defp lifecycle(lifecycle) do
+    Map.new([:new_rules, :removed_rules, :changed_rules, :missing_base_baselines], fn key ->
+      {to_string(key), lifecycle |> Map.get(key, []) |> Enum.map(&to_string/1)}
+    end)
+  end
+
+  defp base(nil), do: nil
+
+  defp base(base) do
+    %{
+      "ref" => text(base.ref),
+      "commit" => base.commit,
+      "mode" => to_string(base.mode),
+      "behind" => base.behind?
+    }
+  end
+
+  defp outcome(%Outcome{} = o) do
+    %{
+      "name" => to_string(o.rule),
+      "policy" => to_string(o.policy),
+      "tier" => to_string(o.tier),
+      "status" => to_string(o.status),
+      "total" => o.total,
+      "baseline_total" => o.baseline_total,
+      "base_total" => o.base_total,
+      "rose" =>
+        Enum.map(o.rose, fn {key, before, counted} ->
+          %{"key" => Enum.map(key, &text/1), "before" => before, "counted" => counted}
+        end),
+      "violation" => o.violation,
+      "error" => text(o.error),
+      "notes" => Enum.map(o.notes, &text/1),
+      "findings" => findings(o)
+    }
+  end
+
+  defp findings(%Outcome{policy: :ledger} = o) do
+    new = MapSet.new(o.new, & &1.fingerprint)
+    changed = MapSet.new(o.changed, & &1.fingerprint)
+
+    current =
+      Enum.map(o.findings, fn f ->
+        state =
+          cond do
+            MapSet.member?(new, f.fingerprint) -> "new"
+            MapSet.member?(changed, f.fingerprint) -> "changed"
+            true -> "existing"
+          end
+
+        finding(f, state)
+      end)
+
+    current ++ Enum.map(o.resolved, &finding(&1, "resolved"))
+  end
+
+  defp findings(%Outcome{} = o), do: Enum.map(o.findings, &finding(&1, nil))
+
+  defp finding(%Finding{} = f, state) do
+    %{
+      "rule" => to_string(f.rule),
+      "kind" => to_string(f.kind),
+      "file" => text(f.file),
+      "line" => f.line,
+      "key" => Enum.map(f.key, &text/1),
+      "scope" => scope(f.scope),
+      "message" => text(f.message),
+      "fingerprint" => f.fingerprint,
+      "data" => json_value(f.data),
+      "state" => state
+    }
+  end
+
+  # A binary that is not valid UTF-8 cannot be encoded, so it is shown with `inspect/1`.
+  defp text(value) when is_binary(value),
+    do: if(String.valid?(value), do: value, else: inspect(value))
+
+  defp text(value), do: value
+
+  defp scope(nil), do: nil
+  defp scope({module, :body}), do: "#{inspect(module)} (body)"
+  defp scope({module, fun, arity}), do: "#{inspect(module)}.#{fun}/#{arity}"
+
+  defp json_value(nil), do: nil
+  defp json_value(value) when is_boolean(value) or is_number(value), do: value
+  defp json_value(value) when is_binary(value), do: text(value)
+  defp json_value(value) when is_atom(value), do: Atom.to_string(value)
+  defp json_value(%_{} = struct), do: inspect(struct)
+
+  defp json_value(map) when is_map(map) do
+    # String keys come first, so they keep their names.
+    map
+    |> Enum.sort_by(fn {k, _} -> {not is_binary(k), k} end)
+    |> Enum.reduce(%{}, fn {k, v}, acc -> Map.put(acc, free_key(key(k), acc), json_value(v)) end)
+  end
+
+  defp json_value(list) when is_list(list),
+    do: if(List.improper?(list), do: inspect(list), else: Enum.map(list, &json_value/1))
+
+  defp json_value(other), do: inspect(other)
+
+  defp key(k) when is_binary(k), do: text(k)
+  defp key(k) when is_atom(k), do: Atom.to_string(k)
+  defp key(k), do: inspect(k)
+
+  defp free_key(name, taken),
+    do: if(is_map_key(taken, name), do: free_key(":" <> name, taken), else: name)
+
+  # Elixir's own `JSON` is new in 1.18, and Erlang's `:json` in OTP 27. `to_term/1` leaves only the types
+  # below, so this short encoder keeps older versions working without a dependency. It writes maps with
+  # their keys in alphabetical order.
+  defp encode(nil), do: "null"
+  defp encode(value) when is_boolean(value), do: Atom.to_string(value)
+  defp encode(value) when is_atom(value), do: value |> Atom.to_string() |> encode()
+  defp encode(value) when is_integer(value), do: Integer.to_string(value)
+  defp encode(value) when is_float(value), do: Float.to_string(value)
+
+  defp encode(value) when is_binary(value) do
+    # Whatever string got here, a source's own fingerprint included, the output must be UTF-8.
+    value = text(value)
+    [?", escape(value, value, 0, 0), ?"]
+  end
+
+  defp encode(list) when is_list(list), do: [?[, list |> Enum.map(&encode/1) |> commas(), ?]]
+
+  defp encode(map) when is_map(map) do
+    pairs =
+      map
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(fn {k, v} -> [encode(k), ?:, encode(v)] end)
+
+    [?{, commas(pairs), ?}]
+  end
+
+  defp commas(items), do: Enum.intersperse(items, ?,)
+
+  # JSON requires escapes for the quote, the backslash and the control characters below U+0020 only.
+  # Those are single bytes in UTF-8, so the runs between them are copied as they are.
+  defp escape(<<byte, rest::binary>>, all, start, len) when byte in [?", ?\\] or byte < 0x20 do
+    [binary_part(all, start, len), escape_byte(byte) | escape(rest, all, start + len + 1, 0)]
+  end
+
+  defp escape(<<_, rest::binary>>, all, start, len), do: escape(rest, all, start, len + 1)
+  defp escape(<<>>, all, start, len), do: [binary_part(all, start, len)]
+
+  defp escape_byte(?"), do: ~S(\")
+  defp escape_byte(?\\), do: ~S(\\)
+  defp escape_byte(?\n), do: ~S(\n)
+  defp escape_byte(?\r), do: ~S(\r)
+  defp escape_byte(?\t), do: ~S(\t)
+
+  defp escape_byte(byte),
+    do: [
+      "\\u00",
+      byte |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(2, "0")
+    ]
+end

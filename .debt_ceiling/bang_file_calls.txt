@@ -1,0 +1,2 @@
+# rule: bang_file_calls
+# version: 1

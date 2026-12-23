@@ -1,0 +1,174 @@
+defmodule DebtCeiling.Runner.Ceiling do
+  @moduledoc false
+  # A ceiling rule's run: reads the committed baseline, judges the counts in the run's mode (see
+  # `DebtCeiling.Runner`) and writes the baseline where the mode allows.
+
+  alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
+  alias DebtCeiling.Policy.Ceiling, as: CeilingPolicy
+  alias DebtCeiling.Policy.Tier
+  alias DebtCeiling.Runner.Base
+
+  @doc false
+  # Judges a ceiling rule in `mode` and writes its baseline where the mode allows. `findings` is the
+  # source's result and `base_total` the rule's `t:DebtCeiling.Runner.Base.total/0` (nil without a base).
+  # Returns the outcome and the `{rule, old_total, new_total}` written, or nil.
+  @spec run(
+          Rule.t(),
+          :local | :check | :update,
+          String.t(),
+          {:ok, [Finding.t()]} | {:error, String.t()},
+          Base.total() | nil
+        ) :: {Outcome.t(), {atom(), non_neg_integer() | nil, non_neg_integer()} | nil}
+  def run(%Rule{policy: :ceiling} = rule, mode, root, findings, base_total) do
+    committed = Baseline.read(root, rule.name)
+
+    {base_total, base_error} =
+      case base_total do
+        {:error, message} -> {nil, message}
+        total -> {total, nil}
+      end
+
+    {outcome, written} =
+      case {mode, committed, findings} do
+        # A broken baseline fails whatever the tier; under update it is replaced only when the
+        # source succeeds, so a failing source leaves it broken.
+        {:update, {:error, _} = broken, {:error, message}} ->
+          {%{failure(rule, :fail, message) | notes: [committed_problem(rule, broken)]}, nil}
+
+        {mode, {:error, _} = broken, findings} when mode != :update ->
+          {%{failure(rule, :fail, committed_problem(rule, broken)) | notes: also(findings)}, nil}
+
+        # Under --check no committed baseline fails whatever the tier; the source error is kept.
+        {:check, :missing, {:error, message}} ->
+          {%{failure(rule, :fail, message) | notes: [no_baseline_message(rule.name)]}, nil}
+
+        {_mode, _committed, {:error, message}} ->
+          {failure(rule, Tier.status(rule.tier, true), message), nil}
+
+        {:update, committed, {:ok, findings}} ->
+          update(rule, findings, committed, base_total, root)
+
+        {:local, committed, {:ok, findings}} ->
+          local(rule, findings, unwrap(committed), base_total, base_error, root)
+
+        {:check, committed, {:ok, findings}} ->
+          {check(rule, findings, unwrap(committed), base_total), nil}
+      end
+
+    {base_failed(outcome, rule, base_error), written}
+  end
+
+  # A base baseline git could not read is treated like a failing source: a failure at the tier,
+  # signalled by `error` and status, not by `violation`.
+  defp base_failed(outcome, _rule, nil), do: outcome
+
+  defp base_failed(%Outcome{} = outcome, rule, message) do
+    status = worst(outcome.status, Tier.status(rule.tier, true))
+
+    if outcome.error,
+      do: %{outcome | status: status, notes: outcome.notes ++ [message]},
+      else: %{outcome | status: status, error: message}
+  end
+
+  defp worst(a, b) do
+    rank = %{pass: 0, review: 1, fail: 2}
+    if rank[a] >= rank[b], do: a, else: b
+  end
+
+  defp committed_problem(rule, {:error, :conflict}), do: conflict_message(rule.name)
+  defp committed_problem(_rule, {:error, message}), do: message
+
+  defp also({:error, message}), do: ["the source also failed: #{message}"]
+  defp also({:ok, _findings}), do: []
+
+  # Never raises a total: nothing is written for a violation (a rise against the committed baseline
+  # or, with a base, against the base side) or an error (a base baseline git cannot read, like a
+  # failing source, which never reaches here), so a missing file is not seeded above a base total.
+  defp local(rule, findings, committed, base_total, base_error, root) do
+    outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
+    counted = Baseline.from_findings(rule.name, findings)
+
+    case committed do
+      _ when outcome.violation or base_error != nil ->
+        {outcome, nil}
+
+      :missing ->
+        write(outcome, counted, nil, root)
+
+      %Baseline{rows: rows} = old ->
+        if rows != counted.rows,
+          do: write(outcome, counted, Baseline.total(old), root),
+          else: {outcome, nil}
+    end
+  end
+
+  # The one place that decides a `--check` failure about the committed file, whatever the tier: an
+  # uncommitted fall, or no committed baseline (which would let the next branch seed a higher one).
+  defp check(rule, findings, committed, base_total) do
+    outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
+
+    # Counts a local run could not write fail here too, so they cannot pass CI and then break every
+    # later local run.
+    case {Baseline.validate(Baseline.from_findings(rule.name, findings)), committed} do
+      {{:error, message}, _committed} -> %{outcome | status: :fail, error: message}
+      {:ok, committed} -> check_committed(rule, outcome, committed)
+    end
+  end
+
+  defp check_committed(rule, outcome, committed) do
+    case committed do
+      %Baseline{} = old ->
+        if Baseline.total(old) > outcome.total,
+          do: check_failure(outcome, fall_message(rule.name)),
+          else: outcome
+
+      :missing ->
+        # "no baseline yet" is the local-mode note; here the failure note says it.
+        check_failure(
+          %{outcome | notes: List.delete(outcome.notes, "no baseline yet")},
+          no_baseline_message(rule.name)
+        )
+    end
+  end
+
+  defp check_failure(outcome, note),
+    do: %{outcome | status: :fail, notes: outcome.notes ++ [note]}
+
+  # The counts become the committed baseline, so only the base side can still see a rise.
+  defp update(rule, findings, committed, base_total, root) do
+    counted = Baseline.from_findings(rule.name, findings)
+    outcome = CeilingPolicy.evaluate(rule, findings, counted, base_total)
+
+    case committed do
+      {:ok, %Baseline{rows: rows}} when rows == counted.rows -> {outcome, nil}
+      {:ok, old} -> write(outcome, counted, Baseline.total(old), root)
+      _missing_or_unreadable -> write(outcome, counted, nil, root)
+    end
+  end
+
+  defp unwrap({:ok, %Baseline{} = baseline}), do: baseline
+  defp unwrap(:missing), do: :missing
+
+  defp write(%Outcome{} = outcome, %Baseline{} = counted, old_total, root) do
+    case Baseline.write(root, counted) do
+      :ok ->
+        {outcome, {counted.rule, old_total, Baseline.total(counted)}}
+
+      {:error, message} ->
+        {%{outcome | status: :fail, error: message}, nil}
+    end
+  end
+
+  defp failure(rule, status, error) do
+    %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
+  end
+
+  defp conflict_message(name),
+    do: "#{Baseline.relative_path(name)} has merge conflict markers; run mix debt_ceiling.update"
+
+  defp fall_message(name),
+    do: "uncommitted fall: run mix debt_ceiling and commit #{Baseline.relative_path(name)}"
+
+  defp no_baseline_message(name),
+    do: "no committed baseline: run mix debt_ceiling and commit #{Baseline.relative_path(name)}"
+end

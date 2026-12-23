@@ -1,0 +1,57 @@
+defmodule DebtCeiling.Outcome do
+  @moduledoc """
+  The result of running one rule: a status, the counts behind it and any notes.
+
+  Read the fields apart: `status` says pass, review or fail (`:fail` is the only status that makes the run
+  exit non-zero); `violation` says the policy found debt beyond its limit, whatever status the tier makes
+  of it (an advisory rule's violation is still a `:pass`); `error` says the rule could not be evaluated
+  (a source error, or a baseline that is unreadable or in conflict). An evaluation failure never sets
+  `violation`, and neither does a `--check` failure that is about the committed file rather than the
+  debt (an uncommitted fall, or no committed baseline). `rose` lists `{key, before, counted}` for each
+  key whose count exceeds its row before: the base branch's row when the total rose against the base
+  branch, otherwise the committed row.
+
+  For a ledger rule, `new`, `changed` and `resolved` split the findings against the base side:
+  `changed` lists the findings present on both sides whose `data` differs (they are also in `new`
+  when the rule sets `count_changed: true`).
+  """
+
+  alias DebtCeiling.Finding
+
+  @enforce_keys [:rule, :policy, :tier, :status]
+  defstruct [
+    :rule,
+    :policy,
+    :tier,
+    :status,
+    :total,
+    :baseline_total,
+    :base_total,
+    :error,
+    violation: false,
+    rose: [],
+    findings: [],
+    new: [],
+    changed: [],
+    resolved: [],
+    notes: []
+  ]
+
+  @type t :: %__MODULE__{
+          rule: atom(),
+          policy: atom(),
+          tier: atom(),
+          status: :pass | :review | :fail,
+          total: non_neg_integer() | nil,
+          baseline_total: non_neg_integer() | nil,
+          base_total: non_neg_integer() | nil,
+          rose: [{[String.t()], non_neg_integer(), non_neg_integer()}],
+          findings: [Finding.t()],
+          new: [Finding.t()],
+          changed: [Finding.t()],
+          resolved: [Finding.t()],
+          notes: [String.t()],
+          error: String.t() | nil,
+          violation: boolean()
+        }
+end

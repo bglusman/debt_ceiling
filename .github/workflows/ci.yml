@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every supported Elixir version, each tested on its own. The oldest runs on the oldest OTP it
+          # supports, the others on the newest OTP of their time.
+          - elixir: "1.17"
+            otp: "25"
+          - elixir: "1.18"
+            otp: "27"
+          - elixir: "1.19"
+            otp: "28"
+          # The latest pair; formatting is checked here only, since the formatter's output differs
+          # between Elixir versions.
+          - elixir: "1.20"
+            otp: "29"
+            latest: true
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+          restore-keys: mix-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-
+
+      - run: mix deps.get
+
+      - run: mix format --check-formatted
+        if: ${{ matrix.latest }}
+
+      - run: mix compile --warnings-as-errors
+
+      - run: mix test
+
+  # macOS has symlinked temp dirs, which git resolves in what it reports. Not on pull requests: GitHub
+  # often has no Mac free and cancels the job after 15 minutes. To run it on a branch, start the workflow
+  # by hand.
+  macos:
+    name: macOS
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "29"
+
+      - run: mix deps.get
+
+      - run: mix compile --warnings-as-errors
+
+      - run: mix test
+
+  # debt_ceiling checks itself, with the rules in .debt_ceiling.exs.
+  debt:
+    name: Debt ceiling
+    runs-on: ubuntu-24.04
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "29"
+
+      - run: mix deps.get
+
+      - run: mix debt_ceiling --check --base "origin/$BASE"
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+
+      - run: mix debt_ceiling --check
+        if: github.event_name != 'pull_request'

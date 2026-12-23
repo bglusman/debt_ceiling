@@ -1,0 +1,392 @@
+defmodule DebtCeiling.ConfigTest do
+  use ExUnit.Case, async: true
+
+  alias DebtCeiling.{Config, Rule, TestBadSource, TestLedgerSource, TestSource}
+
+  @moduletag :tmp_dir
+
+  test "load/1 returns :not_found without a file", %{tmp_dir: dir} do
+    assert Config.load(dir) == {:error, :not_found}
+  end
+
+  test "load/1 reads .debt_ceiling.exs", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), "[paths: [\"src\"], exclude: [\"src/x\"]]")
+
+    assert {:ok, %Config{paths: ["src"], exclude: ["src/x"], root: ^dir, default_paths?: false}} =
+             Config.load(dir)
+  end
+
+  test "defaults paths to lib", %{tmp_dir: dir} do
+    assert {:ok, %Config{paths: ["lib"], default_paths?: true}} = Config.from_keyword([], dir)
+  end
+
+  test "defaults paths to apps/*/lib in an umbrella", %{tmp_dir: dir} do
+    File.mkdir_p!(Path.join(dir, "apps/a/lib"))
+    File.mkdir_p!(Path.join(dir, "apps/b/lib"))
+    File.mkdir_p!(Path.join(dir, "apps/c"))
+    assert {:ok, %Config{paths: ["apps/a/lib", "apps/b/lib"]}} = Config.from_keyword([], dir)
+  end
+
+  test "an unknown top-level key is an error naming the known keys", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([unknwon: 1], dir)
+    assert msg =~ "unknwon"
+    assert msg =~ "paths"
+  end
+
+  test "a key given twice is an error, in the config or in a rule", %{tmp_dir: dir} do
+    assert Config.from_keyword([paths: ["lib"], paths: ["web"]], dir) ==
+             {:error, "duplicate key :paths in config"}
+
+    for spec <- [
+          [source: TestSource, tier: :advisory, tier: :hard],
+          [source: TestSource, paths: ["lib"], paths: ["web"]],
+          [source: TestSource, source: TestSource],
+          [source: TestLedgerSource, scope: :all, scope: :changed]
+        ] do
+      assert {:error, msg} = Config.from_keyword([rules: [proc_dict: spec]], dir)
+      assert msg =~ "duplicate key", msg
+      assert msg =~ "in rule :proc_dict", msg
+      refute msg =~ "unknown key", msg
+    end
+
+    assert Config.from_keyword(
+             [rules: [proc_dict: [source: TestSource, tier: :advisory, tier: :hard]]],
+             dir
+           ) == {:error, "duplicate key :tier in rule :proc_dict"}
+  end
+
+  test "an unknown rule key is an error naming the rule and the known keys", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([rules: [r1: [source: TestSource, bogus: 1]]], dir)
+    assert msg =~ "r1"
+    assert msg =~ "bogus"
+    assert msg =~ "policy"
+    assert msg =~ "pattern"
+  end
+
+  test "an unknown pack is an error", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([packs: [:nope]], dir)
+    assert msg =~ "nope"
+    assert msg =~ "known packs"
+  end
+
+  test "a rule's tier defaults by policy", %{tmp_dir: dir} do
+    rules = [
+      a: [source: TestSource, pattern: "x"],
+      b: [source: TestLedgerSource],
+      c: [source: TestLedgerSource, tier: :reviewed]
+    ]
+
+    assert {:ok, %Config{rules: [a, b, c]}} = Config.from_keyword([rules: rules], dir)
+    assert {a.policy, a.tier} == {:ceiling, :hard}
+    assert {b.policy, b.tier} == {:ledger, :advisory}
+    assert c.tier == :reviewed
+  end
+
+  test "a rule with pattern: and no source resolves to the pattern source", %{tmp_dir: dir} do
+    spec = [pattern: {:call, Application, :get_env}]
+    assert {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+    assert r.source == DebtCeiling.Sources.Pattern
+    assert r.policy == :ceiling
+    assert r.opts == spec
+
+    assert {:error, msg} = Config.from_keyword([rules: [r: [pattern: "x"]]], dir)
+    assert msg =~ "rule :r" and msg =~ ~s("x")
+  end
+
+  test "source: :regex resolves to the regex source", %{tmp_dir: dir} do
+    assert {:ok, %Config{rules: [r]}} =
+             Config.from_keyword([rules: [r: [source: :regex, regex: "TODO"]]], dir)
+
+    assert r.source == DebtCeiling.Sources.Regex
+    assert r.policy == :ceiling
+    assert %Regex{} = r.opts[:regex]
+
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: :regex, regex: "a("]]], dir)
+    assert msg =~ "rule :r" and msg =~ "a("
+  end
+
+  test "an unavailable source module is an error naming it", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: Nope.Missing]]], dir)
+    assert msg =~ "Nope.Missing"
+  end
+
+  test "validate_opts replaces the rule's opts and its error names the rule", %{tmp_dir: dir} do
+    assert {:ok, %Config{rules: [r]}} =
+             Config.from_keyword(
+               [rules: [r: [source: TestSource, pattern: "x", message: "m"]]],
+               dir
+             )
+
+    assert r.opts[:normalised] == true
+    assert r.opts[:message] == "m"
+
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: TestSource, flag: 1]]], dir)
+    assert msg =~ "r" and msg =~ "flag must be a boolean"
+  end
+
+  test "paths and exclude on a rule are kept apart from opts", %{tmp_dir: dir} do
+    spec = [source: TestSource, paths: ["lib/a"], exclude: ["lib/a/b"]]
+    assert {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+    assert r.paths == ["lib/a"]
+    assert r.exclude == ["lib/a/b"]
+    refute Keyword.has_key?(r.opts, :paths)
+  end
+
+  test "a regex rule's digest is stable across loads and follows the regex", %{tmp_dir: dir} do
+    digest = fn regex ->
+      spec = [rules: [r: [source: :regex, regex: regex]]]
+      assert {:ok, %Config{rules: [%Rule{digest: d}]}} = Config.from_keyword(spec, dir)
+      d
+    end
+
+    assert digest.("TODO") == digest.("TODO")
+    assert digest.("TODO") != digest.("FIXME")
+  end
+
+  test "a sigil regex in the config file gives a digest that is stable across loads", %{
+    tmp_dir: dir
+  } do
+    digest = fn sigil ->
+      File.write!(
+        Path.join(dir, ".debt_ceiling.exs"),
+        "[rules: [r: [source: :regex, regex: #{sigil}]]]"
+      )
+
+      assert {:ok, %Config{rules: [%Rule{digest: d}]}} = Config.load(dir)
+      d
+    end
+
+    assert digest.("~r/TODO/i") == digest.("~r/TODO/i")
+    assert digest.("~r/TODO/i") != digest.("~r/TODO/")
+  end
+
+  test "digest changes when an option changes and not when key order changes", %{tmp_dir: dir} do
+    digest = fn spec ->
+      {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+      assert %Rule{digest: d} = r
+      d
+    end
+
+    base = digest.(source: TestSource, pattern: "x", message: "m")
+    assert base == digest.(message: "m", pattern: "x", source: TestSource)
+    assert base != digest.(source: TestSource, pattern: "y", message: "m")
+    assert String.length(base) == 64
+  end
+
+  test "a config file that raises is an error with the message", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), ~s|raise "boom"|)
+    assert {:error, msg} = Config.load(dir)
+    assert msg =~ "boom"
+  end
+
+  test "a config file that does not return a keyword list is an error", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), "42")
+    assert {:error, msg} = Config.load(dir)
+    assert msg =~ "keyword list"
+  end
+
+  describe "eval_string/2" do
+    test "returns the keyword list" do
+      assert Config.eval_string("[paths: [\"src\"]]", "x.exs") == {:ok, [paths: ["src"]]}
+    end
+
+    test "names the file in its errors, by base name" do
+      assert Config.eval_string("42", "/a/b/.debt_ceiling.exs (base)") ==
+               {:error, ".debt_ceiling.exs (base) must return a keyword list, got: 42"}
+
+      assert Config.eval_string(~s|raise "boom"|, "c.exs") ==
+               {:error, "c.exs failed to load: boom"}
+
+      assert {:error, "c.exs failed to load: " <> syntax} = Config.eval_string("[a: ", "c.exs")
+      assert syntax =~ "c.exs"
+    end
+
+    test "a throw or an exit is an error, not a crash" do
+      assert Config.eval_string("throw(:up)", "c.exs") ==
+               {:error, "c.exs failed to load: ** (throw) :up"}
+
+      assert Config.eval_string("exit(:bye)", "c.exs") ==
+               {:error, "c.exs failed to load: ** (exit) :bye"}
+    end
+  end
+
+  test "a config file that throws is an error, not a crash", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, ".debt_ceiling.exs"), "throw(:up)")
+    assert Config.load(dir) == {:error, ".debt_ceiling.exs failed to load: ** (throw) :up"}
+  end
+
+  test "a validate_opts/1 with an unexpected return is an error, not a crash", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([rules: [r: [source: TestBadSource]]], dir)
+    assert msg =~ "r"
+    assert msg =~ "TestBadSource.validate_opts/1 returned :oops"
+    assert msg =~ "expected {:ok, opts} or {:error, message}"
+  end
+
+  test "a rule set to false is dropped", %{tmp_dir: dir} do
+    rules = [keep: [source: TestSource], gone: false]
+    assert {:ok, %Config{rules: [%Rule{name: :keep}]}} = Config.from_keyword([rules: rules], dir)
+  end
+
+  test "an apps/ dir without apps/*/lib falls back to lib", %{tmp_dir: dir} do
+    File.mkdir_p!(Path.join(dir, "apps/a"))
+    assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
+  end
+
+  test "an unreadable apps/ dir does not raise", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "apps"), "not a directory")
+    assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
+  end
+
+  test "a malformed exclude glob is a config error", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([exclude: ["lib/{a.ex"]], dir)
+    assert msg =~ "lib/{a.ex"
+
+    assert {:error, msg} =
+             Config.from_keyword(
+               [rules: [r: [source: TestSource, exclude: ["lib/[ab.ex"]]]],
+               dir
+             )
+
+    assert msg =~ "lib/[ab.ex"
+    assert msg =~ ":r"
+  end
+
+  test "an exclude glob with an invalid character class is a config error", %{tmp_dir: dir} do
+    assert {:error, msg} = Config.from_keyword([exclude: ["lib/[z-a].ex"]], dir)
+    assert msg =~ "lib/[z-a].ex"
+  end
+
+  describe "paths and excludes stay inside the project" do
+    test "an absolute path or a .. segment in paths: or exclude: is an error naming it", %{
+      tmp_dir: dir
+    } do
+      for entry <- ["/etc", "../outside", "lib/../../x", "lib/..", "..", "/"] do
+        assert {:error, msg} = Config.from_keyword([paths: [entry]], dir)
+        assert msg =~ "paths: #{inspect(entry)}", msg
+
+        assert {:error, msg} = Config.from_keyword([exclude: [entry]], dir)
+        assert msg =~ "exclude: #{inspect(entry)}", msg
+
+        for key <- [:paths, :exclude] do
+          rules = [r: [{:source, TestSource}, {key, [entry]}]]
+          assert {:error, msg} = Config.from_keyword([rules: rules], dir)
+          assert msg =~ "rule :r: #{key}: #{inspect(entry)}", msg
+        end
+      end
+    end
+
+    test "the error says what is wrong", %{tmp_dir: dir} do
+      assert Config.from_keyword([paths: ["/etc"]], dir) ==
+               {:error,
+                ~s(config: paths: "/etc" is absolute; paths are relative to the project root)}
+
+      assert Config.from_keyword([exclude: ["**/../x"]], dir) ==
+               {:error,
+                ~s(config: exclude: "**/../x" has a .. segment; paths stay inside the project root)}
+    end
+
+    test "names that only contain dots, and ./ prefixes, are accepted", %{tmp_dir: dir} do
+      assert {:ok, %Config{paths: ["./lib", "lib/..x", "a..b"]}} =
+               Config.from_keyword([paths: ["./lib", "lib/..x", "a..b"]], dir)
+    end
+  end
+
+  describe "rule names" do
+    test "a name that could leave .debt_ceiling/ or is not a plain file name is an error", %{
+      tmp_dir: dir
+    } do
+      for name <- [:"../../escaped", :"a/b", :"a\\b", :".hidden", :., :.., :"", :"a b", :"-x", :é] do
+        assert {:error, msg} = Config.from_keyword([rules: [{name, [source: TestSource]}]], dir),
+               "expected #{inspect(name)} to be refused"
+
+        assert msg =~ "rule #{inspect(name)}"
+        assert msg =~ "letters, digits"
+      end
+    end
+
+    test "plain names are accepted", %{tmp_dir: dir} do
+      for name <- [:a, :config_reads, :"a.b-c", :_x, :A1, :"1st"] do
+        assert {:ok, %Config{rules: [%Rule{name: ^name}]}} =
+                 Config.from_keyword([rules: [{name, [source: TestSource]}]], dir)
+      end
+    end
+
+    test "a duplicate rule name is an error naming the rule", %{tmp_dir: dir} do
+      rules = [a: [source: TestSource], b: [source: TestSource], a: false]
+      assert {:error, msg} = Config.from_keyword([rules: rules], dir)
+      assert msg =~ "rule :a is defined more than once"
+    end
+
+    test "names that differ only in case are an error naming both", %{tmp_dir: dir} do
+      rules = [
+        alpha: [source: TestSource],
+        beta: [source: TestSource],
+        Alpha: [source: TestSource]
+      ]
+
+      assert Config.from_keyword([rules: rules], dir) ==
+               {:error,
+                "rules :alpha and :Alpha differ only in case; their baseline files would be " <>
+                  "the same file on a case-insensitive file system"}
+    end
+
+    test "a disabled rule does not collide in case", %{tmp_dir: dir} do
+      rules = [alpha: [source: TestSource], Alpha: false]
+
+      assert {:ok, %Config{rules: [%Rule{name: :alpha}]}} =
+               Config.from_keyword([rules: rules], dir)
+    end
+  end
+
+  describe "policy options" do
+    test "a ledger rule takes scope: and count_changed: without the source declaring them", %{
+      tmp_dir: dir
+    } do
+      spec = [source: TestLedgerSource, scope: :changed, count_changed: true]
+      assert {:ok, %Config{rules: [r]}} = Config.from_keyword([rules: [r: spec]], dir)
+      assert r.opts[:scope] == :changed
+      assert r.opts[:count_changed] == true
+
+      spec = [source: TestLedgerSource, scope: :all]
+
+      assert {:ok, %Config{rules: [%Rule{opts: [scope: :all]}]}} =
+               Config.from_keyword([rules: [r: spec]], dir)
+    end
+
+    test "the digest follows the policy options", %{tmp_dir: dir} do
+      {:ok, %Config{rules: [all]}} =
+        Config.from_keyword([rules: [r: [source: TestLedgerSource, scope: :all]]], dir)
+
+      {:ok, %Config{rules: [changed]}} =
+        Config.from_keyword([rules: [r: [source: TestLedgerSource, scope: :changed]]], dir)
+
+      refute all.digest == changed.digest
+    end
+
+    test "a bad scope: or count_changed: value is an error naming the rule", %{tmp_dir: dir} do
+      assert {:error, msg} =
+               Config.from_keyword([rules: [r: [source: TestLedgerSource, scope: :some]]], dir)
+
+      assert msg == "rule :r: scope must be :all or :changed, got: :some"
+
+      assert {:error, msg} =
+               Config.from_keyword(
+                 [rules: [r: [source: TestLedgerSource, count_changed: "yes"]]],
+                 dir
+               )
+
+      assert msg == ~s(rule :r: count_changed must be a boolean, got: "yes")
+    end
+
+    test "a ledger option on another policy's rule is an error saying so", %{tmp_dir: dir} do
+      assert {:error, msg} =
+               Config.from_keyword([rules: [r: [source: TestSource, scope: :changed]]], dir)
+
+      assert msg == "rule :r: scope applies to ledger rules only; this rule's policy is :ceiling"
+
+      spec = [source: TestLedgerSource, policy: :signal, count_changed: true]
+      assert {:error, msg} = Config.from_keyword([rules: [r: spec]], dir)
+      assert msg =~ "count_changed applies to ledger rules only"
+    end
+  end
+end
