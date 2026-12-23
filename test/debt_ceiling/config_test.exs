@@ -530,6 +530,13 @@ defmodule DebtCeiling.ConfigTest do
                  "or a module that implements DebtCeiling.Source"
     end
 
+    test "pattern and regex rules do not take the signal policy" do
+      for rule <- [[pattern: "TODO", policy: :signal], [regex: ~r/TODO/, policy: :signal]] do
+        assert {:error, message} = Config.from_keyword([rules: [own: rule]], "/project")
+        assert message =~ "supports only policy :ceiling or :ledger, got: :signal"
+      end
+    end
+
     test "a regex: key implies the regex source" do
       assert {:ok, %Config{rules: [%{source: DebtCeiling.Sources.Regex}]}} =
                Config.from_keyword([rules: [own: [regex: ~r/TODO/]]], "/project")

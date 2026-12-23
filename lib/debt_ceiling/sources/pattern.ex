@@ -49,6 +49,10 @@ defmodule DebtCeiling.Sources.Pattern do
   @impl true
   def option_keys, do: [:pattern, :allowed_in, :exempt_marker]
 
+  # Every match is debt, never a verdict on its own, so there is no signal policy.
+  @impl true
+  def policies, do: [:ceiling, :ledger]
+
   @impl true
   defdelegate validate_opts(opts), to: Options, as: :validate
 

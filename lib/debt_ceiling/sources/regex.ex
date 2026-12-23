@@ -42,6 +42,10 @@ defmodule DebtCeiling.Sources.Regex do
   @impl true
   def option_keys, do: [:regex, :glob, :allowed_in, :exempt_marker]
 
+  # Every match is debt, never a verdict on its own, so there is no signal policy.
+  @impl true
+  def policies, do: [:ceiling, :ledger]
+
   @impl true
   def file_glob(opts), do: Keyword.get(opts, :glob, @default_glob)
 
