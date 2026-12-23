@@ -145,8 +145,9 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
     end
   end
 
-  # Igniter's archive removes Igniter from the project when it is done; the next compile must not need it.
-  test "is compiled again when Igniter comes or goes" do
+  # That it is when Igniter goes, as when Igniter's archive is done, only an install shows: the release's
+  # tryout script (tryout-installer.sh) compiles the dependencies after one.
+  test "is not compiled again while Igniter is there" do
     refute Install.__mix_recompile__?()
   end
 
