@@ -293,6 +293,56 @@ defmodule DebtCeiling.Runner.ModesTest do
       assert Report.exit_status(report) == 0
     end
 
+    test "two branches that each commit a rise merge into a file that is the count
+         (rows that are not next to each other)",
+         %{repo: repo} do
+      config(repo, debt: [tier: :reviewed])
+      baseline(repo, :debt, %{"lib/a.ex" => 1, "lib/b.ex" => 1, "lib/c.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 1, "lib/b.ex" => 1, "lib/c.ex" => 1}})
+      GitRepo.commit(repo, "main")
+
+      GitRepo.branch(repo, "one")
+      baseline(repo, :debt, %{"lib/a.ex" => 2, "lib/b.ex" => 1, "lib/c.ex" => 1})
+      GitRepo.commit(repo, "one")
+      GitRepo.checkout(repo, "main")
+      GitRepo.branch(repo, "two")
+      baseline(repo, :debt, %{"lib/a.ex" => 1, "lib/b.ex" => 1, "lib/c.ex" => 2})
+      GitRepo.commit(repo, "two")
+      GitRepo.checkout(repo, "one")
+      GitRepo.merge_no_ff(repo, "two")
+
+      stub(repo, %{debt: %{"lib/a.ex" => 2, "lib/b.ex" => 1, "lib/c.ex" => 2}})
+
+      assert Report.exit_status(run!(repo, mode: :check)) == 0
+    end
+
+    test "two branches that make the same edit to a row merge clean into a file that is not the count",
+         %{repo: repo} do
+      config(repo, debt: [tier: :reviewed])
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 1}})
+      GitRepo.commit(repo, "main")
+
+      for branch <- ["one", "two"] do
+        GitRepo.checkout(repo, "main")
+        GitRepo.branch(repo, branch)
+        baseline(repo, :debt, %{"lib/a.ex" => 2})
+        GitRepo.commit(repo, branch)
+      end
+
+      GitRepo.merge_no_ff(repo, "one")
+
+      # Both added one call in a.ex: git sees one identical change, the count is 3.
+      stub(repo, %{debt: %{"lib/a.ex" => 3}})
+
+      report = run!(repo, mode: :check)
+      assert %Outcome{status: :fail, reasons: [:rise, :uncommitted_rise]} = outcome(report, :debt)
+
+      # `mix debt_ceiling.update` and a commit put it right.
+      run!(repo, mode: :update)
+      assert Report.exit_status(run!(repo, mode: :check)) == 0
+    end
+
     test "an advisory rule's rise over the committed file still passes", %{repo: repo} do
       config(repo, debt: [tier: :advisory])
       baseline(repo, :debt, %{"lib/a.ex" => 1})

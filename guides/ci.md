@@ -122,11 +122,19 @@ says that it allows nothing then. Lowering it or removing it is not listed. For 
 - With a `group_by:` rule each group is judged the same way.
 
 Two branches that each commit a rise or a fall add up in the file, which has one line for each key, so git
-merges them without a conflict. They do not add up when both touch the same key and make the same edit
-(two lines at `lib/a.ex 2` that were `1`): git sees one change, the count is 3, and `--check` on the merged
-commit fails until someone runs `mix debt_ceiling` and commits. That is the file saying it is not the count.
-CI that checks a pull request's merge ref, or a merge queue, finds it before main does. The branch that
-lands second then needs the file written again.
+merges them without a conflict when they change rows that are not next to each other. Two cases are not
+that:
+
+- Both change rows next to each other (or the same row differently): git reports a conflict in the file.
+  `mix debt_ceiling.update` replaces a file that has conflict markers with the counts, and the result is
+  committed.
+- Both make the same edit to the same row (two calls added in `lib/a.ex`, so `lib/a.ex 1` became `2` in
+  both): git sees one change and merges it cleanly, the count is 3, and `--check` on the merged commit
+  fails until someone runs `mix debt_ceiling.update` (for a rule that rose) or `mix debt_ceiling` (for a
+  fall) and commits. That is the file saying it is not the count, and it was also the case before: a hard
+  rule failed for it, and a reviewed rule passed with the stale file.
+
+CI that checks a pull request's merge ref, or a merge queue, finds both before main does.
 
 ## What the report prints
 
