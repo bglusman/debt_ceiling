@@ -121,9 +121,10 @@ defmodule DebtCeiling.Compiler.Check do
     end
   end
 
-  # The parallel compiler may count a file as done just before the tracer writes its record, so a
-  # missing record is waited for, if its file could have been compiled just now: another file was, or
-  # the file is not as it was when its record was missing last time.
+  # The parallel compiler may count a file as done just before the tracer writes its record, and the
+  # tracer does not always wait for that (`Calls.stale/3`), so a missing record is waited for, if its file
+  # could have been compiled just now: another file was, or the file is not as it was when its record was
+  # missing last time.
   defp load(app, files, manifest) do
     {records, stale} = Calls.load(app.root, files, app.calls_dir)
     compiled? = compiled(records, manifest) != MapSet.new()
