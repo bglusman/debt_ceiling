@@ -17,7 +17,8 @@ defmodule DebtCeiling.Format.JSON do
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "status"}`: `baseline_total` is null when the
   committed baseline lacks the group, `base_total` is null when the base side's groups are unknown and
-  `"missing"` when the base side lacks the group, and `status` is `"pass"`, `"rose"` or `"new"`.
+  `"missing"` when the base side lacks the group, and `status` is `"pass"`, `"rose"`, `"new"` or
+  `"gone"` (it has no findings left; the rule's `notes` say what that means).
   """
 
   alias DebtCeiling.{Finding, Outcome, Report}

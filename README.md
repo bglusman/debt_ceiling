@@ -354,6 +354,13 @@ lib/my_app/orders.ex	MyApp.Orders.total/1	MyApp.Pricing.compute/2	1
 lib/my_app/pricing.ex	(tag)	MyApp.Pricing.compute/2	1
 ```
 
+When a tag is removed or renamed, its calls are no longer counted, though they may still be there. The
+report says so, also under `--base`, and does not fail for it:
+
+```
+note: gone MyApp.Pricing.compute/2 (base 3): its tag was removed or renamed (or is a dependency's, no longer called)
+```
+
 Because of the `(tag)` row, the first new call of a function nobody calls is a rise too. A new tag starts
 with the calls it has, and the report lists it. The policy is always `:ceiling`. The one option is
 `count_macro_generated: false`, which leaves out calls a macro generates with `generated: true` or

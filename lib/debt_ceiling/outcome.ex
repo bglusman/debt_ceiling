@@ -17,9 +17,10 @@ defmodule DebtCeiling.Outcome do
   the base side's groups are unknown (no base, or base rows without the group column, which are then
   compared on the rule's total) and `:missing` when the base side lacks the group (or the rule). A
   group's `status` is `:rose` when it rose against either side, `:new` when it has findings and the
-  base side (or, without base rows, the committed baseline) lacks it, and `:pass` otherwise. Such a
-  rule's `violation` is true when any group rose, and its `rose` lists only the rows of the groups
-  that rose, each against the base branch's row when its group rose there.
+  base side (or, without base rows, the committed baseline) lacks it, `:gone` when it has no
+  findings left and that same side has it (a note says so; it is no violation), and `:pass` otherwise.
+  Such a rule's `violation` is true when any group rose, and its `rose` lists only the rows of the
+  groups that rose, each against the base branch's row when its group rose there.
 
   For a ledger rule, `new`, `changed` and `resolved` split the findings against the base side:
   `changed` lists the findings present on both sides whose `data` differs (they are also in `new`
@@ -53,7 +54,7 @@ defmodule DebtCeiling.Outcome do
           total: non_neg_integer(),
           baseline_total: non_neg_integer() | nil,
           base_total: non_neg_integer() | nil | :missing,
-          status: :pass | :rose | :new
+          status: :pass | :rose | :new | :gone
         }
 
   @type t :: %__MODULE__{

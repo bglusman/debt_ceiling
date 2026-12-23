@@ -31,7 +31,8 @@ defmodule DebtCeiling.Policy.Ceiling do
   branch (and its rows are known), and otherwise the keys whose count exceeds the committed row.
 
   A rule with `group_by:` is judged per group (see `DebtCeiling.Outcome`): a group above its committed
-  or base total is a violation, and one either side lacks is new, not a violation. A base given as a
+  or base total is a violation, and one either side lacks is new, not a violation. One that has no
+  findings left is gone: listed with a note, and never a violation. A base given as a
   total is compared with the rule's total, its rows being unknown, and so is a base baseline with any
   row too short for the group column. Committed rows without the group column belong to no group.
   Call `check_keys/2` first: a finding key without the column is not counted in any group.
@@ -196,6 +197,8 @@ defmodule DebtCeiling.Policy.Ceiling do
           note = group_base_note(g, base_rose?, is_map(base_groups)),
           do: note
 
+    gone_notes = for {%{status: :gone} = g, _, _, _} <- judged, do: gone_note(g, rule.source)
+
     violation? =
       rule_base_violation? or Enum.any?(judged, fn {_, _, c?, b?} -> c? or b? end)
 
@@ -211,7 +214,7 @@ defmodule DebtCeiling.Policy.Ceiling do
       violation: violation?,
       findings: findings,
       groups: Enum.map(judged, &elem(&1, 0)),
-      notes: committed_notes ++ rule_base_notes ++ base_notes
+      notes: committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes
     }
   end
 
@@ -249,6 +252,9 @@ defmodule DebtCeiling.Policy.Ceiling do
         total > 0 and (base_total == :missing or (base_total == nil and baseline_total == nil)) ->
           :new
 
+        total == 0 and last_total(baseline_total, base_total) > 0 ->
+          :gone
+
         true ->
           :pass
       end
@@ -279,6 +285,26 @@ defmodule DebtCeiling.Policy.Ceiling do
     do: "new #{g.group}: #{total}"
 
   defp group_base_note(_g, false, _base_rows?), do: nil
+
+  # A group's total on the side it is compared with: the base's groups, or the committed baseline when
+  # there are none. 0 when that side lacks the group.
+  defp last_total(baseline_total, nil), do: baseline_total || 0
+  defp last_total(_baseline_total, :missing), do: 0
+  defp last_total(_baseline_total, base_total), do: base_total
+
+  # A group that vanished may be debt paid off or debt that is no longer looked for. A debt tag's own row
+  # keeps its group as long as the tag is there, so for that source it is the latter, unless the tag is
+  # in a dependency's code: that one has a row only while it is called.
+  defp gone_note(%{group: name, base_total: base} = g, source) do
+    side = if base == nil, do: "baseline #{g.baseline_total}", else: "base #{base}"
+
+    why =
+      if source == DebtCeiling.Sources.DebtTags,
+        do: "its tag was removed or renamed (or is a dependency's, no longer called)",
+        else: "nothing is counted in it any more"
+
+    "gone #{name} (#{side}): #{why}"
+  end
 
   defp sum(rows), do: rows |> Map.values() |> Enum.sum()
 end

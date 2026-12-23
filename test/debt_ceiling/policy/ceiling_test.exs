@@ -271,7 +271,34 @@ defmodule DebtCeiling.Policy.CeilingTest do
       out = Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1}), committed, nil)
 
       assert %Outcome{status: :pass, total: 1, baseline_total: 3} = out
-      assert out.groups == [group("A", 1, 1, nil, :pass), group("B", 0, 2, nil, :pass)]
+      assert out.groups == [group("A", 1, 1, nil, :pass), group("B", 0, 2, nil, :gone)]
+      assert out.notes == ["gone B (baseline 2): nothing is counted in it any more"]
+    end
+
+    test "a group gone against the base is compared with the base, and never fails by itself" do
+      base = rows(%{{"a", "A"} => 1, {"a", "B"} => 3})
+      # The committed file already lacks B, and still has C, which the base never had.
+      committed = rows(%{{"a", "A"} => 1, {"a", "C"} => 1})
+      out = Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1}), committed, base)
+
+      assert %Outcome{status: :pass, violation: false, rose: []} = out
+      assert out.notes == ["gone B (base 3): nothing is counted in it any more"]
+
+      assert out.groups == [
+               group("A", 1, 1, 1, :pass),
+               group("B", 0, nil, 3, :gone),
+               group("C", 0, 1, :missing, :pass)
+             ]
+    end
+
+    test "a tag's group cannot fall to nothing, so a gone one has lost its tag" do
+      rule = %{grouped() | source: DebtCeiling.Sources.DebtTags}
+      out = Ceiling.evaluate(rule, [], rows(%{{"a", "S.f/2"} => 3}), nil)
+
+      assert out.notes == [
+               "gone S.f/2 (baseline 3): its tag was removed or renamed (or is a dependency's, no " <>
+                 "longer called)"
+             ]
     end
 
     test "groups are sorted by name" do
@@ -306,8 +333,9 @@ defmodule DebtCeiling.Policy.CeilingTest do
       counts = %{{"a", "A"} => 1}
       out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
 
-      assert %Outcome{status: :pass, violation: false, notes: []} = out
-      assert out.groups == [group("A", 1, 1, 1, :pass), group("B", 0, nil, 2, :pass)]
+      assert %Outcome{status: :pass, violation: false} = out
+      assert out.notes == ["gone B (base 2): nothing is counted in it any more"]
+      assert out.groups == [group("A", 1, 1, 1, :pass), group("B", 0, nil, 2, :gone)]
     end
 
     test "rose lists the rose groups' rows from the side each rose against" do
