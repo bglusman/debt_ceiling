@@ -313,7 +313,8 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       assert_unchanged(igniter, "mix.exs")
 
       assert_has_warning(igniter, fn warning ->
-        warning =~ "mix.exs was not changed" and
+        warning =~
+          "The :debt_ceiling compiler and the DebtCeiling.Tracer tracer were not added to mix.exs" and
           warning =~ "compilers: Mix.compilers() ++ #{@compilers}," and
           warning =~ "tracers: #{@tracers}"
       end)
@@ -379,7 +380,7 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       assert flat(igniter, "apps/b/mix.exs") =~ @compilers
 
       assert_has_warning(igniter, fn warning ->
-        warning =~ "apps/a/mix.exs was not changed" and
+        warning =~ "Nothing was added to apps/a/mix.exs" and
           warning =~ ~s({:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false})
       end)
     end

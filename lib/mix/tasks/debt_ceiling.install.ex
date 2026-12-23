@@ -254,9 +254,16 @@ if Code.ensure_loaded?(Igniter) do
           end)
 
         {:manual, snippet} ->
+          # An umbrella's app would have got the dependency too.
+          not_added =
+            if dep,
+              do: "Nothing was added to #{path}",
+              else:
+                "The :debt_ceiling compiler and the DebtCeiling.Tracer tracer were not added to #{path}"
+
           Igniter.add_warning(igniter, """
-          #{path} was not changed: it computes a value that would have to be edited. For the warnings about
-          new calls of code tagged as debt, add this to it, next to the entries it has:
+          #{not_added}: it computes a value that would have to be edited. For the warnings about new calls
+          of code tagged as debt, add this to it, next to the entries it has:
 
           #{snippet}
           """)
