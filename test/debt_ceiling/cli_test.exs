@@ -65,6 +65,15 @@ defmodule DebtCeiling.CLITest do
       assert tasks(dir) == ["loadpaths", @compile_task]
     end
 
+    test "a source module the config resolves without writing it compiles", %{tmp_dir: dir} do
+      write_config(dir, """
+      {rules, _} = Code.eval_string("[mine: [source: MyApp.Source]]")
+      [rules: rules]
+      """)
+
+      assert tasks(dir) == ["loadpaths", @compile_task]
+    end
+
     test "built-in sources may be written with Elixir.", %{tmp_dir: dir} do
       write_config(dir, "[rules: [a: [source: Elixir.DebtCeiling.Sources.Regex, regex: \"x\"]]]")
       assert tasks(dir) == ["loadpaths"]

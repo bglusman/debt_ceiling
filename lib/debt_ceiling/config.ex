@@ -41,6 +41,13 @@ defmodule DebtCeiling.Config do
   @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
+
+  # The sources of this package, by the short name a config may use.
+  @builtin_sources %{
+    pattern: DebtCeiling.Sources.Pattern,
+    regex: DebtCeiling.Sources.Regex,
+    debt_tags: DebtCeiling.Sources.DebtTags
+  }
   # Options a policy reads from the rule, accepted whatever the source declares.
   @policy_keys %{ceiling: [:group_by], ledger: [:scope, :count_changed], signal: []}
   @all_policy_keys @policy_keys |> Map.values() |> Enum.concat()
@@ -547,12 +554,41 @@ defmodule DebtCeiling.Config do
       end
 
     case source do
-      :pattern -> {:ok, DebtCeiling.Sources.Pattern}
-      :regex -> {:ok, DebtCeiling.Sources.Regex}
-      :debt_tags -> {:ok, DebtCeiling.Sources.DebtTags}
       nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
-      mod when is_atom(mod) -> {:ok, mod}
+      mod when is_atom(mod) -> {:ok, Map.get(@builtin_sources, mod, mod)}
       other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
+    end
+  end
+
+  @doc false
+  # Whether `source` names one of this package's sources, by its short name or its module.
+  @spec builtin_source?(term()) :: boolean()
+  def builtin_source?(source),
+    do: Map.has_key?(@builtin_sources, source) or source in Map.values(@builtin_sources)
+
+  @doc false
+  # The modules the rules of the config at `root` name as their sources, other than this package's,
+  # by evaluating the config; `:error` when it cannot be evaluated.
+  @spec own_source_modules(String.t()) :: {:ok, [module()]} | :error
+  def own_source_modules(root) do
+    path = Path.join(root, @file_name)
+
+    with true <- File.regular?(path),
+         {:ok, keyword} <- eval(path),
+         true <- Keyword.keyword?(keyword) do
+      rules = Keyword.get(keyword, :rules, [])
+      rules = if Keyword.keyword?(rules), do: rules, else: []
+
+      modules =
+        for {_name, spec} <- rules,
+            Keyword.keyword?(spec),
+            source = Keyword.get(spec, :source),
+            is_atom(source) and source != nil and not builtin_source?(source),
+            do: source
+
+      {:ok, Enum.uniq(modules)}
+    else
+      _ -> :error
     end
   end
 

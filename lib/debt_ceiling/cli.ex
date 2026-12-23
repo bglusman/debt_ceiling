@@ -9,16 +9,6 @@ defmodule DebtCeiling.CLI do
   @spec root() :: String.t()
   def root, do: File.cwd!()
 
-  # The sources of this package, which a config can name before the project is compiled.
-  @builtin_sources [
-    :pattern,
-    :regex,
-    :debt_tags,
-    DebtCeiling.Sources.Pattern,
-    DebtCeiling.Sources.Regex,
-    DebtCeiling.Sources.DebtTags
-  ]
-
   @doc """
   Makes the project's code available to the run: its dependencies' load paths, and the project
   compiled when a rule in `.debt_ceiling.exs` is on a source module of the project's own (one in `lib/`
@@ -40,7 +30,13 @@ defmodule DebtCeiling.CLI do
     :ok
   end
 
+  # Literal `source:` values first (no evaluation); a config that names none that way (it may
+  # build its rules from another file) is evaluated, and the sources it resolves to are asked.
   defp own_sources?(root) do
+    literal_own_source?(root) or resolved_own_source?(root)
+  end
+
+  defp literal_own_source?(root) do
     with {:ok, text} <- File.read(Path.join(root, ".debt_ceiling.exs")),
          {:ok, ast} <- Code.string_to_quoted(text) do
       {_ast, own?} =
@@ -55,12 +51,35 @@ defmodule DebtCeiling.CLI do
     end
   end
 
-  defp builtin_source?({:__aliases__, _, parts}) when is_list(parts) do
-    parts = with [:"Elixir" | rest] <- parts, do: rest
-    Enum.all?(parts, &is_atom/1) and Module.concat(parts) in @builtin_sources
+  # A source module that is not loaded (a fresh checkout) or is one of the project's own (the loaded
+  # code may be stale). One of a dependency, whose code is there, needs nothing from the project.
+  defp resolved_own_source?(root) do
+    case Config.own_source_modules(root) do
+      {:ok, modules} -> Enum.any?(modules, &project_module?/1)
+      :error -> false
+    end
   end
 
-  defp builtin_source?(value), do: value in @builtin_sources
+  defp project_module?(module) do
+    case :code.which(module) do
+      path when is_list(path) ->
+        app = path |> Path.dirname() |> Path.dirname() |> Path.basename()
+        not Enum.any?(Mix.Project.deps_paths(), fn {dep, _} -> Atom.to_string(dep) == app end)
+
+      :non_existing ->
+        true
+
+      _ ->
+        false
+    end
+  end
+
+  defp builtin_source?({:__aliases__, _, parts}) when is_list(parts) do
+    parts = with [:"Elixir" | rest] <- parts, do: rest
+    Enum.all?(parts, &is_atom/1) and Config.builtin_source?(Module.concat(parts))
+  end
+
+  defp builtin_source?(value), do: Config.builtin_source?(value)
 
   @doc "Parses `args` against `switches` (strict); a stray argument is an error."
   @spec parse!([String.t()], keyword()) :: {keyword(), []}
