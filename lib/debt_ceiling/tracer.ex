@@ -114,9 +114,10 @@ defmodule DebtCeiling.Tracer do
     with dir when is_binary(dir) <- Paths.calls_dir(),
          {:ok, rel} <- Paths.relative(file, root),
          _ = File.rm(Calls.record_path(dir, rel)),
-         :ok <- after_compile(root, dir, rel),
+         result = after_compile(root, dir, rel),
          {:ok, content} <- File.read(file) do
       %{
+        result: result,
         file: file,
         root: root,
         dir: dir,
@@ -135,38 +136,56 @@ defmodule DebtCeiling.Tracer do
   # Only the result of the whole compile says what a record is worth. One callback for each file: files
   # compile in processes of their own, which share nothing that says the first has registered. Mix runs
   # the callbacks once `compile.elixir` returns, but not when that task is run directly.
+  #
+  # The compile can be over before the file's `:stop` event has written the record, so the result is kept
+  # where that event finds it: whichever comes last, the callback or the record, settles it.
   defp after_compile(root, dir, rel) do
+    result = :atomics.new(1, [])
+
     if Paths.mix_project?() do
-      Mix.Task.Compiler.after_compiler(:elixir, fn result ->
+      Mix.Task.Compiler.after_compiler(:elixir, fn compiled ->
+        :atomics.put(result, 1, result(compiled))
         settle(result, root, dir, rel)
-        result
+        compiled
       end)
     end
 
-    :ok
+    result
   end
 
-  # Nothing was compiled: the callback is left from a compile that did not run it.
-  defp settle({:noop, _diagnostics}, _root, _dir, _rel), do: :ok
+  @not_known 0
+  @failed 1
+  @succeeded 2
+
+  # With `:noop` nothing was compiled: the callback is left from a compile that did not run it.
+  #
+  # With `--warnings-as-errors`, Elixir 1.18 and later save the compile, so that the next one has nothing
+  # to do, and then return an error with nothing but warnings. Its records are as good as any.
+  defp result({:noop, _diagnostics}), do: @not_known
+  defp result({:ok, _diagnostics}), do: @succeeded
+
+  defp result({:error, diagnostics}) do
+    if diagnostics != [] and Enum.all?(diagnostics, &(&1.severity != :error)),
+      do: @succeeded,
+      else: @failed
+  end
 
   # A failed compile may have expanded a macro that is not there any more, and Mix does not always
   # compile the file again (1.17 and 1.18 do not when the cause is put back with its old mtime), so its
   # records go, complete or not. In one that succeeded, the file rescued the failure of its module.
   defp settle(result, root, dir, rel) do
-    if failed?(result) do
-      Calls.delete(dir, [rel])
-    else
-      with {%{^rel => record}, [{^rel, :incomplete}]} <- Calls.load(root, [rel], dir),
-           do: Calls.write(dir, %{record | complete: :rescued})
+    case :atomics.get(result, 1) do
+      @not_known ->
+        :ok
+
+      @failed ->
+        Calls.delete(dir, [rel])
+
+      @succeeded ->
+        with {%{^rel => record}, [{^rel, :incomplete}]} <- Calls.load(root, [rel], dir),
+             do: Calls.write(dir, %{record | complete: :rescued})
     end
   end
-
-  # With `--warnings-as-errors`, Elixir 1.18 and later save the compile, so that the next one has nothing
-  # to do, and then return an error with nothing but warnings. Its records are as good as any.
-  defp failed?({:error, diagnostics}),
-    do: diagnostics == [] or Enum.any?(diagnostics, &(&1.severity == :error))
-
-  defp failed?(_result), do: false
 
   defp stop(nil, _rest), do: :ok
 
@@ -206,6 +225,8 @@ defmodule DebtCeiling.Tracer do
       calls: calls(state.events),
       errors: Enum.reverse(state.errors)
     })
+
+    settle(state.result, state.root, state.dir, state.rel)
   end
 
   defp stack, do: Process.get(@stack, [])

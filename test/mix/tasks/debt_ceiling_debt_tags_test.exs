@@ -438,6 +438,41 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert rows(dir) == ctx.rows
     end
 
+    # The parallel compiler can be done before the file's `:stop` event, which writes the record.
+    test "written after the compile has ended get its result too", ctx do
+      slow = """
+      defmodule Slow do
+        def trace(:stop, %{file: file}) do
+          if Path.basename(file) == "rescued.ex", do: Process.sleep(150)
+          :ok
+        end
+
+        def trace(_event, _env), do: :ok
+      end
+
+      """
+
+      mix_exs = String.replace(mix_exs(:shop), "tracers: [", "tracers: [Slow, ")
+
+      write(ctx.tmp_dir, %{
+        "mix.exs" => slow <> mix_exs,
+        "lib/rescued.ex" => """
+        try do
+          defmodule Shop.Broken do
+            def price(x), do: Shop.Pricing.round(x)
+            raise "no"
+          end
+        rescue
+          _ -> :ok
+        end
+        """
+      })
+
+      assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
+      assert compiles(output) == 1
+      assert rows(ctx.tmp_dir)[["lib/rescued.ex", "Shop.Broken.price/1", @round]] == 1
+    end
+
     # This can fail only on Elixir 1.17 and 1.18, where Mix does not compile the files again.
     test "of a failed compile are gone, also those that look complete", ctx do
       dir = ctx.tmp_dir
