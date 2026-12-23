@@ -32,7 +32,8 @@ defmodule DebtCeiling.Format.JSONTest do
         new_rules: [:n],
         removed_rules: [],
         changed_rules: [:c],
-        missing_base_baselines: [:m]
+        missing_base_baselines: [:m],
+        changed_settings: [:deadlines]
       },
       notes: ["hi"],
       outcomes: [
@@ -77,7 +78,8 @@ defmodule DebtCeiling.Format.JSONTest do
              "new_rules" => ["n"],
              "removed_rules" => [],
              "changed_rules" => ["c"],
-             "missing_base_baselines" => ["m"]
+             "missing_base_baselines" => ["m"],
+             "changed_settings" => ["deadlines"]
            }
 
     assert d["written"] == [

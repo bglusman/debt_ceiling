@@ -70,7 +70,8 @@ defmodule DebtCeiling.Format.Terminal do
     new_rules: "New rules",
     removed_rules: "Removed rules",
     changed_rules: "Changed rules",
-    missing_base_baselines: "Rules with no baseline on the base branch"
+    missing_base_baselines: "Rules with no baseline on the base branch",
+    changed_settings: "Changed settings (they apply to the rules on debt tags)"
   ]
 
   defp lifecycle(lifecycle) do

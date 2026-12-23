@@ -14,6 +14,10 @@ defmodule DebtCeiling.Format.JSON do
   entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
   against the base branch, otherwise the committed row.
 
+  `lifecycle` lists rule names as `new_rules`, `removed_rules`, `changed_rules` and `missing_base_baselines`,
+  and `changed_settings`: the top-level `"strict"`, `"deadlines"` and `"debt_tags"` that differ from the base
+  side's, which also puts the rules on debt tags in `changed_rules`.
+
   `today` is the date the run took for today. `overdue` is the report's (see `DebtCeiling.Report`): each
   entry is `{"tag", "tag_file", "tag_line", "until", "days", "reason", "call_sites", "files", "on_due"}`,
   with every file. It is empty, too, when the calls were not counted: no rule on `:debt_tags` ran, or that
@@ -80,9 +84,12 @@ defmodule DebtCeiling.Format.JSON do
   end
 
   defp lifecycle(lifecycle) do
-    Map.new([:new_rules, :removed_rules, :changed_rules, :missing_base_baselines], fn key ->
-      {to_string(key), lifecycle |> Map.get(key, []) |> Enum.map(&to_string/1)}
-    end)
+    Map.new(
+      [:new_rules, :removed_rules, :changed_rules, :missing_base_baselines, :changed_settings],
+      fn key ->
+        {to_string(key), lifecycle |> Map.get(key, []) |> Enum.map(&to_string/1)}
+      end
+    )
   end
 
   defp base(nil), do: nil

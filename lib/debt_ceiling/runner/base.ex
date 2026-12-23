@@ -82,10 +82,17 @@ defmodule DebtCeiling.Runner.Base do
           new_rules: [atom()],
           removed_rules: [atom()],
           changed_rules: [atom()],
-          missing_base_baselines: [atom()]
+          missing_base_baselines: [atom()],
+          changed_settings: [atom()]
         }
   def lifecycle(nil, _config, _rules, _totals),
-    do: %{new_rules: [], removed_rules: [], changed_rules: [], missing_base_baselines: []}
+    do: %{
+      new_rules: [],
+      removed_rules: [],
+      changed_rules: [],
+      missing_base_baselines: [],
+      changed_settings: []
+    }
 
   def lifecycle(%__MODULE__{} = base, %Config{} = config, rules, totals) do
     new = for r <- rules, absent_on_base?(base, r) or totals[r.name] == :missing, do: r.name
@@ -93,7 +100,13 @@ defmodule DebtCeiling.Runner.Base do
 
     case base.config do
       :unknown ->
-        %{new_rules: new, removed_rules: [], changed_rules: [], missing_base_baselines: missing}
+        %{
+          new_rules: new,
+          removed_rules: [],
+          changed_rules: [],
+          missing_base_baselines: missing,
+          changed_settings: []
+        }
 
       %{rules: base_rules} = base_config ->
         head_names = MapSet.new(config.rules, & &1.name)
@@ -102,6 +115,7 @@ defmodule DebtCeiling.Runner.Base do
         %{
           new_rules: new,
           missing_base_baselines: missing,
+          changed_settings: BaseConfig.changed_settings(base_config, config),
           removed_rules:
             for({name, _, _} <- base_rules, not MapSet.member?(head_names, name), do: name),
           changed_rules:
