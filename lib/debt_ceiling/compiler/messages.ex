@@ -176,7 +176,12 @@ defmodule DebtCeiling.Compiler.Messages do
   # module of the app has docs.
   @spec no_docs(atom() | String.t(), [module(), ...] | :all) :: Message.t()
   def no_docs(app, :all),
-    do: problem("docs are disabled for #{app}; debt tags cannot be read", :error)
+    do:
+      problem(
+        "docs are disabled for #{app}; debt tags cannot be read. Turn docs on in its elixirc_options " <>
+          "for this environment, or comment out the :debt_tags rule in .debt_ceiling.exs",
+        :error
+      )
 
   def no_docs(app, modules) do
     problem(
@@ -193,8 +198,9 @@ defmodule DebtCeiling.Compiler.Messages do
   def no_package_docs(package, modules) do
     problem(
       "docs are missing for #{some(Enum.map(modules, &inspect/1))} in #{package}; debt tags cannot be " <>
-        "read, and the baseline has some of #{package}'s. Compile it with docs (mix deps.compile " <>
-        "#{package} --force), or tag the code in debt_tags: in .debt_ceiling.exs",
+        "read, and the baseline has some of #{package}'s. With docs: false in its own mix.exs, tag the " <>
+        "code in debt_tags: in .debt_ceiling.exs, a function with default arguments at each arity. " <>
+        "Without that, run mix deps.compile #{package} --force",
       :error
     )
   end

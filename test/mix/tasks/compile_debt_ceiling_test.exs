@@ -287,7 +287,9 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
   end
 
   describe "a project compiled without docs" do
-    @no_docs "debt: docs are disabled for shop; debt tags cannot be read"
+    @no_docs "debt: docs are disabled for shop; debt tags cannot be read. Turn docs on in its " <>
+               "elixirc_options for this environment, or comment out the :debt_tags rule in " <>
+               ".debt_ceiling.exs"
 
     test "is told once per compile when a rule counts debt tags, and does not fail", %{
       tmp_dir: dir

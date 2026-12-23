@@ -195,13 +195,18 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
     assert text ==
              "debt: docs are missing for Old.Client in old; debt tags cannot be read, and the baseline " <>
-               "has some of old's. Compile it with docs (mix deps.compile old --force), or tag the code " <>
-               "in debt_tags: in .debt_ceiling.exs"
+               "has some of old's. With docs: false in its own mix.exs, tag the code in debt_tags: in " <>
+               ".debt_ceiling.exs, a function with default arguments at each arity. Without that, run " <>
+               "mix deps.compile old --force"
   end
 
   test "no_docs/2" do
     assert %{severity: :error, text: text} = Messages.no_docs(:my_app, :all)
-    assert text == "debt: docs are disabled for my_app; debt tags cannot be read"
+
+    assert text ==
+             "debt: docs are disabled for my_app; debt tags cannot be read. Turn docs on in its " <>
+               "elixirc_options for this environment, or comment out the :debt_tags rule in " <>
+               ".debt_ceiling.exs"
 
     assert Messages.no_docs(:my_app, [MyApp.A, MyApp.B]).text ==
              "debt: docs are missing for MyApp.A, MyApp.B in my_app; debt tags cannot be read. " <>

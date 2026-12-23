@@ -327,8 +327,9 @@ def compute(product, market), do: ...
 `@moduledoc debt: [...]` tags a module, and `debt_tags:` in `.debt_ceiling.exs` tags code the project
 cannot edit, such as `debt_tags: [{HTTPoison, reason: "use Req"}]`. When both tag the same function or
 module, the config's tag is used. A function with default arguments is one function with one ceiling:
-with `def compute(a, b \\ 1)`, calls of `compute/1` and `compute/2` both count for `compute/2`, and a
-config tag may name either.
+with `def compute(a, b \\ 1)`, calls of `compute/1` and `compute/2` both count for `compute/2`. A config
+tag may name either, but that is read from the docs: tag each arity of a function in Elixir itself or in a
+package [compiled without docs](#warnings).
 
 ### Setup
 
@@ -455,6 +456,11 @@ but fails nothing for it, even if a tag is strict and warnings are errors. In `m
 error of the `:debt_tags` rule until the docs are back: exit 1 for a `:hard` rule (the default), and the
 baseline stays as it is. If you have a baseline but no such rule, `mix debt_ceiling` checks nothing there,
 and the compiler's line is all you get.
+
+The same goes for a package compiled without docs, once the baseline has a tag of it. If the package itself
+sets `docs: false`, tag its code in `debt_tags:`. Before that, a report only notes that its tags cannot be
+read, if you call it. A tag in `debt_tags:` on one arity of its function gets a note with the function's
+other arities, and fails the rule when the ceiling would fall while calls of those are not counted.
 
 In an umbrella a ceiling is one total over all apps, so a new call may stay undecided, and fail nothing,
 until a later app is compiled: compile from the umbrella's root to have every call decided. From an app's

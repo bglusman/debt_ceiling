@@ -16,15 +16,16 @@ defmodule DebtCeiling.Compiler.AppTags do
   #
   # Modules of the project (the app and the umbrella's other apps it calls) without docs are an error:
   # their tags would read as none, and their calls as zero. Those of an undeclared app are a warning, as
-  # an error would stop the compile that brings the docs.
+  # an error would stop the compile that brings the docs. `unread` are the packages' modules, called or
+  # tagged by the config, whose docs are missing without being an error, each with its package.
   @spec read(App.t(), [Tag.t()], [Calls.t()], [String.t()]) ::
-          {:ok, Join.tags(), %{String.t() => {String.t(), String.t()}}, [Message.t()]}
+          {:ok, %{tags: Join.tags(), unread: [{module(), String.t()}]}}
           | {:error, [Message.t(), ...]}
   def read(app, config_tags, records, baseline_tags) do
-    with {:ok, tags, late, no_docs, messages} <-
-           read_all(app, config_tags, records, baseline_tags) do
+    with {:ok, %{no_docs: no_docs} = read} <-
+           read_docs(app, config_tags, records, baseline_tags) do
       case no_docs |> Enum.map(&elem(&1, 1)) |> Enum.split_with(&(&1.severity == :error)) do
-        {[], warnings} -> {:ok, tags, late, warnings ++ messages}
+        {[], _warnings} -> {:ok, Map.take(read, [:tags, :unread])}
         {errors, warnings} -> {:error, errors ++ warnings}
       end
     end
@@ -60,6 +61,11 @@ defmodule DebtCeiling.Compiler.AppTags do
            [Message.t()]}
           | {:error, [Message.t(), ...]}
   def read_all(app, config_tags, records, baseline_tags) do
+    with {:ok, read} <- read_docs(app, config_tags, records, baseline_tags),
+         do: {:ok, read.tags, read.late, read.no_docs, read.messages}
+  end
+
+  defp read_docs(app, config_tags, records, baseline_tags) do
     own = App.modules(app)
     named = callee_modules(records) ++ Enum.map(config_tags, &module(&1.target))
     deps = app |> App.dep_modules(named -- Enum.map(own, &elem(&1, 0))) |> one_each()
@@ -69,10 +75,18 @@ defmodule DebtCeiling.Compiler.AppTags do
          {:ok, tags} <- Join.tags(index, config_tags) do
       undeclared = App.undeclared(app)
       missing = MapSet.new(index.no_docs)
-      expected = baseline_tags -- Enum.map(config_tags, &Join.callee_name(&1.target))
+      expected = Enum.reject(baseline_tags, &covered?(&1, config_tags))
       no_docs = no_docs(app, own, deps, undeclared, missing) ++ lost(app, deps, missing, expected)
       late = late(app, tags, for({module, _, dep} <- deps, dep in undeclared, do: {module, dep}))
-      {:ok, tags, late, no_docs, tag_problems(app, index.tags, own)}
+
+      {:ok,
+       %{
+         tags: tags,
+         late: late,
+         no_docs: no_docs,
+         messages: tag_problems(app, index.tags, own),
+         unread: unread(app, deps, missing)
+       }}
     else
       {:error, message} -> {:error, [Messages.problem(message)]}
     end
@@ -133,6 +147,21 @@ defmodule DebtCeiling.Compiler.AppTags do
       end
 
     own_messages ++ sibling_messages
+  end
+
+  defp unread(app, deps, no_docs) do
+    siblings = App.siblings(app)
+
+    for {module, _beam, dep} <- deps,
+        dep not in siblings and module in no_docs and elixir?(module),
+        do: {module, dep}
+  end
+
+  # Whether the config tags what a tag's name says, or its whole module.
+  defp covered?(name, config_tags) do
+    Enum.any?(config_tags, fn %{target: target} ->
+      Join.callee_name(target) == name or (is_atom(target) and of?(name, target))
+    end)
   end
 
   # The packages without docs that have some of the `expected` tags.

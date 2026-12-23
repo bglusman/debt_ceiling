@@ -18,12 +18,16 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
           records: [Calls.t()],
           tags: Join.tags(),
           own: MapSet.t(module()),
-          notes: [String.t()]
+          notes: [String.t()],
+          unread: [{module(), String.t()}],
+          other_arities: [{Tag.target(), [Tag.target(), ...], String.t()}]
         }
 
   @named_files 3
 
   @doc false
+  # `unread` and `other_arities` are of packages without docs (`AppTags.read/4`,
+  # `ConfigTags.other_arities/3`).
   # `own` are the modules of the project itself, as opposed to its dependencies'. `glob` is for the
   # files the source reads: the compile may just have generated some.
   @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()} | Build.failure()
@@ -184,9 +188,13 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
         calling = records |> Map.take(files[app.name]) |> Map.values()
 
         case AppTags.read(app, config.debt_tags, calling, baseline_tags) do
-          {:ok, tags, _late, _messages} ->
+          {:ok, %{tags: tags, unread: unread}} ->
             own = Enum.map(App.modules(app), &elem(&1, 0))
-            {:ok, %{tags: tags, own: own, missing: ConfigTags.missing(app, config.debt_tags)}}
+            others = ConfigTags.other_arities(app, config.debt_tags, unread)
+            missing = ConfigTags.missing(app, config.debt_tags)
+
+            {:ok,
+             %{tags: tags, own: own, missing: missing, unread: unread, other_arities: others}}
 
           {:error, messages} ->
             {:error, Enum.map_join(messages, "; ", &message/1)}
@@ -202,7 +210,9 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
          tags:
            Enum.reduce(apps, %{}, &Map.merge(&2, &1.tags, fn _, a, b -> whole_function(a, b) end)),
          own: MapSet.new(Enum.flat_map(apps, & &1.own)),
-         notes: Enum.map(missing, &ConfigTags.text/1)
+         notes: Enum.map(missing, &ConfigTags.text/1),
+         unread: apps |> Enum.flat_map(& &1.unread) |> Enum.uniq(),
+         other_arities: apps |> Enum.flat_map(& &1.other_arities) |> Enum.uniq()
        }}
     end
   end

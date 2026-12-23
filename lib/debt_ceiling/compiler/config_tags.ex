@@ -20,16 +20,48 @@ defmodule DebtCeiling.Compiler.ConfigTags do
     beams = deps |> Enum.reverse() |> Map.new(fn {module, beam, _dep} -> {module, beam} end)
     beams = Map.merge(beams, own)
 
-    exports =
-      for module <- modules -- skipped,
-          exports = exports(beams[module] || :code.which(module)),
-          into: %{},
-          do: {module, exports}
+    exports = exports_of(modules -- skipped, beams)
 
     for %{target: {module, name, arity}} = tag <- tags,
         exported = exports[module],
         not exported?(exported, Atom.to_string(name), arity),
         do: tag
+  end
+
+  @doc false
+  # The functions of `unread` (modules of packages without docs, each with its package) that `tags` name
+  # at some of the arities they are exported with, and the others: only docs would tell whether those are
+  # the same function, with default arguments.
+  @spec other_arities(App.t(), [Tag.t()], [{module(), String.t()}]) ::
+          [{Tag.target(), [Tag.target(), ...], String.t()}]
+  def other_arities(%App{} = app, tags, unread) do
+    packages = Map.new(unread)
+    tagged = for %Tag{target: {_, _, _} = target} <- tags, do: target
+    whole = for %Tag{target: module} when is_atom(module) <- tags, do: module
+    modules = for {module, _, _} <- tagged, is_map_key(packages, module), uniq: true, do: module
+    deps = app |> App.dep_modules(modules) |> Enum.reverse()
+    beams = Map.new(deps, fn {module, beam, _dep} -> {module, beam} end)
+    exports = exports_of(modules -- whole, beams)
+
+    for {module, name, arity} = target <- tagged,
+        exported = exports[module],
+        exported?(exported, Atom.to_string(name), arity),
+        others =
+          for(
+            other <- 0..255,
+            {module, name, other} not in tagged,
+            exported?(exported, Atom.to_string(name), other),
+            do: {module, name, other}
+          ),
+        others != [],
+        do: {target, others, packages[module]}
+  end
+
+  defp exports_of(modules, beams) do
+    for module <- modules,
+        exports = exports(beams[module] || :code.which(module)),
+        into: %{},
+        do: {module, exports}
   end
 
   # Read from the file: loading a module can run its code.

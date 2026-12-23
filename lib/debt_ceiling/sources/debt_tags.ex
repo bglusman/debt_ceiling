@@ -43,13 +43,16 @@ defmodule DebtCeiling.Sources.DebtTags do
   say), the project is compiled once more with `--force`, at most once in a run. The rule fails if that
   does not help, or if an app with counted files does not have the tracer. It fails too if tags cannot be
   read because code was compiled without docs: the project's own, or that of a dependency of which the
-  baseline has a tag. If the project does not compile, the run fails whatever the rule's tier.
+  baseline has a tag. Other calls of a dependency without docs only get a note, as whether it has tags is
+  not known. Nor are its default arguments: a tag in `debt_tags:` is then of the arity it names alone. A
+  note names the function's other arities, and the rule fails if a ceiling would fall while calls of those
+  are not counted. If the project does not compile, the run fails whatever the rule's tier.
   """
 
   @behaviour DebtCeiling.Source
 
   alias DebtCeiling.{Context, Files, Finding, Join}
-  alias DebtCeiling.Sources.DebtTags.Project
+  alias DebtCeiling.Sources.DebtTags.{Project, Unread}
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Tags.Tag
 
@@ -117,9 +120,10 @@ defmodule DebtCeiling.Sources.DebtTags do
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts),
          :ok <- check_scripts(ctx),
-         {:ok, %{records: records, tags: tags, own: own, notes: notes}} <-
-           Project.read(ctx, file_glob(opts)) do
-      sites = Join.call_sites(records, tags, opts)
+         {:ok, %{records: records, tags: tags, own: own, notes: notes} = read} <-
+           Project.read(ctx, file_glob(opts)),
+         sites = Join.call_sites(records, tags, opts),
+         {:ok, unread} <- Unread.check(ctx, read, sites, opts) do
       called = MapSet.new(sites, & &1.callee_tag.target)
 
       declared =
@@ -132,7 +136,7 @@ defmodule DebtCeiling.Sources.DebtTags do
        Enum.map(sites, &call(&1, ctx.rule.name)) ++
          (declared
           |> Enum.map(&tag(&1, ctx.rule.name, ctx.root))
-          |> Enum.sort_by(& &1.key)), notes ++ skipped_scripts(ctx)}
+          |> Enum.sort_by(& &1.key)), notes ++ unread ++ skipped_scripts(ctx)}
     end
   end
 

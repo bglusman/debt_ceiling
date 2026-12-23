@@ -806,7 +806,10 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
 
     # Nothing of vault is there yet when attic is checked, so vault says it.
-    disabled = "debt: docs are disabled for vault; debt tags cannot be read"
+    disabled =
+      "debt: docs are disabled for vault; debt tags cannot be read. Turn docs on in its " <>
+        "elixirc_options for this environment, or comment out the :debt_tags rule in .debt_ceiling.exs"
+
     assert {0, [^disabled, "debt: 1 known call site" <> _], _} = compile(dir)
     assert {0, [@missing], _} = compile(dir)
 
@@ -884,7 +887,10 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     no_docs = mix_exs(:back, @shared, ", docs: false")
     umbrella(dir, %{"apps/back/mix.exs" => no_docs, ".debt_ceiling.exs" => @rule})
 
-    disabled = "debt: docs are disabled for back; debt tags cannot be read"
+    disabled =
+      "debt: docs are disabled for back; debt tags cannot be read. Turn docs on in its " <>
+        "elixirc_options for this environment, or comment out the :debt_tags rule in .debt_ceiling.exs"
+
     assert {0, [^disabled], _} = compile(dir)
     assert {0, [^disabled], _} = compile(dir)
 
