@@ -29,7 +29,8 @@ defmodule DebtCeiling.Runner.LedgerBase do
   @doc false
   @spec compiled_message(Rule.t()) :: String.t()
   def compiled_message(%Rule{name: name}),
-    do: "#{name}: compiled ledger sources are not supported in 0.1.0"
+    do:
+      "#{name}: compiled ledger sources are not supported: a source that needs compiled code has no ledger"
 
   @doc false
   # The base findings of each ledger rule that can run (by name), and notes for the report. `context`

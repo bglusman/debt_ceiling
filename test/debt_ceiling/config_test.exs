@@ -253,6 +253,52 @@ defmodule DebtCeiling.ConfigTest do
     assert msg =~ "expected {:ok, opts} or {:error, message}"
   end
 
+  describe "a source's config-time callbacks" do
+    defp with_callback(callback, action, dir) do
+      for callback <- [:default_policy, :option_keys, :policies, :validate_opts],
+          do: Process.delete({DebtCeiling.TestCallbackSource, callback})
+
+      Process.put({DebtCeiling.TestCallbackSource, callback}, action)
+      Config.from_keyword([rules: [r: [source: DebtCeiling.TestCallbackSource]]], dir)
+    end
+
+    test "that raise, throw or exit are an error naming the module, never a crash", %{
+      tmp_dir: dir
+    } do
+      for callback <- [:default_policy, :option_keys, :policies, :validate_opts],
+          action <- [:raise, :throw, :exit] do
+        assert {:error, message} = with_callback(callback, action, dir)
+
+        assert message =~ "rule :r: DebtCeiling.TestCallbackSource.#{callback}/",
+               "#{callback} #{action}: #{message}"
+
+        assert message =~ ~r/(raised|failed)/, message
+      end
+    end
+
+    test "that return junk are an error naming the module and what was expected", %{tmp_dir: dir} do
+      for {callback, junk, expected} <- [
+            {:option_keys, :bad, "a list of atoms"},
+            {:option_keys, ["pattern"], "a list of atoms"},
+            {:option_keys, [:a | :b], "a list of atoms"},
+            {:default_policy, :nope, "one of [:ceiling, :ledger, :signal]"},
+            {:default_policy, "ceiling", "one of [:ceiling, :ledger, :signal]"}
+          ] do
+        assert {:error, message} = with_callback(callback, {:return, junk}, dir)
+
+        assert message ==
+                 "rule :r: DebtCeiling.TestCallbackSource.#{callback}/0 returned #{inspect(junk)}; " <>
+                   "expected #{expected}",
+               message
+      end
+    end
+
+    test "that work are used", %{tmp_dir: dir} do
+      assert {:ok, %Config{rules: [%Rule{policy: :ceiling}]}} =
+               with_callback(:option_keys, {:return, [:x]}, dir)
+    end
+  end
+
   test "a rule set to false is dropped", %{tmp_dir: dir} do
     rules = [keep: [source: TestSource], gone: false]
     assert {:ok, %Config{rules: [%Rule{name: :keep}]}} = Config.from_keyword([rules: rules], dir)

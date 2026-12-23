@@ -322,6 +322,14 @@ defmodule DebtCeiling.Format.JSONTest do
 
     assert rule["reasons"] == ["rise", "overdue", "violation"]
     assert [%{"violation" => true, "scope" => "Foo.bar"}] = rule["findings"]
+
+    # A function name that is no identifier is quoted, as Elixir writes it.
+    odd = finding("lib/a.ex", scope: {Foo, :"odd name", 1})
+
+    [rule] =
+      decode(%Report{root: "/p", mode: :local, outcomes: [%{o | findings: [odd]}]})["rules"]
+
+    assert [%{"scope" => ~s(Foo."odd name"/1)}] = rule["findings"]
   end
 
   test "a grouped ceiling's groups, with a group the base lacks as base: \"missing\"" do

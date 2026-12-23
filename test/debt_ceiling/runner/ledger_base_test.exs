@@ -616,7 +616,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
       for {rule, status} <- [chard: :fail, cadv: :review] do
         assert %Outcome{status: ^status, error: error, findings: []} = outcome(report, rule)
-        assert error == "#{rule}: compiled ledger sources are not supported in 0.1.0"
+
+        assert error ==
+                 "#{rule}: compiled ledger sources are not supported: a source that needs compiled code has no ledger"
       end
     end
 

@@ -390,8 +390,7 @@ defmodule DebtCeiling.RunnerTest do
       config(repo, a: [])
 
       assert {:error, message} = Runner.run(repo, rules: [:a, :nope])
-      assert message =~ ":nope"
-      assert message =~ ":a"
+      assert message == "unknown rule nope; configured rules: a"
     end
 
     test "today defaults to the current date and can be set", %{repo: repo} do

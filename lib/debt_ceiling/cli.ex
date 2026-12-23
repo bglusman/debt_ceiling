@@ -82,8 +82,7 @@ defmodule DebtCeiling.CLI do
         {opts, positional}
 
       {_opts, _args, invalid} ->
-        names = Enum.map_join(invalid, ", ", fn {name, _} -> name end)
-        fail!("invalid switch #{names}; #{valid_switches(switches)}")
+        fail!(invalid_switches(invalid, switches))
     end
   end
 
@@ -110,10 +109,10 @@ defmodule DebtCeiling.CLI do
 
       unknown ->
         fail!(
-          "unknown rule #{Enum.map_join(unknown, ", ", &":#{&1}")}; configured rules: " <>
+          "unknown rule #{Enum.join(unknown, ", ")}; configured rules: " <>
             if(known == %{},
               do: "(none)",
-              else: known |> Map.keys() |> Enum.sort() |> Enum.map_join(", ", &":#{&1}")
+              else: known |> Map.keys() |> Enum.sort() |> Enum.join(", ")
             )
         )
     end
@@ -227,6 +226,32 @@ defmodule DebtCeiling.CLI do
   def fail!(message) do
     Mix.shell().error(message)
     exit({:shutdown, 1})
+  end
+
+  # A switch of the task that has no value, or one it cannot take, is not the same as one it has not got.
+  defp invalid_switches(invalid, switches) do
+    known = Map.new(switches, fn {name, type} -> {to_string(name), type} end)
+
+    problems =
+      for {name, value} <- invalid do
+        key = name |> String.trim_leading("-") |> String.replace("-", "_")
+
+        case Map.fetch(known, key) do
+          {:ok, type} when type in [:boolean, :count] ->
+            "#{name} takes no value, got: #{inspect(value)}"
+
+          {:ok, _type} when is_nil(value) ->
+            "#{name} needs a value"
+
+          {:ok, _type} ->
+            "#{name} cannot take #{inspect(value)}"
+
+          :error ->
+            "unknown switch #{name}"
+        end
+      end
+
+    Enum.join(problems, "; ") <> "; #{valid_switches(switches)}"
   end
 
   defp valid_switches(switches),

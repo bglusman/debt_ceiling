@@ -303,7 +303,7 @@ side (and fails a hard rule). An overdue debt tag never fails an update.
 ### `mix debt_ceiling.report`
 
 ```
-mix debt_ceiling.report [--format terminal|json] [--base REF] [--out PATH]
+mix debt_ceiling.report [--format terminal|json] [--base REF] [--rule NAME]... [--today YYYY-MM-DD] [--out PATH]
 ```
 
 Renders the report without writing any baseline, and exits 0 whatever it finds (gate with

@@ -378,7 +378,7 @@ defmodule DebtCeiling.Config do
          :ok <- check_keyword(spec, what),
          :ok <- check_duplicate_keys(spec, what),
          {:ok, source} <- resolve_source(name, spec),
-         source_keys = source_option_keys(source),
+         {:ok, source_keys} <- source_option_keys(name, source),
          {:ok, policy} <- policy(name, source, spec),
          :ok <- check_rule_keys(spec, name, policy, source_keys),
          {:ok, tier} <- tier(name, policy, spec),
@@ -482,13 +482,68 @@ defmodule DebtCeiling.Config do
     end
   end
 
-  defp source_option_keys(source) do
-    if function_exported?(source, :option_keys, 0), do: source.option_keys(), else: []
+  # A source's callback that raises, throws or exits is an error naming the rule and the callback, not a
+  # crash of whatever loads the config (the compiler included).
+  defp callback(name, source, {fun, arity} = callback, args) do
+    if function_exported?(source, fun, arity) do
+      {:ok, apply(source, fun, args)}
+    else
+      {:ok, :undefined}
+    end
+  rescue
+    e ->
+      {:error,
+       "rule #{inspect(name)}: #{callback_name(source, callback)} raised: #{Exception.message(e)}"}
+  catch
+    kind, value ->
+      {:error,
+       "rule #{inspect(name)}: #{callback_name(source, callback)} failed: " <>
+         Exception.format_banner(kind, value)}
+  end
+
+  defp callback_name(source, {fun, arity}), do: "#{inspect(source)}.#{fun}/#{arity}"
+
+  defp source_option_keys(name, source) do
+    case callback(name, source, {:option_keys, 0}, []) do
+      {:ok, :undefined} ->
+        {:ok, []}
+
+      {:ok, keys} ->
+        if is_list(keys) and not List.improper?(keys) and Enum.all?(keys, &is_atom/1),
+          do: {:ok, keys},
+          else:
+            {:error,
+             "rule #{inspect(name)}: #{callback_name(source, {:option_keys, 0})} returned " <>
+               "#{inspect(keys)}; expected a list of atoms"}
+
+      error ->
+        error
+    end
   end
 
   defp policy(name, source, spec) do
-    default = if function_exported?(source, :default_policy, 0), do: source.default_policy()
+    with {:ok, default} <- default_policy(name, source), do: policy(name, source, spec, default)
+  end
 
+  defp default_policy(name, source) do
+    case callback(name, source, {:default_policy, 0}, []) do
+      {:ok, :undefined} ->
+        {:ok, nil}
+
+      {:ok, policy} when policy in @policies ->
+        {:ok, policy}
+
+      {:ok, other} ->
+        {:error,
+         "rule #{inspect(name)}: #{callback_name(source, {:default_policy, 0})} returned " <>
+           "#{inspect(other)}; expected one of #{inspect(@policies)}"}
+
+      error ->
+        error
+    end
+  end
+
+  defp policy(name, source, spec, default) do
     case Keyword.get(spec, :policy, default) do
       p when p in @policies ->
         supported_policy(name, source, p)
@@ -503,9 +558,19 @@ defmodule DebtCeiling.Config do
   end
 
   defp supported_policy(name, source, policy) do
-    supported =
-      if function_exported?(source, :policies, 0), do: source.policies(), else: @policies
+    with {:ok, supported} <- supported_policies(name, source) do
+      supported_policy(name, source, policy, supported)
+    end
+  end
 
+  defp supported_policies(name, source) do
+    case callback(name, source, {:policies, 0}, []) do
+      {:ok, :undefined} -> {:ok, @policies}
+      other -> other
+    end
+  end
+
+  defp supported_policy(name, source, policy, supported) do
     cond do
       not policies?(supported) ->
         {:error,
@@ -556,21 +621,23 @@ defmodule DebtCeiling.Config do
   end
 
   defp validate_opts(name, source, opts) do
-    if function_exported?(source, :validate_opts, 1) do
-      case source.validate_opts(opts) do
-        {:ok, validated} when is_list(validated) ->
-          {:ok, validated}
+    case callback(name, source, {:validate_opts, 1}, [opts]) do
+      {:ok, :undefined} ->
+        {:ok, opts}
 
-        {:error, message} when is_binary(message) ->
-          {:error, "rule #{inspect(name)}: #{message}"}
+      {:ok, {:ok, validated}} when is_list(validated) ->
+        {:ok, validated}
 
-        other ->
-          {:error,
-           "rule #{inspect(name)}: #{inspect(source)}.validate_opts/1 returned #{inspect(other)}; " <>
-             "expected {:ok, opts} or {:error, message}"}
-      end
-    else
-      {:ok, opts}
+      {:ok, {:error, message}} when is_binary(message) ->
+        {:error, "rule #{inspect(name)}: #{message}"}
+
+      {:ok, other} ->
+        {:error,
+         "rule #{inspect(name)}: #{inspect(source)}.validate_opts/1 returned #{inspect(other)}; " <>
+           "expected {:ok, opts} or {:error, message}"}
+
+      error ->
+        error
     end
   end
 end

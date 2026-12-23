@@ -219,8 +219,8 @@ defmodule DebtCeiling.Runner do
 
       unknown ->
         {:error,
-         "unknown rule #{Enum.map_join(unknown, ", ", &inspect/1)}; configured rules: " <>
-           if(known == [], do: "(none)", else: Enum.map_join(known, ", ", &inspect/1))}
+         "unknown rule #{Enum.map_join(unknown, ", ", &to_string/1)}; configured rules: " <>
+           if(known == [], do: "(none)", else: Enum.map_join(known, ", ", &to_string/1))}
     end
   end
 
