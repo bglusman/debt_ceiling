@@ -70,20 +70,51 @@ if Code.ensure_loaded?(Igniter) do
     alias DebtCeiling.Git
     alias DebtCeiling.Install.{MixExs, Versions}
 
+    @envs [:dev, :test]
     @config ".debt_ceiling.exs"
     @baselines ".debt_ceiling"
     @workflow ".github/workflows/debt_ceiling.yml"
     @check ~s(mix debt_ceiling --check --base "origin/<base branch>")
 
+    # `dep_opts` and not `only`, which Igniter (0.9.0 too) would write first: a list as a dependency's
+    # first option gets no brackets, and `mix.exs` does not parse.
     @impl Igniter.Mix.Task
-    def info(_argv, _composing_task) do
+    def info(argv, _composing_task) do
       %Igniter.Mix.Task.Info{
         group: :debt_ceiling,
         example: "mix igniter.install debt_ceiling",
-        only: [:dev, :test],
-        dep_opts: [runtime: false],
+        dep_opts: dep_opts(argv, Mix.Project.config()[:deps] || [], committed_mix_exs()),
         schema: [ci: :boolean]
       }
+    end
+
+    @doc false
+    # The options to give the dependency: not those it has already in `deps`, nor `only:` when the user
+    # said `--only`. With `--yes`, Igniter has by now replaced a dependency that was there by one without
+    # options, so its environments are read from the committed `mix.exs`: narrower ones could break a
+    # build that uses another.
+    @spec dep_opts([String.t()], [tuple()], String.t()) :: keyword()
+    def dep_opts(argv, deps, committed) do
+      only? = Enum.any?(argv, &(&1 == "--only" or String.starts_with?(&1, "--only=")))
+      given = if only?, do: [:only], else: []
+      dep = found(MixExs.dep(committed))
+      only = if dep, do: dep.envs, else: @envs
+      Keyword.drop([runtime: false, only: only], given ++ own_options(deps))
+    end
+
+    defp committed_mix_exs do
+      case Git.show(File.cwd!(), "HEAD", "mix.exs") do
+        {:ok, text} -> text
+        _ -> ""
+      end
+    end
+
+    defp own_options(deps) do
+      case List.keyfind(deps, :debt_ceiling, 0) do
+        {_name, _requirement, options} -> Keyword.keys(options)
+        {_name, [_ | _] = options} -> Keyword.keys(options)
+        _ -> []
+      end
     end
 
     # `mix igniter.install` can remove Igniter again when it is done, and this stays compiled as it is.
@@ -115,7 +146,7 @@ if Code.ensure_loaded?(Igniter) do
     defp install(igniter, root) do
       {igniter, apps} = apps(igniter, root)
       dep = Enum.find_value([root | Map.values(apps)], &found(MixExs.dep(&1)))
-      envs = if dep, do: dep.envs, else: [:dev, :test]
+      envs = if dep, do: dep.envs, else: @envs
 
       igniter
       |> config()

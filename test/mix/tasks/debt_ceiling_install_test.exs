@@ -4,6 +4,7 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
   import Igniter.Test
 
   alias DebtCeiling.{Config, Runner}
+  alias Mix.Tasks.DebtCeiling.Install
 
   @workflow ".github/workflows/debt_ceiling.yml"
   @compilers "if(Mix.env() in [:dev, :test], do: [:debt_ceiling], else: [])"
@@ -85,10 +86,63 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
     """
   end
 
-  test "is a dev and test dependency that is not started" do
-    info = Mix.Tasks.DebtCeiling.Install.info([], nil)
-    assert info.only == [:dev, :test]
-    assert info.dep_opts == [runtime: false]
+  describe "the dependency" do
+    # As `mix igniter.install` does with what `info/2` says.
+    defp with_options(dep, argv \\ []) do
+      mix_exs = String.replace(mix_exs(""), ~r/\{:debt_ceiling, .*\}/, dep)
+      igniter = test_project(files: %{"mix.exs" => mix_exs})
+      # `only:` would be written first, which breaks `mix.exs`.
+      assert %{only: nil, dep_opts: options} = Install.info(argv, "igniter.install")
+
+      options
+      |> Enum.reduce(igniter, fn {key, value}, igniter ->
+        Igniter.Project.Deps.set_dep_option(igniter, :debt_ceiling, key, value)
+      end)
+      |> flat("mix.exs")
+    end
+
+    test "is for dev and test, and is not started" do
+      assert with_options(~s({:debt_ceiling, "~> 0.1"})) =~
+               ~s({:debt_ceiling, "~> 0.1", runtime: false, only: [:dev, :test]})
+
+      assert with_options(~s({:debt_ceiling, path: "../dc"})) =~
+               ~s({:debt_ceiling, path: "../dc", runtime: false, only: [:dev, :test]})
+    end
+
+    test "is for the environments of --only" do
+      for argv <- [["--only", "dev"], ["--yes", "--only=dev"]] do
+        assert with_options(~s({:debt_ceiling, "~> 0.1", only: [:dev]}), argv) =~
+                 ~s({:debt_ceiling, "~> 0.1", only: [:dev], runtime: false})
+      end
+    end
+
+    test "keeps the options the project's own has" do
+      for {deps, options} <- [
+            {[], [runtime: false, only: [:dev, :test]]},
+            {[{:other, "~> 1.0", only: :dev}], [runtime: false, only: [:dev, :test]]},
+            {[{:debt_ceiling, "~> 0.1"}], [runtime: false, only: [:dev, :test]]},
+            {[{:debt_ceiling, "~> 0.1", only: :dev}], [runtime: false]},
+            {[{:debt_ceiling, path: "../dc", only: [:dev, :test, :ci]}], [runtime: false]},
+            {[{:debt_ceiling, "~> 0.1", only: :dev, runtime: false}], []}
+          ] do
+        assert Install.dep_opts([], deps, "") == options
+      end
+    end
+
+    # With `--yes` Igniter replaces the project's own by `{:debt_ceiling, "~> 0.1"}` before it asks.
+    test "gets back the environments it has in the committed mix.exs" do
+      replaced = [{:debt_ceiling, "~> 0.1"}]
+
+      for {only, envs} <- [
+            {"only: :dev", [:dev]},
+            {"only: [:dev, :test, :ci]", [:dev, :test, :ci]},
+            {"override: true", [:dev, :test]}
+          ] do
+        committed = String.replace(mix_exs(""), "only: [:dev, :test]", only)
+        assert Install.dep_opts([], replaced, committed) == [runtime: false, only: envs]
+        assert Install.dep_opts(["--only", "dev"], replaced, committed) == [runtime: false]
+      end
+    end
   end
 
   describe "a new project" do
