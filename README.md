@@ -43,12 +43,15 @@ This needs [Igniter](https://hexdocs.pm/igniter): if you do not have it, run
   leftover `IO.inspect` and `dbg`, TODOs);
 - the compiler and tracer for [debt tags](#debt-tags-in-progress), next to the compilers and tracers your
   `mix.exs` has (in an umbrella, each app's);
-- `.github/workflows/debt_ceiling.yml`, which checks pull requests and pushes to `main` or `master`, if the project has a `.github`
-  directory (`--ci` writes it anyway, `--no-ci` does not).
+- `.github/workflows/debt_ceiling.yml`, which checks pull requests and pushes to `main` or `master`, if
+  the project has a `.github` directory (`--ci` writes it anyway, `--no-ci` does not).
 
 Then it counts today's debt into `.debt_ceiling/`. Commit all of it. It leaves an existing config or
 workflow alone, and a second run changes nothing. In an umbrella, run it at the root. `--dry-run` and
 `--yes` are Igniter's; see `mix help debt_ceiling.install`.
+
+If `mix deps.compile` then fails on `Mix.Tasks.PhoenixLiveView.Upgrade`, which can follow any
+`mix igniter.install` in a Phoenix project, run `mix deps.compile phoenix_live_view --force` once.
 
 By hand: add the dependency, write a [config](#configuration-debt_ceilingexs), run `mix debt_ceiling` and
 commit what it writes.
