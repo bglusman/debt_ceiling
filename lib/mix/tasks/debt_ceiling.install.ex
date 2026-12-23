@@ -18,6 +18,10 @@ defmodule Mix.Tasks.DebtCeiling.Install.Docs do
     `mix archive.install hex igniter_new`, or add
     `{:igniter, "~> 0.6 and >= 0.6.11", only: [:dev, :test]}` to the project's dependencies.
 
+    A dependency that is there already keeps its `only:`. With `--yes`, that needs a committed `mix.exs`, as
+    Igniter replaces the dependency first; an `only:` that calls a function or reads an attribute is left
+    as it is.
+
     It shows the changes and asks before it writes them:
 
       * `.debt_ceiling.exs`, with a few rules to start from, unless there is one;
