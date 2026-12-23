@@ -174,8 +174,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
       for {tag, status, problems} <- [
             {~s(untill: "2020-01-31", on_due: :fail), 1,
-             "unknown key :untill; on_due does nothing without until"},
-            {"on_due: :fail", 1, "on_due does nothing without until"},
+             "unknown key :untill; on_due needs an until; with on_due: :fail, mix debt_ceiling fails"},
+            {"on_due: :fail", 1,
+             "on_due needs an until; with on_due: :fail, mix debt_ceiling fails until they are fixed"},
             {"until: ~D[2020-01-31], ondue: :fail", 0, "unknown key :ondue"}
           ] do
         write(dir, %{"lib/pricing.ex" => due(tag)})

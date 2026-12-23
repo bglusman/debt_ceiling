@@ -90,7 +90,7 @@ defmodule DebtCeiling.Tags do
   @not_keyword "debt tag must be a keyword list"
   @bad_until "until must be a Date"
   @bad_on_due "on_due must be :warn or :fail"
-  @no_until "on_due does nothing without until"
+  @no_until "on_due needs an until"
   @deadline_problems [
     @not_keyword,
     @bad_until,
