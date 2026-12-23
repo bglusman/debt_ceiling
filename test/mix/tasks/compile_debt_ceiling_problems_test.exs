@@ -2,6 +2,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
   # What makes the compiler fail a build, the problems it reports, and what it gives Mix and editors.
   use DebtCeiling.Test.CompilerCase, async: true
 
+  alias DebtCeiling.Calls
+
   describe "failing a compile" do
     test "a strict tag's new call fails it with --warnings-as-errors only", %{tmp_dir: dir} do
       shop(dir, %{"lib/pricing.ex" => strict(@pricing), "lib/orders.ex" => with_new_call()})
@@ -174,6 +176,9 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       assert output =~ "severity warning\n"
       assert output =~ "manifest _build/dev/debt_ceiling/apps/shop.manifest true\n"
 
+      # A record that this version cannot read goes too.
+      other = Calls.record_path(Path.join(dir, "_build/dev/debt_ceiling/calls"), "lib/other.ex")
+      File.write!(other, :erlang.term_to_binary({:debt_ceiling_calls, 1, "0.0.0-other", :any}))
       assert {_, 0} = mix(dir, ["clean"])
       assert Path.wildcard(Path.join(dir, "_build/dev/debt_ceiling/**/*.*")) == []
       assert {0, [_, "debt: 1 known" <> _], _} = compile(dir)

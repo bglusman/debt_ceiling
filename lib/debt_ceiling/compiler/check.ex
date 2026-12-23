@@ -92,7 +92,7 @@ defmodule DebtCeiling.Compiler.Check do
         judged = judge(context, tags)
 
         messages =
-          unrecorded(stale) ++
+          unrecorded(stale, outlines) ++
             dropped(stale, outlines) ++
             tag_messages ++
             missing_functions(app, config, called) ++
@@ -193,11 +193,18 @@ defmodule DebtCeiling.Compiler.Check do
 
   # An incomplete record is of a compile that succeeded, or this compiler would not run: the file rescued
   # the failure of its module, though the record does not say so yet.
-  defp unrecorded(stale) do
-    case for {file, reason} <- stale, reason in [:missing, :outdated], do: file do
-      [] -> []
-      files -> [Messages.unrecorded(Enum.sort(files))]
-    end
+  # An outdated record that is not among the outlines is of another version of this package.
+  defp unrecorded(stale, outlines) do
+    {other_version, files} =
+      for({file, reason} <- stale, reason in [:missing, :outdated], do: {file, reason})
+      |> Enum.split_with(fn {file, reason} ->
+        reason == :outdated and not is_map_key(outlines, file)
+      end)
+
+    if(other_version == [], do: [], else: [Messages.other_version(length(other_version))]) ++
+      if files == [],
+        do: [],
+        else: [Messages.unrecorded(Enum.sort(Enum.map(files, &elem(&1, 0))))]
   end
 
   defp dropped(stale, outlines) do

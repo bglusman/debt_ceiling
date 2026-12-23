@@ -188,6 +188,17 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   @doc false
+  # After an upgrade of this package Mix compiles nothing of the project again, so this is said on each
+  # compile until someone does. `mix debt_ceiling` does it too, but in the environment it runs in.
+  @spec other_version(pos_integer()) :: Message.t()
+  def other_version(count) do
+    problem(
+      "the calls in #{count(count, "file")} are not counted, as another version of debt_ceiling " <>
+        "recorded them. Run mix compile --force once in this environment."
+    )
+  end
+
+  @doc false
   # Files the tracer failed on, with what went wrong.
   @spec dropped([{String.t(), [String.t(), ...]}, ...]) :: Message.t()
   def dropped([{_file, [error | _]} | _] = files) do
