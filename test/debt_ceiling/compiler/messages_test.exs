@@ -65,6 +65,32 @@ defmodule DebtCeiling.Compiler.MessagesTest do
       end
     end
 
+    test "an allow_rise that covers the rule's new total says the rise is allowed, up to `to`" do
+      allow = %{to: 24, reason: "tenant migration"}
+
+      within = %{@rule | tier: :hard} |> Map.merge(%{allow: allow, total: 24})
+
+      assert text(new(tag(instead: nil)), within) =~
+               "This raises its ceiling 14 -> 15; CI allows the rise, as the total stays within the 24 that allow_rise allows."
+
+      refute text(new(tag(instead: nil)), within) =~ "refuses"
+
+      assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15}), within) =~
+               "14 -> 15 or more; CI allows the rise up to 24 (allow_rise), if the total stays there."
+
+      # Above it, nothing is allowed.
+      above = %{within | total: 25}
+
+      assert text(new(tag(instead: nil)), above) =~
+               "14 -> 15; CI refuses the rise: the total would be 25, above the 24 that allow_rise allows."
+
+      refute text(new(tag(instead: nil)), above) =~ "CI allows"
+
+      # Without a total (an older caller) or an allowance, as before.
+      assert text(new(tag(instead: nil)), %{@rule | tier: :hard}) =~
+               "14 -> 15; CI refuses the rise."
+    end
+
     test "a moved call says that the ceiling holds" do
       assert text(new(tag(), verdict: :holds)) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).

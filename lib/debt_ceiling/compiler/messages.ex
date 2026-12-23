@@ -9,8 +9,17 @@ defmodule DebtCeiling.Compiler.Messages do
 
   import DebtCeiling.Words, only: [count: 2, one_line: 1, some: 1]
 
-  @typedoc "The debt rule's name and tier; the tier is nil when the config has no such rule."
-  @type rule :: %{name: atom(), tier: DebtCeiling.Rule.tier() | nil}
+  @typedoc """
+  The debt rule's name and tier; the tier is nil when the config has no such rule. `allow` is its
+  `allow_rise:` (a hard rule's), and `total` what the rule's total would be with the new calls, which
+  `allow` is compared with.
+  """
+  @type rule :: %{
+          required(:name) => atom(),
+          required(:tier) => DebtCeiling.Rule.tier() | nil,
+          optional(:allow) => %{to: pos_integer(), reason: String.t()} | nil,
+          optional(:total) => non_neg_integer()
+        }
 
   @doc false
   # A call of tagged code that is not in the baseline. `fails?` makes it an error.
@@ -43,10 +52,10 @@ defmodule DebtCeiling.Compiler.Messages do
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
       {:rises, total} ->
-        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule, false)}#{assumed(new)}"
 
       {:rises_at_least, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule, true)}#{assumed(new)}"
 
       :holds ->
         "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}." <>
@@ -72,8 +81,20 @@ defmodule DebtCeiling.Compiler.Messages do
       "#{files} not compiled in this environment."
   end
 
-  defp refused(%{tier: :hard}), do: "; CI refuses the rise."
-  defp refused(_rule), do: "."
+  # A hard rule's rise is refused by CI, unless the rule's `allow_rise:` covers the rule's new total.
+  # `at_least?`: the total may be higher than said.
+  defp refused(%{tier: :hard, allow: %{to: to}, total: total}, at_least?) when total <= to do
+    if at_least?,
+      do: "; CI allows the rise up to #{to} (allow_rise), if the total stays there.",
+      else: "; CI allows the rise, as the total stays within the #{to} that allow_rise allows."
+  end
+
+  defp refused(%{tier: :hard, allow: %{to: to}, total: total}, _at_least?),
+    do:
+      "; CI refuses the rise: the total would be #{total}, above the #{to} that allow_rise allows."
+
+  defp refused(%{tier: :hard}, _at_least?), do: "; CI refuses the rise."
+  defp refused(_rule, _at_least?), do: "."
 
   defp baseline(rule), do: Baseline.relative_path(rule.name)
 

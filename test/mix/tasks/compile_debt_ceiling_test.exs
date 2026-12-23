@@ -49,6 +49,35 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       assert {0, ["debt: 1 known call site" <> _], _} = compile(dir)
     end
 
+    test "a hard rule's allow_rise: is said when it covers the new total, and not above it", %{
+      tmp_dir: dir
+    } do
+      rule = fn to ->
+        String.replace(
+          @hard_rule,
+          "policy: :ceiling]",
+          ~s(policy: :ceiling, allow_rise: [to: #{to}, reason: "tenant migration"]])
+        )
+      end
+
+      shop(dir, %{".debt_ceiling.exs" => rule.(2), "lib/orders.ex" => with_new_call()})
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}], :owed)
+
+      assert {0, [line, _], _} = compile(dir)
+
+      assert line =~
+               "This raises its ceiling 1 -> 2; CI allows the rise, as the total stays within the 2 that"
+
+      refute line =~ "refuses"
+
+      # One more than `to`.
+      write(dir, %{".debt_ceiling.exs" => rule.(1)})
+      assert {0, [line], _} = compile(dir)
+
+      assert line =~
+               "This raises its ceiling 1 -> 2; CI refuses the rise: the total would be 2, above the 1 that allow_rise allows."
+    end
+
     test "a compile one of the package's tasks started leaves the report to say it", %{
       tmp_dir: dir
     } do

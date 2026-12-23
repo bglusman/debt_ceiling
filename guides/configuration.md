@@ -136,7 +136,9 @@ Keys every rule takes:
 
 Ledger rules also take `scope:` and `count_changed:` (see [Policies](#policies)); other policies refuse
 them. A ceiling rule can take `group_by:`, a key column number, so that each value of that column gets its
-own ceiling. It is experimental: the debt tag rule uses it, and it may change.
+own ceiling. It is experimental: the debt tag rule uses it, and it may change. A hard ceiling rule can also
+take `allow_rise: [to: 24, reason: "..."]` for a rise that the team agreed to (see
+[When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise)); any other rule refuses it.
 
 ### Pattern rules
 
@@ -262,8 +264,8 @@ does not compile fails the run whatever the tier. A baseline with merge conflict
 does not parse, fails its rule whatever the tier, and so does an overdue debt tag with
 [`on_due: :fail`](debt-tags.md#deadlines).
 
-To land a rise that the team agreed to, see
-[When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise).
+To land a rise that the team agreed to without loosening a hard rule for good, give it an `allow_rise:`;
+see [When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise).
 
 ## Baseline files
 

@@ -33,7 +33,8 @@ defmodule DebtCeiling.Format.JSONTest do
         removed_rules: [],
         changed_rules: [:c],
         missing_base_baselines: [:m],
-        changed_settings: [:deadlines]
+        changed_settings: [:deadlines],
+        raised_allowances: [:r]
       },
       notes: ["hi"],
       outcomes: [
@@ -79,7 +80,8 @@ defmodule DebtCeiling.Format.JSONTest do
              "removed_rules" => [],
              "changed_rules" => ["c"],
              "missing_base_baselines" => ["m"],
-             "changed_settings" => ["deadlines"]
+             "changed_settings" => ["deadlines"],
+             "raised_allowances" => ["r"]
            }
 
     assert d["written"] == [
@@ -92,7 +94,7 @@ defmodule DebtCeiling.Format.JSONTest do
     [ledger, ceiling] = d["rules"]
 
     assert Map.keys(ledger) |> Enum.sort() ==
-             ~w(base_total baseline_total error findings groups name notes policy reasons rose status tier total violation)
+             ~w(allow_rise base_total baseline_total error findings groups name notes policy reasons rose status tier total violation)
 
     assert ledger["name"] == "r"
     assert ledger["policy"] == "ledger"
@@ -140,6 +142,24 @@ defmodule DebtCeiling.Format.JSONTest do
     report = decode(%Report{root: "/p", mode: :check, outcomes: [outcome]})
     assert [%{"findings" => findings, "total" => 42}] = report["rules"]
     assert Enum.map(findings, & &1["count"]) == [42, 0]
+  end
+
+  test "a rule's allow_rise is reported with whether it was used" do
+    outcome = fn allow ->
+      %Outcome{rule: :r, policy: :ceiling, tier: :hard, status: :review, allow_rise: allow}
+    end
+
+    allow = %{to: 24, reason: "tenant migration", applied: true}
+
+    for {given, expected} <- [
+          {nil, nil},
+          {allow, %{"to" => 24, "reason" => "tenant migration", "applied" => true}},
+          {%{allow | applied: false},
+           %{"to" => 24, "reason" => "tenant migration", "applied" => false}}
+        ] do
+      report = decode(%Report{root: "/p", mode: :check, outcomes: [outcome.(given)]})
+      assert [%{"allow_rise" => ^expected}] = report["rules"]
+    end
   end
 
   test "an atom key and a string key of the same name are both kept" do

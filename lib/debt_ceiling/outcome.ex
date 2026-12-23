@@ -37,6 +37,10 @@ defmodule DebtCeiling.Outcome do
   Such a rule's `violation` is true when any group rose, and its `rose` lists only the rows of the
   groups that rose, each against the base branch's row when its group rose there.
 
+  `allow_rise` is nil unless the rule sets `allow_rise:` (a hard ceiling rule). A rise against the base
+  branch is then a `:review` instead of a `:fail`, with a note, when the rule's total is at most `to`; it
+  says whether that happened in `applied`. A rise over the committed baseline is never allowed.
+
   For a ledger rule, `new`, `changed` and `resolved` split the findings against the base side:
   `changed` lists the findings present on both sides whose `data` differs (they are also in `new`
   when the rule sets `count_changed: true`).
@@ -61,6 +65,7 @@ defmodule DebtCeiling.Outcome do
     changed: [],
     resolved: [],
     groups: [],
+    allow_rise: nil,
     notes: [],
     group_notes: [],
     reasons: []
@@ -69,6 +74,12 @@ defmodule DebtCeiling.Outcome do
   @type reason :: :rise | :uncommitted_fall | :no_baseline | :overdue | :error | :violation
 
   @reasons [:rise, :uncommitted_fall, :no_baseline, :overdue, :error, :violation]
+
+  @typedoc """
+  A hard rule's `allow_rise:`: `applied` is true when it turned a rise against the base branch into a
+  `:review`.
+  """
+  @type allow_rise :: %{to: pos_integer(), reason: String.t(), applied: boolean()}
 
   @type group :: %{
           group: String.t(),
@@ -93,6 +104,7 @@ defmodule DebtCeiling.Outcome do
           changed: [Finding.t()],
           resolved: [Finding.t()],
           groups: [group()],
+          allow_rise: allow_rise() | nil,
           notes: [String.t()],
           group_notes: [String.t()],
           error: String.t() | nil,

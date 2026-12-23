@@ -15,6 +15,14 @@
 - Upgrading from alpha.1: the `(tag)` rows of an alpha.1 file say 1, and are taken as 0 on both sides of a
   comparison, so a new call in the same pull request as the upgrade is a rise. The file itself falls by one per
   tag: `mix debt_ceiling --check` says "uncommitted fall" until `mix debt_ceiling` writes it again.
+- `allow_rise: [to: 24, reason: "..."]` on a hard ceiling rule lands an agreed rise without loosening the rule
+  for good: against the base branch, a rise with the rule's total at most `to` is a `REVIEW` instead of a
+  `FAIL`, with a note, and above `to` it fails and says by how much. It excuses nothing else (not a rise over
+  the committed baseline, an uncommitted fall, a missing baseline, an error or an overdue tag), and any
+  other rule refuses it in the config. Under `--base` the report lists a rule whose `allow_rise:` is new or
+  higher (`lifecycle.raised_allowances` in JSON), and says when the base branch's total has reached `to`.
+  The compiler's line for a new call says that CI allows the rise when it is within `to`. JSON rules have
+  `allow_rise` (`to`, `reason`, `applied`), and `mix debt_ceiling.explain` shows it.
 
 ## 0.1.0-alpha.1 (2026-12-23)
 

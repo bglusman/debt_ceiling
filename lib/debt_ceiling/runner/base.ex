@@ -83,7 +83,8 @@ defmodule DebtCeiling.Runner.Base do
           removed_rules: [atom()],
           changed_rules: [atom()],
           missing_base_baselines: [atom()],
-          changed_settings: [atom()]
+          changed_settings: [atom()],
+          raised_allowances: [atom()]
         }
   def lifecycle(nil, _config, _rules, _totals),
     do: %{
@@ -91,7 +92,8 @@ defmodule DebtCeiling.Runner.Base do
       removed_rules: [],
       changed_rules: [],
       missing_base_baselines: [],
-      changed_settings: []
+      changed_settings: [],
+      raised_allowances: []
     }
 
   def lifecycle(%__MODULE__{} = base, %Config{} = config, rules, totals) do
@@ -105,7 +107,8 @@ defmodule DebtCeiling.Runner.Base do
           removed_rules: [],
           changed_rules: [],
           missing_base_baselines: missing,
-          changed_settings: []
+          changed_settings: [],
+          raised_allowances: []
         }
 
       %{rules: base_rules} = base_config ->
@@ -116,6 +119,7 @@ defmodule DebtCeiling.Runner.Base do
           new_rules: new,
           missing_base_baselines: missing,
           changed_settings: BaseConfig.changed_settings(base_config, config),
+          raised_allowances: BaseConfig.raised_allowances(base_config, config),
           removed_rules:
             for({name, _, _} <- base_rules, not MapSet.member?(head_names, name), do: name),
           changed_rules:

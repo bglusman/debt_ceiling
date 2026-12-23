@@ -57,7 +57,11 @@ defmodule DebtCeiling.Config do
     debt_tags: DebtCeiling.Sources.DebtTags
   }
   # Options a policy reads from the rule, accepted whatever the source declares.
-  @policy_keys %{ceiling: [:group_by], ledger: [:scope, :count_changed], signal: []}
+  @policy_keys %{
+    ceiling: [:group_by, :allow_rise],
+    ledger: [:scope, :count_changed],
+    signal: []
+  }
   @all_policy_keys @policy_keys |> Map.values() |> Enum.concat()
   # A rule name becomes a file name under `.debt_ceiling/` and a git pathspec.
   @rule_name ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/
@@ -518,6 +522,7 @@ defmodule DebtCeiling.Config do
          {:ok, policy} <- policy(name, source, spec),
          :ok <- check_rule_keys(spec, name, policy, source_keys),
          {:ok, tier} <- tier(name, policy, spec),
+         :ok <- check_allow_rise(name, tier, spec),
          {:ok, paths} <- optional_string_list(name, spec, :paths, nil),
          :ok <- check_inside(paths || [], :paths, what),
          {:ok, exclude} <- optional_string_list(name, spec, :exclude, []),
@@ -561,6 +566,11 @@ defmodule DebtCeiling.Config do
       nil ->
         check_keys(spec, known, "rule #{inspect(name)}")
 
+      :allow_rise ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise applies to ceiling rules only; a #{policy} rule has no " <>
+           "ceiling, so there is no rise to allow"}
+
       key ->
         owner = Enum.find_value(@policy_keys, fn {p, keys} -> if key in keys, do: p end)
 
@@ -584,6 +594,10 @@ defmodule DebtCeiling.Config do
       {:count_changed, other} ->
         {:error, "rule #{inspect(name)}: count_changed must be a boolean, got: #{inspect(other)}"}
 
+      {:allow_rise, _} ->
+        # Needs the tier, so `check_allow_rise/3` has it.
+        nil
+
       {:group_by, column} when is_integer(column) and column >= 0 ->
         nil
 
@@ -592,6 +606,68 @@ defmodule DebtCeiling.Config do
          "rule #{inspect(name)}: group_by must be a non-negative integer (a key column index), " <>
            "got: #{inspect(other)}"}
     end)
+  end
+
+  # `allow_rise: [to: 24, reason: "..."]` lets a rise of a hard ceiling rule against the base branch through
+  # as a review, up to a total of `to`. A rule whose rise is never refused has nothing to allow.
+  defp check_allow_rise(name, tier, spec) do
+    case Keyword.fetch(spec, :allow_rise) do
+      :error ->
+        :ok
+
+      {:ok, _allow} when tier != :hard ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise is for hard rules only: a rise of a #{inspect(tier)} rule " <>
+           "is never refused, so there is nothing to allow"}
+
+      {:ok, allow} ->
+        check_allowance(name, allow)
+    end
+  end
+
+  defp check_allowance(name, allow) do
+    what = "rule #{inspect(name)} allow_rise"
+
+    if Keyword.keyword?(allow) and allow != [] do
+      with :ok <- check_duplicate_keys(allow, what),
+           :ok <- check_keys(allow, [:to, :reason], what),
+           :ok <- required_key(name, allow, :to),
+           :ok <- required_key(name, allow, :reason) do
+        allowance_values(name, allow)
+      end
+    else
+      if allow == [],
+        do: {:error, "rule #{inspect(name)}: allow_rise needs reason: and to:, missing to:"},
+        else:
+          {:error,
+           "rule #{inspect(name)}: allow_rise must be a keyword list with to: and reason:, " <>
+             "got: #{inspect(allow)}"}
+    end
+  end
+
+  defp required_key(name, allow, key) do
+    if Keyword.has_key?(allow, key),
+      do: :ok,
+      else: {:error, "rule #{inspect(name)}: allow_rise needs reason: and to:, missing #{key}:"}
+  end
+
+  defp allowance_values(name, allow) do
+    to = Keyword.fetch!(allow, :to)
+    reason = Keyword.fetch!(allow, :reason)
+
+    cond do
+      not (is_integer(to) and to > 0) ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise to: must be a positive integer, got: #{inspect(to)}"}
+
+      not (is_binary(reason) and String.trim(reason) != "") ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise reason: must be a non-blank string, got: " <>
+           inspect(reason)}
+
+      true ->
+        :ok
+    end
   end
 
   defp inferred_source(spec) do

@@ -49,12 +49,29 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
       "  message: #{rule.opts[:message] || "(none)"}",
       "  source: #{inspect(rule.source)}",
       "  policy: #{rule.policy}",
-      "  tier: #{rule.tier}",
+      "  tier: #{rule.tier}"
+    ]
+    |> Enum.concat(allowance(rule))
+    |> Enum.concat([
       "  paths: #{list(rule.paths || config.paths)}",
       "  exclude: #{list(config.exclude ++ rule.exclude)}"
-    ]
+    ])
     |> Enum.concat(source_explanation(rule))
     |> Enum.join("\n")
+  end
+
+  # A rise against the base branch is a review up to this total, which a reviewer should know of.
+  defp allowance(%Rule{} = rule) do
+    case DebtCeiling.Policy.Ceiling.allowance(rule) do
+      nil ->
+        []
+
+      %{to: to, reason: reason} ->
+        [
+          "  allow_rise: a rise against the base branch is reviewed, not refused, up to a total of " <>
+            "#{to}: #{DebtCeiling.Words.one_line(reason)}"
+        ]
+    end
   end
 
   defp list([]), do: "(none)"

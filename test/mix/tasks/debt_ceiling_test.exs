@@ -430,6 +430,20 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert out =~ "paths:"
     end
 
+    test "says what a rule's allow_rise: allows", %{repo: repo} do
+      allow = [to: 24, reason: "tenant migration,\n paid back in January"]
+      rules = [todo: [source: :regex, regex: "TODO", allow_rise: allow]]
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
+
+      assert ("  allow_rise: a rise against the base branch is reviewed, not refused, up to a total " <>
+                "of 24: tenant migration, paid back in January") in String.split(
+               text(lines),
+               "\n"
+             )
+    end
+
     test "a rule with no paths says (none)", %{repo: repo} do
       rules = [todo: [source: :regex, regex: "TODO", paths: []]]
       GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))

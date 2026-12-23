@@ -8,6 +8,11 @@ defmodule DebtCeiling.Policy.Ceiling do
   # With `group_by: column`, each value of that key column is a group with its own total, judged the
   # same way on both sides: a call moved from one group to another is a rise, a move within a group is
   # not.
+  #
+  # A hard rule with `allow_rise: [to: n, reason: r]` makes a rise against the base branch a `:review`
+  # instead of a `:fail` when the rule's total is at most `n`. It excuses nothing else: not a rise over the
+  # committed baseline (which `mix debt_ceiling.update` and a commit take care of), and not what other
+  # parts of a run fail for.
 
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier
@@ -36,6 +41,10 @@ defmodule DebtCeiling.Policy.Ceiling do
   new rule), `:missing_baseline` when the base branch configures the rule but has no baseline for it,
   or `nil` when no base was consulted. A violation is `:fail` for a hard rule,
   `:review` for a reviewed rule and `:pass` with a note for an advisory rule.
+
+  A hard rule's `allow_rise:` (see `allowance/1`) turns a rise against the base branch into a `:review` when
+  the rule's total is at most its `to`, with a note; above it the rise fails, and the note says by how
+  much. A base total already at `to` or more adds a note that the allowance can be deleted.
 
   `rose` names the keys whose count exceeds the base branch's row when the total rose against the base
   branch (and its rows are known), and otherwise the keys whose count exceeds the committed row.
@@ -100,11 +109,15 @@ defmodule DebtCeiling.Policy.Ceiling do
 
     {base_total, base_rose, base_notes, base_violation?} = judge_base(base, counted, total)
 
+    {status, allow_notes, allow_rise} =
+      judge_allowance(rule, committed_violation?, base_violation?, base_total, total)
+
     %Outcome{
       rule: rule.name,
       policy: rule.policy,
       tier: rule.tier,
-      status: Tier.status(rule.tier, committed_violation? or base_violation?),
+      status: status,
+      allow_rise: allow_rise,
       total: total,
       baseline_total: committed_total,
       base_total: base_total,
@@ -112,9 +125,76 @@ defmodule DebtCeiling.Policy.Ceiling do
       violation: committed_violation? or base_violation?,
       reasons: if(committed_violation? or base_violation?, do: [:rise], else: []),
       findings: findings,
-      notes: committed_notes ++ base_notes
+      notes: committed_notes ++ base_notes ++ allow_notes
     }
   end
+
+  @doc false
+  # The rule's `allow_rise:` as `%{to: n, reason: r}`; nil without one, and for a rule that is not hard
+  # (the config refuses it there, as a rise of such a rule is never refused).
+  @spec allowance(Rule.t()) :: %{to: pos_integer(), reason: String.t()} | nil
+  def allowance(%Rule{tier: :hard, opts: opts}) do
+    with allow when is_list(allow) <- Keyword.get(opts, :allow_rise),
+         {:ok, to} <- Keyword.fetch(allow, :to),
+         {:ok, reason} <- Keyword.fetch(allow, :reason) do
+      %{to: to, reason: reason}
+    else
+      _ -> nil
+    end
+  end
+
+  def allowance(%Rule{}), do: nil
+
+  # The status, the notes and the report of the allowance. Only a rise against the base branch is let
+  # through, and only when nothing else is wrong with the rule: a rise over the committed baseline fails
+  # as it always does. `allow_rise` says whether the allowance was used.
+  defp judge_allowance(rule, committed_violation?, base_violation?, base_total, total) do
+    plain = Tier.status(rule.tier, committed_violation? or base_violation?)
+
+    case allowance(rule) do
+      nil ->
+        {plain, [], nil}
+
+      %{to: to, reason: reason} = allow ->
+        stale = stale_allowance(base_total, to)
+        rise? = base_violation? and not committed_violation?
+
+        # An allowance the base branch has used up allows nothing, whatever the total is now (a call moved
+        # between groups can lower it).
+        used? = rise? and total <= to and stale == []
+
+        {status, notes} =
+          cond do
+            used? ->
+              {:review,
+               [
+                 "allow_rise: the total rose from #{base_total} to #{total} against the base branch, " <>
+                   "which is allowed up to #{to}: #{reason}"
+               ]}
+
+            rise? and total > to ->
+              {plain,
+               [
+                 "allow_rise: the total is #{total - to} above the #{to} that allow_rise allows " <>
+                   "(base #{base_total}, now #{total}): #{reason}"
+               ]}
+
+            true ->
+              {plain, []}
+          end
+
+        {status, notes ++ stale, Map.put(allow, :applied, used?)}
+    end
+  end
+
+  # An allowance the base branch has used up (or passed) allows nothing any more.
+  defp stale_allowance(base_total, to) when is_integer(base_total) and base_total >= to,
+    do: [
+      "allow_rise: the base branch's total is already #{base_total}, so allow_rise to: #{to} " <>
+        "allows nothing any more and can be deleted"
+    ]
+
+  defp stale_allowance(_base_total, _to), do: []
 
   defp judge_committed(:missing, _counted, _total), do: {nil, [], [@no_baseline_yet], false}
 
@@ -216,14 +296,19 @@ defmodule DebtCeiling.Policy.Ceiling do
 
     gone_notes = for {%{status: :gone} = g, _, _, _} <- judged, do: gone_note(g, rule.source)
 
-    violation? =
-      rule_base_violation? or Enum.any?(judged, fn {_, _, c?, b?} -> c? or b? end)
+    committed_violation? = Enum.any?(judged, fn {_, _, c?, _} -> c? end)
+    base_violation? = rule_base_violation? or Enum.any?(judged, fn {_, _, _, b?} -> b? end)
+    violation? = committed_violation? or base_violation?
+
+    {status, allow_notes, allow_rise} =
+      judge_allowance(rule, committed_violation?, base_violation?, base_total, total)
 
     %Outcome{
       rule: rule.name,
       policy: rule.policy,
       tier: rule.tier,
-      status: Tier.status(rule.tier, violation?),
+      status: status,
+      allow_rise: allow_rise,
       total: total,
       baseline_total: if(committed == :missing, do: nil, else: Baseline.total(committed)),
       base_total: base_total,
@@ -232,7 +317,9 @@ defmodule DebtCeiling.Policy.Ceiling do
       reasons: if(violation?, do: [:rise], else: []),
       findings: findings,
       groups: Enum.map(judged, &elem(&1, 0)),
-      notes: no_baseline ++ committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes,
+      notes:
+        no_baseline ++
+          committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes ++ allow_notes,
       group_notes: committed_notes ++ base_notes
     }
   end

@@ -574,6 +574,106 @@ defmodule DebtCeiling.ConfigTest do
     end
   end
 
+  describe "allow_rise:" do
+    defp hard(extra), do: [source: TestSource] ++ extra
+
+    test "a hard ceiling rule takes to: and reason:", %{tmp_dir: dir} do
+      allow = [to: 24, reason: "tenant migration, paid back in January"]
+
+      assert {:ok, %Config{rules: [r]}} =
+               Config.from_keyword([rules: [r: hard(allow_rise: allow)]], dir)
+
+      assert r.opts[:allow_rise] == allow
+      assert r.tier == :hard
+
+      # It is part of the rule's definition.
+      {:ok, %Config{rules: [plain]}} = Config.from_keyword([rules: [r: hard([])]], dir)
+      refute plain.digest == r.digest
+
+      # The debt tags source takes it too.
+      assert {:ok, %Config{rules: [_]}} =
+               Config.from_keyword(
+                 [rules: [d: [source: :debt_tags, allow_rise: allow]]],
+                 dir
+               )
+    end
+
+    test "both keys are required, and to: is a positive integer, reason: a non-blank string", %{
+      tmp_dir: dir
+    } do
+      for {bad, message} <- [
+            {[to: 24], "rule :r: allow_rise needs reason: and to:, missing reason:"},
+            {[reason: "x"], "rule :r: allow_rise needs reason: and to:, missing to:"},
+            {[], "rule :r: allow_rise needs reason: and to:, missing to:"},
+            {[to: 0, reason: "x"], "rule :r: allow_rise to: must be a positive integer, got: 0"},
+            {[to: 2.5, reason: "x"],
+             "rule :r: allow_rise to: must be a positive integer, got: 2.5"},
+            {[to: "24", reason: "x"],
+             ~s(rule :r: allow_rise to: must be a positive integer, got: "24")},
+            {[to: 24, reason: ""],
+             ~s(rule :r: allow_rise reason: must be a non-blank string, got: "")},
+            {[to: 24, reason: " \n"],
+             ~s(rule :r: allow_rise reason: must be a non-blank string, got: " \\n")},
+            {[to: 24, reason: :migration],
+             "rule :r: allow_rise reason: must be a non-blank string, got: :migration"}
+          ] do
+        assert Config.from_keyword([rules: [r: hard(allow_rise: bad)]], dir) == {:error, message}
+      end
+    end
+
+    test "other keys, duplicates and things that are no keyword list are errors", %{tmp_dir: dir} do
+      assert {:error, msg} =
+               Config.from_keyword(
+                 [rules: [r: hard(allow_rise: [to: 24, reason: "x", until: 1])]],
+                 dir
+               )
+
+      assert msg ==
+               "unknown key :until in rule :r allow_rise; known keys: :to, :reason"
+
+      assert {:error, "duplicate key :to in rule :r allow_rise"} =
+               Config.from_keyword(
+                 [rules: [r: hard(allow_rise: [to: 24, to: 25, reason: "x"])]],
+                 dir
+               )
+
+      for bad <- [24, "24", nil, [1, 2], %{to: 24}] do
+        assert {:error, msg} = Config.from_keyword([rules: [r: hard(allow_rise: bad)]], dir)
+
+        assert msg ==
+                 "rule :r: allow_rise must be a keyword list with to: and reason:, got: #{inspect(bad)}"
+      end
+    end
+
+    test "a rule whose rise is never refused has nothing to allow", %{tmp_dir: dir} do
+      allow = [to: 24, reason: "x"]
+
+      for tier <- [:reviewed, :advisory] do
+        assert {:error, msg} =
+                 Config.from_keyword([rules: [r: hard(tier: tier, allow_rise: allow)]], dir)
+
+        assert msg =~ "rule :r: allow_rise is for hard rules only"
+        assert msg =~ "never refused"
+        assert msg =~ inspect(tier)
+      end
+    end
+
+    test "a rule with no ceiling has no rise to allow", %{tmp_dir: dir} do
+      allow = [to: 24, reason: "x"]
+
+      for {policy, name} <- [{nil, "ledger"}, {:signal, "signal"}] do
+        spec =
+          [source: TestLedgerSource, allow_rise: allow] ++
+            if(policy, do: [policy: policy], else: [])
+
+        assert {:error, msg} = Config.from_keyword([rules: [r: spec]], dir)
+
+        assert msg =~ "rule :r: allow_rise applies to ceiling rules only"
+        assert msg =~ "a #{name} rule has no ceiling"
+      end
+    end
+  end
+
   describe "skip_unavailable_sources: true" do
     test "leaves out the rules whose source module is not there, and only those" do
       config = [

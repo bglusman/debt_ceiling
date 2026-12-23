@@ -100,6 +100,10 @@ A rule's `tier:` says what a violation does: `:hard` fails the run (the default 
 `:reviewed` passes but is listed as `REVIEW` for the reviewer, `:advisory` is only reported. A count that
 could not be made (an unreadable file, a missing path) is an error, never a zero.
 
+When the team agrees to a rise on a hard ceiling rule, `allow_rise: [to: 120, reason: "..."]` turns a rise
+against the base branch into `REVIEW` while the rule's total stays at or below `to`; above it, the run still
+fails. See the [CI guide](guides/ci.md).
+
 ## Guides
 
 - [Configuration](guides/configuration.md): install, config keys, pattern and regex rules, policies,

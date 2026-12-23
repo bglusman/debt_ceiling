@@ -76,7 +76,8 @@ defmodule DebtCeiling.Format.TerminalTest do
             removed_rules: [:old],
             changed_rules: [:chg],
             missing_base_baselines: [:lost],
-            changed_settings: [:deadlines, :strict]
+            changed_settings: [:deadlines, :strict],
+            raised_allowances: [:debt]
           }
         ],
         extra
@@ -99,6 +100,7 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "Changed rules: chg\n"
     assert out =~ "Rules with no baseline on the base branch: lost\n"
     assert out =~ "Changed settings (they apply to the rules on debt tags): deadlines, strict\n"
+    assert out =~ "Rules that now allow a rise (allow_rise: is new or higher): debt\n"
   end
 
   test "a lifecycle without missing base baselines renders without that line" do

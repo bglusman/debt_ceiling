@@ -136,7 +136,7 @@ refactors a team kept, and complexity scores added nothing beyond file size.
 - `--base <ref>`: compares with the base side (section 6.2, "The base side"). Ledger rules compute their
   "before" from the same commit.
 - `mix debt_ceiling.update [--rule NAME]`: rewrites baselines to the current counts, including a rise
-  (for a reviewed rule, or a hard one the owner has agreed to raise); `--base` reports any rise it wrote.
+  (for a reviewed rule, or a hard one with an `allow_rise:` that covers it); `--base` reports any rise it wrote.
   Overwrites a baseline file that holds git conflict markers without parsing it.
 - `mix debt_ceiling.report --format terminal|markdown|json [--base REF] [--out PATH]`. JSON is written only
   with `--out`, so compiler output on stdout cannot corrupt it.
@@ -188,9 +188,17 @@ same holds for debt tags (6.5): a tag absent on the base side seeds its callee's
 
 **Outcomes and exit codes.** Each rule yields `:pass`, `:review` or `:fail`. The exit code is non-zero only
 for a `:fail`: a hard violation, a hard source that failed, an overdue tag with `on_due: :fail`, or under
-`--check` an uncommitted fall. A hard rule has no per-PR override: a PR that cannot keep a hard total
-changes the rule (narrows it, adds an `exempt_marker`, moves it to reviewed) or raises the baseline with
-`update`, and either change is shown to the reviewer by `--base`.
+`--check` an uncommitted fall. A hard rule has a per-PR override of one kind only: a PR that cannot keep a
+hard total changes the rule (narrows it, adds an `exempt_marker`, moves it to reviewed) or raises the
+baseline with `update` and gives the rule an `allow_rise: [to: n, reason: r]`. Either change is shown to the
+reviewer by `--base`. Moving a rule to reviewed loosens it for good; `allow_rise:` does not: a rise against the
+base side with the rule's total at most `to` is a `:review` (a note names the base total, the new total,
+`to` and the reason), above it a `:fail` (the note says by how much), and a base total that has reached `to`
+makes the note say that the option allows nothing and can go. It is for hard ceiling rules only (a rise of
+another rule is never refused, and the others have no ceiling), and it excuses nothing but a rise against the
+base side: not a rise over the committed baseline (a plain run refuses it until `update` writes it), an
+uncommitted fall, a missing baseline, an error, or an overdue tag. Adding it or raising `to` is listed under
+`--base` as `raised_allowances`; lowering or removing it is not.
 
 ### 6.3 Sources in the first release
 

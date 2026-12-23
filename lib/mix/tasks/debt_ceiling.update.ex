@@ -7,9 +7,14 @@ defmodule Mix.Tasks.DebtCeiling.Update do
 
   A rise is for a rule with `tier: :reviewed`, where CI lists it for the reviewer. `mix debt_ceiling --check
   --base REF` in CI still refuses a rise of a `:hard` rule, whatever the committed file says: it compares the
-  count with the base branch's. To land a rise that was agreed, set the rule's `tier: :reviewed` in the same
-  pull request (the report lists a changed rule for the reviewer) and set it back in the next. For one
-  line of code, the rule's `exempt_marker:` takes it out of the count without a rise.
+  count with the base branch's. To land a rise that was agreed, give the rule an `allow_rise:` in the same
+  pull request, which lets a rise up to a total through as a review and leaves the rule hard:
+
+      config_reads: [pattern: ..., allow_rise: [to: 24, reason: "tenant migration, paid back in January"]]
+
+  The report lists a rule whose `allow_rise:` is new or higher for the reviewer. Delete it in the next pull
+  request, or when the base branch's total reaches `to`: the report says so. For one line of code, the
+  rule's `exempt_marker:` takes it out of the count without a rise.
 
       mix debt_ceiling.update [--rule NAME]... [--base REF]
 

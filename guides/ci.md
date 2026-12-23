@@ -54,7 +54,7 @@ This repository checks itself the same way: see its
 `--check` alone compares the counts with the committed baselines, which the branch itself can raise.
 `--base` also compares them with the baselines committed on the base side, so a raised baseline cannot
 hide a rise, and lists the rules that are new, removed, changed, or configured on the base side without a
-baseline there. A pull request that changes `deadlines:`, `debt_tags:` or `strict:` shows the settings
+baseline there, and those that now have an `allow_rise:` or a higher one. A pull request that changes `deadlines:`, `debt_tags:` or `strict:` shows the settings
 that changed; that informs the reviewer and never fails by itself:
 
 ```
@@ -80,9 +80,31 @@ uncommitted and untracked files.
 ## When the team agrees to a rise
 
 `--base` in CI refuses a rise of a hard rule, even after `mix debt_ceiling.update` and a commit. To land
-a rise that was agreed, set the rule's `tier: :reviewed` in the same pull request. The report lists the
-rule as changed and as `REVIEW` for the reviewer, and the check passes. Set it back in the next pull
-request. For one line of code, `exempt_marker:` does it without a rise.
+a rise that was agreed, give the rule an `allow_rise:` in the same pull request:
+
+```elixir
+config_reads: [
+  pattern: ...,
+  allow_rise: [to: 24, reason: "tenant migration, paid back in January"]
+]
+```
+
+Run `mix debt_ceiling.update`, commit the baseline and the config. A rise against the base branch with the
+rule's total at most `to` is then a `REVIEW` instead of a `FAIL`, with a note that names the base total, the
+new total, `to` and the reason; the check passes, and the report lists the rule under "Rules that now allow
+a rise" for the reviewer. Above `to` it fails, and the note says by how much. The rule stays hard: unlike
+`tier: :reviewed`, nothing else about it is loosened. Both keys are required (`to:` a positive integer,
+`reason:` a text that is not blank), and the option is for hard ceiling rules only: another rule's rise is
+never refused, or there is no ceiling.
+
+What `allow_rise:` does not excuse: a rise over the committed baseline (in a plain run, `mix debt_ceiling`
+refuses it until you run `mix debt_ceiling.update`), a fall nobody committed, a missing baseline, a rule
+that could not be counted, and an overdue debt tag with `on_due: :fail`. The compiler's line for a new
+call says that CI allows the rise when the rule's new total is within `to`.
+
+Take the option out in the next pull request, or when the base branch's total reaches `to`: the report
+says that it allows nothing then. Lowering it or removing it is not listed. For one line of code,
+`exempt_marker:` does it without a rise.
 
 ## Commands
 
@@ -119,7 +141,7 @@ mix debt_ceiling.update [--rule NAME]... [--base REF]
 ```
 
 Rewrites the baselines to the current counts, rises included. Use it for a rule that is `:reviewed`, or
-when the team agreed to a rise (see [When the team agrees to a rise](#when-the-team-agrees-to-a-rise)). It
+when the team agreed to a rise, with an `allow_rise:` (see [When the team agrees to a rise](#when-the-team-agrees-to-a-rise)). It
 also replaces a baseline that holds merge conflict markers, which is how a conflict in a baseline file is
 resolved. With `--base`, a rise it wrote is still reported against the base side (and fails a hard
 rule). An overdue debt tag never fails an update.
@@ -156,7 +178,11 @@ finding with its fingerprint, and the overdue tags in `"overdue"`. These fields 
   of the deadline once it is overdue, and `null` before. `data.overdue` is a boolean on both kinds of finding.
 - A call that is in a template has `data.at`, the template's file and line.
 - With `--base`, `lifecycle.changed_settings` lists the settings (`deadlines`, `debt_tags`, `strict`)
-  that changed.
+  that changed, and `lifecycle.raised_allowances` the rules whose `allow_rise:` is new or has a higher `to`.
+- A rule has `"allow_rise"`: `null`, or `{"to", "reason", "applied"}` when it sets `allow_rise:`, `applied`
+  being true when it turned a rise against the base side into a `"review"`.
+- Each finding has `"count"`, what it adds to its key's row: 1 unless its source says otherwise, and 0 for
+  a debt tag's own finding. A ceiling's `"total"` is the sum, not the number of findings.
 - A signal finding has the boolean `violation`.
 
 The format may change before 0.1.0.

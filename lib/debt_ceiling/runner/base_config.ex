@@ -26,9 +26,11 @@ defmodule DebtCeiling.Runner.BaseConfig do
   @module_definers [:defmodule, :defprotocol, :defimpl]
 
   # The base config's rules as `[{name, digest | nil, policy | nil}]` in config order (`nil`: the rule
-  # could not be built), its top-level `paths` and `exclude`, normalised, and its debt settings.
+  # could not be built), the `to:` of each rule's `allow_rise:` (`allowances`), its top-level `paths` and
+  # `exclude`, normalised, and its debt settings.
   @type t :: %{
           rules: [{atom(), String.t() | nil, DebtCeiling.Rule.policy() | nil}],
+          allowances: %{atom() => pos_integer()},
           paths: [String.t()],
           exclude: [String.t()],
           debt: %{strict: boolean(), deadlines: keyword(), debt_tags: [term()]}
@@ -74,6 +76,26 @@ defmodule DebtCeiling.Runner.BaseConfig do
   def changed_settings(base_config, %Config{} = config) do
     head = debt_settings(config)
     Enum.filter(@debt_settings, &(Map.fetch!(base_config.debt, &1) != Map.fetch!(head, &1)))
+  end
+
+  @doc false
+  # The rules that allow a rise (`allow_rise:`) on HEAD where the base side's rule did not, or with a lower
+  # `to:`: a reviewer should see that the rule got weaker. Lowering or removing one is not listed, nor is
+  # a rule the base side does not have.
+  @spec raised_allowances(t(), Config.t()) :: [atom()]
+  def raised_allowances(%{rules: rules, allowances: base}, %Config{rules: head_rules}) do
+    for rule <- head_rules,
+        to = allowance(rule),
+        List.keymember?(rules, rule.name, 0),
+        to > Map.get(base, rule.name, 0),
+        do: rule.name
+  end
+
+  defp allowance(%Rule{opts: opts}) do
+    case Keyword.get(opts, :allow_rise) do
+      allow when is_list(allow) -> Keyword.get(allow, :to)
+      _ -> nil
+    end
   end
 
   defp debt_settings(%Config{} = config) do
@@ -214,11 +236,12 @@ defmodule DebtCeiling.Runner.BaseConfig do
     end
   end
 
-  defp entry(%Rule{} = rule), do: {rule.name, rule.digest, rule.policy}
+  defp entry(%Rule{} = rule), do: {rule.name, rule.digest, rule.policy, allowance(rule)}
 
-  defp summary(%Config{} = config, rules) do
+  defp summary(%Config{} = config, entries) do
     %{
-      rules: rules,
+      rules: Enum.map(entries, fn {name, digest, policy, _to} -> {name, digest, policy} end),
+      allowances: for({name, _digest, _policy, to} <- entries, to, into: %{}, do: {name, to}),
       paths: normalized(config.paths),
       exclude: normalized(config.exclude),
       debt: debt_settings(config)
@@ -235,7 +258,7 @@ defmodule DebtCeiling.Runner.BaseConfig do
            %Rule{} = rule <- Enum.find(config.rules, &(&1.name == name)) do
         entry(rule)
       else
-        _ -> {name, nil, nil}
+        _ -> {name, nil, nil, nil}
       end
 
     List.keystore(acc, name, 0, entry)

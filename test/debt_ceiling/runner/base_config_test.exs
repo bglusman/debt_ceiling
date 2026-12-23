@@ -61,7 +61,8 @@ defmodule DebtCeiling.Runner.BaseConfigTest do
                  removed_rules: [],
                  changed_rules: [],
                  missing_base_baselines: [],
-                 changed_settings: []
+                 changed_settings: [],
+                 raised_allowances: []
                }
 
         assert %Outcome{status: :fail, base_total: 1} = outcome(report, :debt)
@@ -321,7 +322,8 @@ defmodule DebtCeiling.Runner.BaseConfigTest do
                removed_rules: [:plugin],
                changed_rules: [:replaced],
                missing_base_baselines: [],
-               changed_settings: []
+               changed_settings: [],
+               raised_allowances: []
              }
 
       assert %Outcome{base_total: 1} = outcome(report, :debt)
