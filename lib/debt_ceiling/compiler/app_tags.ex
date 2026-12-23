@@ -23,7 +23,7 @@ defmodule DebtCeiling.Compiler.AppTags do
           | {:error, [Message.t(), ...]}
   def read(app, config_tags, called, baseline_tags) do
     with {:ok, %{no_docs: no_docs} = read} <-
-           read_docs(app, config_tags, called, baseline_tags) do
+           read_docs(app, config_tags, called, baseline_tags, true) do
       case no_docs |> Enum.map(&elem(&1, 1)) |> Enum.split_with(&(&1.severity == :error)) do
         {[], _warnings} -> {:ok, Map.take(read, [:tags, :unread])}
         {errors, warnings} -> {:error, errors ++ warnings}
@@ -57,11 +57,11 @@ defmodule DebtCeiling.Compiler.AppTags do
            [Message.t()]}
           | {:error, [Message.t(), ...]}
   def read_all(app, config_tags, called, baseline_tags) do
-    with {:ok, read} <- read_docs(app, config_tags, called, baseline_tags),
+    with {:ok, read} <- read_docs(app, config_tags, called, baseline_tags, false),
          do: {:ok, read.tags, read.late, read.no_docs, read.messages}
   end
 
-  defp read_docs(app, config_tags, called, baseline_tags) do
+  defp read_docs(app, config_tags, called, baseline_tags, all_compiled?) do
     own = App.modules(app)
     named = called ++ Enum.map(config_tags, &module(&1.target))
     deps = app |> App.dep_modules(named -- Enum.map(own, &elem(&1, 0))) |> one_each()
@@ -76,7 +76,8 @@ defmodule DebtCeiling.Compiler.AppTags do
 
       no_docs =
         no_docs(app, own, deps, undeclared, missing) ++
-          lost(app, deps, missing, expected) ++ vanished(called, beams, expected)
+          lost(app, deps, missing, expected) ++
+          vanished(all_compiled?, called, beams, expected)
 
       late = late(app, tags, for({module, _, dep} <- deps, dep in undeclared, do: {module, dep}))
 
@@ -192,7 +193,11 @@ defmodule DebtCeiling.Compiler.AppTags do
   # The called modules that the baseline has tags of, and that have no `.beam` anywhere: a count made
   # without them would see those tags as removed, lower the baseline and let new calls through. Nothing
   # else says so: a dependency's beam that was deleted is not compiled again by the project's compile.
-  defp vanished(called, beams, expected) do
+  # Only a count that follows a whole compile can say it: during one, an app's modules may not be there
+  # yet.
+  defp vanished(false, _called, _beams, _expected), do: []
+
+  defp vanished(true, called, beams, expected) do
     case expected.() do
       [] ->
         []

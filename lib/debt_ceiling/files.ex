@@ -165,6 +165,33 @@ defmodule DebtCeiling.Files do
   end
 
   @doc """
+  Whether the rule's paths are there: `:ok`, or the error that fails the rule. A configured path
+  (`missing_paths/2`) that does not exist is one; so is the default paths, none of which exists (the
+  rule would count nothing, and a branch that renames `lib` would pass for having no debt).
+  """
+  @spec check_paths(Config.t(), Rule.t()) :: :ok | {:error, String.t()}
+  def check_paths(%Config{} = config, %Rule{} = rule) do
+    case missing_paths(config, rule) do
+      [] when rule.paths == nil and config.default_paths? ->
+        if Enum.any?(config.paths, &File.exists?(Path.join(config.root, &1))),
+          do: :ok,
+          else:
+            {:error,
+             "none of the default paths exists (#{Enum.join(config.paths, ", ")}): set paths: in " <>
+               ".debt_ceiling.exs"}
+
+      [] ->
+        :ok
+
+      [path] ->
+        {:error, "configured path #{path} does not exist"}
+
+      paths ->
+        {:error, "configured paths #{Enum.join(paths, ", ")} do not exist"}
+    end
+  end
+
+  @doc """
   The rule's configured paths (its own `paths`, or the config's unless those are the defaults) that do
   not exist under the root, normalized and in the order given.
   """

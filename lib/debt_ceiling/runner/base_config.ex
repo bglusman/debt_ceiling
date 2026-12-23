@@ -115,8 +115,8 @@ defmodule DebtCeiling.Runner.BaseConfig do
   defp module_ref(module) when module in [Kernel, Module], do: module
   defp module_ref(_other), do: nil
 
-  # Without `paths:`, Config defaults to the `apps/*/lib` directories it finds on disk, which are HEAD's;
-  # the base side's defaults come from the base commit's tree instead.
+  # Without `paths:`, Config defaults to the `<apps_path>/*/lib` directories it finds on disk, which are
+  # HEAD's; the base side's defaults come from the base commit's tree instead.
   defp with_base_default_paths(keyword, root, commit) do
     if Keyword.keyword?(keyword) and not Keyword.has_key?(keyword, :paths) do
       with {:ok, paths} <- base_default_paths(root, commit),
@@ -126,22 +126,17 @@ defmodule DebtCeiling.Runner.BaseConfig do
     end
   end
 
+  # The text of the base commit's `mix.exs` says where its umbrella's apps are, as Mix tells HEAD's.
   defp base_default_paths(root, commit) do
-    with {:ok, apps} <- Git.ls_dirs(root, commit, "apps") do
-      apps
-      |> Enum.reduce_while({:ok, []}, fn app, {:ok, acc} ->
-        case Git.ls_dirs(root, commit, app) do
-          {:ok, dirs} ->
-            {:cont, {:ok, if("#{app}/lib" in dirs, do: acc ++ ["#{app}/lib"], else: acc)}}
+    with {:ok, apps} <- base_apps_dir(root, commit),
+         do: Config.default_paths(apps, &Git.ls_dirs(root, commit, &1))
+  end
 
-          {:error, _} = error ->
-            {:halt, error}
-        end
-      end)
-      |> case do
-        {:ok, []} -> {:ok, ["lib"]}
-        other -> other
-      end
+  defp base_apps_dir(root, commit) do
+    case Git.show(root, commit, "mix.exs") do
+      {:ok, text} -> Config.apps_dir_of(text)
+      :missing -> {:ok, "apps"}
+      {:error, _} = error -> error
     end
   end
 

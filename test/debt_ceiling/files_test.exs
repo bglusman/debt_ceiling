@@ -281,12 +281,38 @@ defmodule DebtCeiling.FilesTest do
       assert Files.missing_paths(config, rule([])) == ["src", "lib/b.ex"]
     end
 
-    test "default paths are never missing; a rule's own paths always count", %{tmp_dir: dir} do
+    test "default paths are not missing one by one; a rule's own paths always count", %{
+      tmp_dir: dir
+    } do
       config = config(dir, paths: ["lib"], default_paths?: true)
 
       assert Files.missing_paths(config, rule([])) == []
       assert Files.missing_paths(config, rule(paths: ["lib", "lib"])) == ["lib"]
       assert Files.missing_paths(config, rule(paths: [])) == []
+    end
+  end
+
+  describe "check_paths/2" do
+    test "fails when none of the default paths exists, not when one does", %{tmp_dir: dir} do
+      config = config(dir, paths: ["apps/a/lib", "apps/b/lib"], default_paths?: true)
+
+      assert {:error, message} = Files.check_paths(config, rule([]))
+
+      assert message ==
+               "none of the default paths exists (apps/a/lib, apps/b/lib): set paths: in .debt_ceiling.exs"
+
+      touch(dir, "apps/b/lib/x.ex")
+      assert Files.check_paths(config, rule([])) == :ok
+    end
+
+    test "names configured paths that do not exist", %{tmp_dir: dir} do
+      config = config(dir, paths: ["lib"], default_paths?: false)
+      assert Files.check_paths(config, rule([])) == {:error, "configured path lib does not exist"}
+
+      assert Files.check_paths(config, rule(paths: ["a", "b"])) ==
+               {:error, "configured paths a, b do not exist"}
+
+      assert Files.check_paths(config, rule(paths: [])) == :ok
     end
   end
 end

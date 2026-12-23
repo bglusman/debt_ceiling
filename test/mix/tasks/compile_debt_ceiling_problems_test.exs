@@ -56,6 +56,28 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
     end
   end
 
+  describe "a project none of whose default paths exists" do
+    test "is told so when a rule counts debt tags: lib became src", %{tmp_dir: dir} do
+      write(dir, %{
+        "mix.exs" => mix_exs(:shop, ~s(, elixirc_paths: ["src"])),
+        ".debt_ceiling.exs" => "[rules: [debt_calls: [source: :debt_tags]]]",
+        "src/pricing.ex" => @pricing,
+        "src/orders.ex" => with_new_call()
+      })
+
+      assert {0, lines, _} = compile(dir)
+
+      assert "debt: none of the default paths exists (lib): set paths: in .debt_ceiling.exs" in lines
+
+      write(dir, %{
+        ".debt_ceiling.exs" => ~s([paths: ["src"], rules: [debt_calls: [source: :debt_tags]]])
+      })
+
+      assert {0, lines, _} = compile(dir, ["--force"])
+      refute Enum.any?(lines, &(&1 =~ "default paths"))
+    end
+  end
+
   describe "an unreadable directory" do
     test "is said, and nothing is judged, not even a crash of the compile", %{tmp_dir: dir} do
       shop(dir, %{"lib/sub/c.ex" => "defmodule Shop.C do\nend\n"})

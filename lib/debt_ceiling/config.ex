@@ -12,8 +12,9 @@ defmodule DebtCeiling.Config do
   is a config error.
 
   `default_paths?` is true when the config gives no `paths:` (so `paths` holds the defaults: `lib`, or
-  `apps/*/lib` in an umbrella). A path the config or a rule names that does not exist fails the rule
-  when it runs; a default path may be missing.
+  `<apps_path>/*/lib` in an umbrella, `apps` unless `mix.exs` says another directory). A path the config
+  or a rule names that does not exist fails the rule when it runs; so does a project none of whose
+  default paths exists (an umbrella app without a `lib` beside others that have one is fine).
 
   A rule from a pack can be overridden by giving a rule of the same name, or disabled by setting it to
   `false` (`rules: [some_rule: false]`). A name may appear once in `rules:`, and is made of ASCII
@@ -32,8 +33,11 @@ defmodule DebtCeiling.Config do
   """
 
   alias DebtCeiling.{Files, Packs, Rule, Tags}
+  alias DebtCeiling.Calls.Paths
+  alias DebtCeiling.Install.MixExs
 
   @file_name ".debt_ceiling.exs"
+  @default_apps_dir "apps"
   @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
@@ -94,7 +98,7 @@ defmodule DebtCeiling.Config do
     with :ok <- check_keyword(keyword, "config"),
          :ok <- check_duplicate_keys(keyword, "config"),
          :ok <- check_keys(keyword, @top_keys, "config"),
-         {:ok, paths} <- string_list(keyword, :paths, default_paths(root)),
+         {:ok, paths} <- paths(keyword, root),
          :ok <- check_inside(paths, :paths, "config"),
          {:ok, exclude} <- string_list(keyword, :exclude, []),
          :ok <- check_inside(exclude, :exclude, "config"),
@@ -181,20 +185,102 @@ defmodule DebtCeiling.Config do
     end
   end
 
+  # Without `paths:`, where the rules read by default.
+  defp paths(keyword, root) do
+    if Keyword.has_key?(keyword, :paths),
+      do: string_list(keyword, :paths, []),
+      else: default_paths(root)
+  end
+
   defp default_paths(root) do
-    apps =
-      case File.ls(Path.join(root, "apps")) do
-        {:ok, entries} ->
-          entries
-          |> Enum.sort()
-          |> Enum.map(&"apps/#{&1}/lib")
-          |> Enum.filter(&File.dir?(Path.join(root, &1)))
+    with {:ok, apps} <- apps_dir(root), do: default_paths(apps, &disk_dirs(root, &1))
+  end
 
-        {:error, _} ->
-          []
+  @doc false
+  # The default paths: the `lib` of each app in the umbrella's `apps_dir` that has one, or `lib`. `dirs`
+  # says which directories a directory has, as paths from the root, sorted: `{:ok, [path]}`, or an error
+  # that ends it. The base side gives it git's tree, HEAD's the disk.
+  @spec default_paths(String.t(), (String.t() -> {:ok, [String.t()]} | {:error, String.t()})) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  def default_paths(apps_dir, dirs) do
+    with {:ok, apps} <- dirs.(apps_dir),
+         {:ok, libs} <- app_libs(apps, dirs) do
+      {:ok, if(libs == [], do: ["lib"], else: libs)}
+    end
+  end
+
+  defp app_libs(apps, dirs) do
+    Enum.reduce_while(apps, {:ok, []}, fn app, {:ok, libs} ->
+      lib = Path.join(app, "lib")
+
+      case dirs.(app) do
+        {:ok, found} -> {:cont, {:ok, if(lib in found, do: libs ++ [lib], else: libs)}}
+        {:error, _} = error -> {:halt, error}
       end
+    end)
+  end
 
-    if apps == [], do: ["lib"], else: apps
+  defp disk_dirs(root, path) do
+    case File.ls(Path.join(root, path)) do
+      {:ok, names} ->
+        dirs =
+          for name <- Enum.sort(names),
+              File.dir?(Path.join([root, path, name])),
+              do: Path.join(path, name)
+
+        {:ok, dirs}
+
+      {:error, _} ->
+        {:ok, []}
+    end
+  end
+
+  @computed_apps_path "mix.exs sets apps_path: to something other than a string, so where the apps are " <>
+                        "is not known: set paths: in .debt_ceiling.exs"
+
+  @doc false
+  # The directory of an umbrella's apps (`apps` unless `mix.exs` says another), as Mix has it when it is
+  # running the project at `root`, else as the text of `mix.exs` has it.
+  @spec apps_dir(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def apps_dir(root) do
+    case mix_apps_path(root) do
+      {:ok, dir} ->
+        {:ok, Files.normalize(dir)}
+
+      :none ->
+        {:ok, @default_apps_dir}
+
+      :text ->
+        case File.read(Path.join(root, "mix.exs")) do
+          {:ok, text} -> apps_dir_of(text)
+          {:error, _} -> {:ok, @default_apps_dir}
+        end
+    end
+  end
+
+  @doc false
+  # The same from the text of a `mix.exs`, for one that is not on the disk (the base side's).
+  @spec apps_dir_of(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def apps_dir_of(text) do
+    case MixExs.apps_path(text) do
+      {:ok, dir} -> {:ok, Files.normalize(dir)}
+      :none -> {:ok, @default_apps_dir}
+      :unknown -> {:error, @computed_apps_path}
+    end
+  end
+
+  # Mix knows `apps_path:` also when it is computed, if the project it is running is this one.
+  defp mix_apps_path(root) do
+    with true <- Paths.mix_project?(),
+         file when is_binary(file) <- Mix.Project.project_file(),
+         true <- Path.expand(file) == Path.join(Path.expand(root), "mix.exs") do
+      case Mix.Project.config()[:apps_path] do
+        dir when is_binary(dir) -> {:ok, dir}
+        _ -> :none
+      end
+    else
+      _ -> :text
+    end
   end
 
   defp string_list(keyword, key, default) do

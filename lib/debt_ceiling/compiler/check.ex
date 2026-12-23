@@ -13,7 +13,7 @@ defmodule DebtCeiling.Compiler.Check do
   # undecided and fails nothing. Its key is kept in the app's manifest, and the first later app whose
   # check can decide it does, at the latest the last one compiled.
 
-  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Join, ManyFiles, Rule}
+  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Files, Join, ManyFiles, Rule}
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
   alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
   alias DebtCeiling.Tags.Tag
@@ -104,7 +104,8 @@ defmodule DebtCeiling.Compiler.Check do
             Enum.map(no_docs, &elem(&1, 1)) ++
             tag_messages ++
             missing_functions(app, config, called) ++
-            private_tags(result.files) ++ overdue(context, tags, today) ++ judged.messages
+            private_tags(result.files) ++
+            overdue(context, tags, today) ++ paths(config, rule, tier) ++ judged.messages
 
         result
         |> Map.merge(%{judged | messages: messages})
@@ -112,6 +113,17 @@ defmodule DebtCeiling.Compiler.Check do
 
       {:error, messages} ->
         %{result | messages: messages}
+    end
+  end
+
+  # Where the rule reads is not there: nothing it counts is a count of none (`mix debt_ceiling` fails it).
+  # Without a rule nothing counts.
+  defp paths(_config, _rule, nil), do: []
+
+  defp paths(config, rule, _tier) do
+    case Files.check_paths(config, rule) do
+      :ok -> []
+      {:error, message} -> [Messages.problem(message)]
     end
   end
 

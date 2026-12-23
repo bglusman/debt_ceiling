@@ -98,6 +98,54 @@ defmodule DebtCeiling.Runner.BaseConfigTest do
       assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == [:inherits]
     end
 
+    test "the base side's apps come from the apps_path in its mix.exs", %{repo: repo} do
+      config(repo, inherits: [], own: [paths: ["src"]])
+
+      GitRepo.write(
+        repo,
+        "mix.exs",
+        ~s(defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: "services"]\nend\n)
+      )
+
+      GitRepo.write(repo, "services/a/lib/a.ex", "a\n")
+      GitRepo.write(repo, "apps/z/lib/z.ex", "not the apps\n")
+      GitRepo.commit(repo, "main with a services umbrella")
+      GitRepo.branch(repo, "feature")
+
+      assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == []
+
+      GitRepo.write(repo, "services/b/lib/b.ex", "b\n")
+      GitRepo.commit(repo, "add an app")
+
+      assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == [:inherits]
+    end
+
+    test "a computed apps_path on the base side is said, not read as no apps", %{repo: repo} do
+      config(repo, inherits: [])
+
+      GitRepo.write(
+        repo,
+        "mix.exs",
+        "defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: dir()]\nend\n"
+      )
+
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+
+      GitRepo.write(
+        repo,
+        "mix.exs",
+        ~s(defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: "apps"]\nend\n)
+      )
+
+      GitRepo.commit(repo, "feature")
+
+      report = run!(repo, mode: :check, base: "main")
+      assert [note] = report.notes
+      assert note =~ "could not read the base branch's .debt_ceiling.exs"
+      assert note =~ "mix.exs sets apps_path: to something other than a string"
+    end
+
     test "a project in a subdirectory of its repository reads its own base side", %{repo: repo} do
       project = Path.join(repo, "sub")
       # The repository's top level has its own project, which must not be read.

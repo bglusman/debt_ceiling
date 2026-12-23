@@ -263,6 +263,53 @@ defmodule DebtCeiling.ConfigTest do
     assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
   end
 
+  describe "the umbrella's directory of apps" do
+    setup %{tmp_dir: dir} do
+      for app <- ["a", "b"], do: File.mkdir_p!(Path.join(dir, "services/#{app}/lib"))
+      File.mkdir_p!(Path.join(dir, "apps/z/lib"))
+      :ok
+    end
+
+    test "is the apps_path of mix.exs, not apps", %{tmp_dir: dir} do
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        ~s(defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: "./services/"]\nend\n)
+      )
+
+      assert {:ok, %Config{paths: ["services/a/lib", "services/b/lib"], default_paths?: true}} =
+               Config.from_keyword([], dir)
+
+      assert {:ok, %Config{paths: ["lib"], default_paths?: false}} =
+               Config.from_keyword([paths: ["lib"]], dir)
+    end
+
+    test "is apps when mix.exs does not say, or is not there", %{tmp_dir: dir} do
+      assert {:ok, %Config{paths: ["apps/z/lib"]}} = Config.from_keyword([], dir)
+
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        "defmodule M do\n  use Mix.Project\n  def project, do: []\nend\n"
+      )
+
+      assert {:ok, %Config{paths: ["apps/z/lib"]}} = Config.from_keyword([], dir)
+    end
+
+    test "that mix.exs computes is an error naming the remedy, unless paths: are given", %{
+      tmp_dir: dir
+    } do
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        "defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: dir()]\nend\n"
+      )
+
+      assert {:error, message} = Config.from_keyword([], dir)
+      assert message =~ "mix.exs sets apps_path: to something other than a string"
+      assert message =~ "set paths: in .debt_ceiling.exs"
+
+      assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([paths: ["lib"]], dir)
+    end
+  end
+
   test "an unreadable apps/ dir does not raise", %{tmp_dir: dir} do
     File.write!(Path.join(dir, "apps"), "not a directory")
     assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)

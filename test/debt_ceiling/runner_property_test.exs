@@ -29,7 +29,8 @@ defmodule DebtCeiling.RunnerPropertyTest do
         "debt_ceiling_prop_#{System.pid()}_#{System.unique_integer([:positive])}"
       )
 
-    File.mkdir_p!(dir)
+    # The default path every rule needs.
+    File.mkdir_p!(Path.join(dir, "lib"))
     File.write!(Path.join(dir, ".debt_ceiling.exs"), inspect(rules: [debt: [source: StubSource]]))
     dir
   end

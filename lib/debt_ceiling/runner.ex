@@ -280,14 +280,10 @@ defmodule DebtCeiling.Runner do
   end
 
   # HEAD's findings, and the source's notes on them. A configured path that does not exist there fails
-  # the rule (a typo or a renamed directory must not count as a fall); the base side may lack a path HEAD
-  # added.
+  # the rule, as does a project none of whose default paths exists (a typo or a renamed directory must
+  # not count as a fall); the base side may lack a path HEAD added.
   defp head_findings(rule, %Context{} = context) do
-    case Files.missing_paths(context.config, rule) do
-      [] -> findings(rule, context)
-      [path] -> {:error, "configured path #{path} does not exist"}
-      paths -> {:error, "configured paths #{Enum.join(paths, ", ")} do not exist"}
-    end
+    with :ok <- Files.check_paths(context.config, rule), do: findings(rule, context)
   end
 
   # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.

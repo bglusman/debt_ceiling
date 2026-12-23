@@ -547,6 +547,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
   test "a project in a subdirectory runs its base side in its own directory of the checkout",
        %{repo: repo} do
     project = Path.join(repo, "sub")
+    File.mkdir_p!(Path.join(project, "lib"))
     config(project, led: [tier: :hard])
     # The repository's top level has its own findings, which must not be read.
     stub(repo, %{led: ["lib/top.ex"]})

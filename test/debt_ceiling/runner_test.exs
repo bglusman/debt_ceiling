@@ -266,12 +266,55 @@ defmodule DebtCeiling.RunnerTest do
       end
     end
 
-    test "the default paths may be missing", %{repo: repo} do
+    test "a project none of whose default paths exists fails the rule, with the remedy", %{
+      repo: repo
+    } do
+      File.rmdir!(Path.join(repo, "lib"))
+      config(repo, debt: [], own: [paths: ["src"]])
+      baseline(repo, :debt, %{})
+      before = baseline_text(repo, :debt)
+
+      for mode <- [:local, :check, :update] do
+        report = run!(repo, mode: mode)
+
+        assert %Outcome{status: :fail, error: error, total: nil} = outcome(report, :debt)
+        assert error == "none of the default paths exists (lib): set paths: in .debt_ceiling.exs"
+        assert baseline_text(repo, :debt) == before
+      end
+
+      # With a path of its own a rule is not about the default paths.
+      File.mkdir_p!(Path.join(repo, "src"))
+      assert %Outcome{error: nil} = outcome(run!(repo, mode: :check), :own)
+    end
+
+    test "renaming lib in a branch fails --check --base, whatever the totals", %{repo: repo} do
+      config(repo, debt: [])
+      GitRepo.write(repo, "lib/a.ex", "")
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 1}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "rename")
+      GitRepo.git(repo, ["mv", "lib", "src"])
+      baseline(repo, :debt, %{"src/a.ex" => 1})
+      stub(repo, %{debt: %{}})
+      GitRepo.commit(repo, "lib is src")
+
+      report = run!(repo, mode: :check, base: "main")
+
+      assert %Outcome{status: :fail, error: "none of the default paths exists" <> _} =
+               outcome(report, :debt)
+    end
+
+    test "an umbrella's apps without a lib are not missing paths while another has one", %{
+      repo: repo
+    } do
+      File.rmdir!(Path.join(repo, "lib"))
+      GitRepo.write(repo, "apps/one/lib/a.ex", "")
+      GitRepo.write(repo, "apps/two/mix.exs", "")
       config(repo, debt: [])
       baseline(repo, :debt, %{})
 
-      assert %Outcome{status: :pass, error: nil, total: 0} =
-               outcome(run!(repo, mode: :check), :debt)
+      assert %Outcome{status: :pass, error: nil} = outcome(run!(repo, mode: :check), :debt)
     end
 
     test "a branch that deletes a configured directory still gets a report against its base", %{
