@@ -278,6 +278,22 @@ defmodule DebtCeiling.Sources.RegexTest do
     assert found(dir, regex: ~r/TODO\r$/m) == [{"lib/a.ex", 2}, {"lib/a.ex", 4}]
   end
 
+  test "a regex that hits PCRE's match limit on a file is an error naming it, not zero", %{
+    tmp_dir: dir
+  } do
+    # Lazy quantifiers over a long file: PCRE gives up without saying so, unless asked.
+    regex = ~r/select[\s\S]*?from[\s\S]*?legacy_table/
+    long = String.duplicate("select a from b\n", 4_000)
+    write(dir, [{"lib/a.ex", "x\n"}, {"lib/b.ex", long <> "legacy tab\n"}])
+
+    assert {:error, msg} = run(dir, regex: regex)
+    assert msg =~ "lib/b.ex" and msg =~ "match limit"
+
+    # The same regex on a short file counts.
+    write(dir, [{"lib/b.ex", "select a from b from legacy_table\n"}])
+    assert found(dir, regex: regex) == [{"lib/b.ex", 1}]
+  end
+
   test "a source file that cannot be read is an error naming it", %{tmp_dir: dir} do
     write(dir, [{"lib/a.ex", "TODO\n"}])
     path = Path.join(dir, "lib/a.ex")

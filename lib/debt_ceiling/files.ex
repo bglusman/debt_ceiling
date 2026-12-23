@@ -40,7 +40,7 @@ defmodule DebtCeiling.Files do
     |> Enum.flat_map(&(listed[&1] || list(config.root, &1, glob)))
     |> Enum.uniq()
     |> Enum.reject(fn path ->
-      under_prefix?(path, prefixes) or Enum.any?(patterns, &Regex.match?(&1, path))
+      under_prefix?(path, prefixes) or Enum.any?(patterns, &glob_match?(&1, path))
     end)
     |> Enum.sort()
   end
@@ -64,7 +64,7 @@ defmodule DebtCeiling.Files do
 
     if File.regular?(full) do
       last_segment = glob |> String.split("/") |> List.last()
-      if Regex.match?(regex!(last_segment), Path.basename(path)), do: [path], else: []
+      if glob_match?(regex!(last_segment), Path.basename(path)), do: [path], else: []
     else
       full |> walk(glob, root) |> Enum.map(&Path.relative_to(&1, root))
     end
@@ -89,7 +89,7 @@ defmodule DebtCeiling.Files do
 
   defp matcher(glob, directory) do
     regex = regex!(glob)
-    &Regex.match?(regex, Path.relative_to(&1, directory))
+    &glob_match?(regex, Path.relative_to(&1, directory))
   end
 
   # How many directories deep a glob may match: no limit with `**`, or with `{` and a `/`.
@@ -197,6 +197,23 @@ defmodule DebtCeiling.Files do
     end
   end
 
+  # `Regex.match?/2`, which takes the limit PCRE gives up at for no match: a path that an exclude should
+  # remove, or a glob should select, would pass for one that it does not.
+  defp glob_match?(%Regex{re_pattern: pattern} = regex, subject) do
+    case :re.run(subject, pattern, [:report_errors, {:capture, :none}]) do
+      :match ->
+        true
+
+      :nomatch ->
+        false
+
+      {:error, _limit} ->
+        raise Error,
+              "the glob #{inspect(Regex.source(regex))} gave up on #{inspect(subject)} (PCRE's " <>
+                "limit), so it cannot say whether it matches; simplify it"
+    end
+  end
+
   defp glob?(entry), do: String.contains?(entry, @glob_chars)
 
   defp under_prefix?(path, prefixes),
@@ -240,7 +257,7 @@ defmodule DebtCeiling.Files do
   @spec glob_matcher([String.t()]) :: (String.t() -> boolean())
   def glob_matcher(globs) do
     regexes = Enum.map(globs, &(&1 |> normalize() |> regex!()))
-    fn path -> Enum.any?(regexes, &Regex.match?(&1, path)) end
+    fn path -> Enum.any?(regexes, &glob_match?(&1, path)) end
   end
 
   defp to_regex("", 0), do: ""

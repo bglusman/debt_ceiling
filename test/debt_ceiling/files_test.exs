@@ -173,6 +173,17 @@ defmodule DebtCeiling.FilesTest do
     end
   end
 
+  test "a glob that hits PCRE's limit on a path is an error, not a path it does not match" do
+    glob = String.duplicate("**/", 14) <> "b/*.ex"
+    matcher = Files.glob_matcher([glob])
+
+    assert matcher.("b/f.ex")
+
+    assert_raise Files.Error, ~r/gave up on .*a\/a\/a.*simplify/, fn ->
+      matcher.(String.duplicate("a/", 40) <> "c/f.ex")
+    end
+  end
+
   describe "a directory that cannot be read" do
     setup %{tmp_dir: dir} do
       for f <- ["lib/a.ex", "lib/sub/b.ex", "lib/sub/deeper/c.md", "lib/other/d.ex"],
