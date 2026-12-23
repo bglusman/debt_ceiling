@@ -63,6 +63,30 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
   defp calls_dir(dir, env \\ "dev"), do: Path.join(dir, "_build/#{env}/debt_ceiling/calls")
 
+  # A `mix.exs` with a tracer that comes before the package's and runs `code` at the `:stop` event of the
+  # files whose name has `name` in it. The parallel compiler does not wait for that event, which writes
+  # the record.
+  defp late(name, code) do
+    """
+    defmodule Late do
+      def trace(:stop, %{file: file}) do
+        if Path.basename(file) =~ #{inspect(name)}, do: #{code}
+        :ok
+      end
+
+      def trace(_event, _env), do: :ok
+
+      def wait do
+        if not File.exists?("go") do
+          Process.sleep(20)
+          wait()
+        end
+      end
+    end
+
+    """ <> String.replace(mix_exs(:shop), "tracers: [", "tracers: [Late, ")
+  end
+
   # Compiles of the project itself, a forced one included.
   defp compiles(output), do: length(Regex.scan(~r/^Compiling \d+ files? \(\.ex\)/m, output))
 
@@ -602,22 +626,8 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
     # The parallel compiler can be done before the file's `:stop` event, which writes the record.
     test "written after the compile has ended get its result too", ctx do
-      slow = """
-      defmodule Slow do
-        def trace(:stop, %{file: file}) do
-          if Path.basename(file) == "rescued.ex", do: Process.sleep(150)
-          :ok
-        end
-
-        def trace(_event, _env), do: :ok
-      end
-
-      """
-
-      mix_exs = String.replace(mix_exs(:shop), "tracers: [", "tracers: [Slow, ")
-
       write(ctx.tmp_dir, %{
-        "mix.exs" => slow <> mix_exs,
+        "mix.exs" => late("rescued.ex", "Process.sleep(150)"),
         "lib/rescued.ex" => """
         try do
           defmodule Shop.Broken do
@@ -633,6 +643,80 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
       assert compiles(output) == 1
       assert rows(ctx.tmp_dir)[["lib/rescued.ex", "Shop.Broken.price/1", @round]] == 1
+    end
+
+    test "are written before Mix ends", ctx do
+      dir = ctx.tmp_dir
+      unused = "defmodule Shop.Unused do\n  def a(x), do: (y = 1; x)\nend\n"
+      mix_exs = late("unused.ex", "Process.sleep(150)")
+      write(dir, %{"mix.exs" => mix_exs, "lib/unused.ex" => unused})
+
+      # Mix ends at once when a compile fails. From Elixir 1.18 it has kept this one, so nothing compiles
+      # the file again.
+      assert {1, _} = run(dir, ["compile", "--warnings-as-errors"])
+      assert {0, output} = run(dir, ["compile"])
+      refute output =~ "no current call record"
+
+      # And after a compile without the `:debt_ceiling` compiler, which waits for a missing record.
+      write(dir, %{"mix.exs" => String.replace(mix_exs, "[:debt_ceiling]", "[]")})
+      assert {0, _} = run(dir, ["compile", "--force"])
+      assert {0, output} = debt(dir, ["--check"])
+      assert compiles(output) == 0
+    end
+
+    test "that do not come hold a compile up for a moment only, and get its result later", ctx do
+      dir = ctx.tmp_dir
+
+      slow =
+        for n <- 1..20, into: %{} do
+          # Rescues the failure of its module, so that its record needs the result.
+          {"lib/slow#{n}.ex",
+           """
+           try do
+             defmodule Shop.Slow#{n}, do: raise("no")
+           rescue
+             _ -> :ok
+           end
+           """}
+        end
+
+      write(dir, slow)
+
+      write(dir, %{
+        "mix.exs" => late("slow", "Late.wait()"),
+        "late.exs" => """
+        path = fn n ->
+          name = Base.encode16(:crypto.hash(:sha256, "lib/slow\#{n}.ex"), case: :lower)
+          "_build/dev/debt_ceiling/calls/\#{name}.etf"
+        end
+
+        rescued? = fn n ->
+          case File.read(path.(n)) do
+            {:ok, record} -> :erlang.binary_to_term(record).complete == :rescued
+            {:error, _} -> false
+          end
+        end
+
+        {time, {:ok, _}} = :timer.tc(fn -> Mix.Task.run("compile", ["--return-errors"]) end)
+        IO.puts("records: \#{Enum.count(1..20, &File.exists?(path.(&1)))}")
+        IO.puts("seconds: \#{div(time, 1_000_000)}")
+        File.write!("go", "")
+
+        Enum.find(1..500, fn _ ->
+          Process.sleep(20)
+          Enum.all?(1..20, rescued?)
+        end) || raise "not all records have the result"
+
+        IO.puts("all have the result")
+        """
+      })
+
+      assert {0, output} = run(dir, ["run", "--no-compile", "--no-start", "late.exs"])
+      assert output =~ "records: 0"
+      # A second for each file would be 20.
+      assert [_, seconds] = Regex.run(~r/seconds: (\d+)/, output)
+      assert String.to_integer(seconds) < 12
+      assert output =~ "all have the result"
     end
 
     # This can fail only on Elixir 1.17 and 1.18, where Mix does not compile the files again.

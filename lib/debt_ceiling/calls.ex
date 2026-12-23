@@ -183,8 +183,9 @@ defmodule DebtCeiling.Calls do
   #     not known (`:rescued`) whether that failed the compile too.
   #
   # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
-  # record. Straight after a compile in the same VM a record may thus still be missing for a moment:
-  # callers should check again (`await/3`) before they act on `:missing`.
+  # record. The tracer waits for it at the end of a whole `compile`, for a second at most, but not when
+  # `compile.elixir` is run directly. Straight after a compile in the same VM a record may thus still be
+  # missing for a moment: callers should check again (`await/3`) before they act on `:missing`.
   @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
   def stale(root, files, calls_dir), do: root |> load(files, calls_dir) |> elem(1)
 

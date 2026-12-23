@@ -54,6 +54,9 @@ defmodule DebtCeiling.Tracer do
   # not recorded has `nil` on the stack, so that every `:stop` pops its own `:start`.
   @stack {__MODULE__, :files}
 
+  # In the process that runs a compile: until when its callbacks wait for records (`await_stop/3`).
+  @deadline {__MODULE__, :deadline}
+
   @doc false
   @spec trace(tuple() | atom(), Macro.Env.t()) :: :ok
   def trace(event, env) do
@@ -115,10 +118,10 @@ defmodule DebtCeiling.Tracer do
     with dir when is_binary(dir) <- Paths.calls_dir(),
          {:ok, rel} <- Paths.relative(file, root),
          _ = File.rm(Calls.record_path(dir, rel)),
-         result = after_compile(root, dir, rel),
+         shared = after_compile(root, dir, rel),
          {:ok, content} <- File.read(file) do
       %{
-        result: result,
+        shared: shared,
         file: file,
         root: root,
         dir: dir,
@@ -134,25 +137,71 @@ defmodule DebtCeiling.Tracer do
     end
   end
 
+  # What the callback of a file and its `:stop` event tell each other, in an `:atomics`: the result of the
+  # compile (`result/1`), and 1 once the event is over.
+  @result 1
+  @stopped 2
+
+  # For how long the callbacks of a compile wait, in all.
+  @wait_ms 1_000
+
   # Only the result of the whole compile says what a record is worth. One callback for each file: files
   # compile in processes of their own, which share nothing that says the first has registered. Mix runs
   # the callbacks once `compile.elixir` returns. When that task is run directly, as a code reloader does,
   # they wait for the next whole `compile` in the VM and get its result, which is not theirs.
   #
-  # The compile can be over before the file's `:stop` event has written the record, so the result is kept
-  # where that event finds it: whichever comes last, the callback or the record, settles it.
+  # The compile can be over before the file's `:stop` event has written the record, and Mix may end the VM
+  # right after the callbacks. So the callback waits for that event, but not for long. The result is kept
+  # where a record that comes later still finds it: whichever comes last, the callback or the record,
+  # settles it.
   defp after_compile(root, dir, rel) do
-    result = :atomics.new(1, [])
+    shared = :atomics.new(2, [])
+    compiler = self()
+    started_at = System.monotonic_time()
 
     if Paths.mix_project?() do
       Mix.Task.Compiler.after_compiler(:elixir, fn compiled ->
-        :atomics.put(result, 1, result(compiled))
-        settle(result, root, dir, rel)
+        :atomics.put(shared, @result, result(compiled))
+        await_stop(shared, compiler, started_at)
+        settle(shared, root, dir, rel)
         compiled
       end)
     end
 
-    result
+    shared
+  end
+
+  # Until the file's `:stop` event is over, or the process that compiled the file, without which no record
+  # comes.
+  defp await_stop(shared, compiler, started_at) do
+    if not stopped?(shared, compiler),
+      do: await_stop_until(shared, compiler, deadline(started_at))
+  end
+
+  defp await_stop_until(shared, compiler, deadline) do
+    if not stopped?(shared, compiler) and System.monotonic_time() < deadline do
+      Process.sleep(1)
+      await_stop_until(shared, compiler, deadline)
+    end
+  end
+
+  # A callback cannot wait for its own process.
+  defp stopped?(shared, compiler),
+    do: :atomics.get(shared, @stopped) == 1 or compiler == self() or not Process.alive?(compiler)
+
+  # One for all files of a compile, whose callbacks run in one process after all of them have started. One
+  # set before this file started is of an earlier compile.
+  defp deadline(started_at) do
+    case Process.get(@deadline) do
+      {set_at, deadline} when set_at >= started_at ->
+        deadline
+
+      _none_or_earlier ->
+        now = System.monotonic_time()
+        deadline = now + System.convert_time_unit(@wait_ms, :millisecond, :native)
+        Process.put(@deadline, {now, deadline})
+        deadline
+    end
   end
 
   @not_known 0
@@ -187,8 +236,8 @@ defmodule DebtCeiling.Tracer do
   # records go, complete or not. In one that succeeded, the file rescued the failure of its module, if the
   # record is of that compile. One written before it started stays incomplete, which costs a forced compile
   # at most.
-  defp settle(result, root, dir, rel) do
-    case :atomics.get(result, 1) do
+  defp settle(shared, root, dir, rel) do
+    case :atomics.get(shared, @result) do
       @not_known ->
         :ok
 
@@ -210,8 +259,12 @@ defmodule DebtCeiling.Tracer do
   # matches too.
   defp stop(%{rel: rel} = state, rest) do
     case Enum.find_index(rest, &match?(%{rel: ^rel}, &1)) do
-      nil -> write(state)
-      index -> Process.put(@stack, List.update_at(rest, index, &merge(&1, state)))
+      nil ->
+        write(state)
+
+      index ->
+        Process.put(@stack, List.update_at(rest, index, &merge(&1, state)))
+        :atomics.put(state.shared, @stopped, 1)
     end
   end
 
@@ -241,7 +294,8 @@ defmodule DebtCeiling.Tracer do
       errors: Enum.reverse(state.errors)
     })
 
-    settle(state.result, state.root, state.dir, state.rel)
+    settle(state.shared, state.root, state.dir, state.rel)
+    :atomics.put(state.shared, @stopped, 1)
   end
 
   defp stack, do: Process.get(@stack, [])
