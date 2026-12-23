@@ -227,7 +227,7 @@ defmodule DebtCeiling.Runner do
   # The rule's outcome, the `{rule, old, new}` it wrote (or nil) and, for a rule on debt tags, its
   # findings.
   defp run_rule(%Rule{} = rule, run) do
-    if rule.policy == :ledger and LedgerBase.compiled?(rule) do
+    if rule.policy == :ledger and Rule.compiled?(rule) do
       result({source_failed(rule, LedgerBase.compiled_message(rule)), nil})
     else
       case head_findings(rule, run.context) do

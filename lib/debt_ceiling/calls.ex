@@ -176,7 +176,7 @@ defmodule DebtCeiling.Calls do
   @doc false
   # Every readable, well-formed record in the directory, by file. Anything else (a corrupt or
   # misplaced record, one of another version) is left out, so the file it belonged to reads as stale. Records
-  # of other content and incomplete ones are included: `stale/3` tells them apart.
+  # of other content and incomplete ones are included: `load/4` tells them apart.
   @spec read_all(Path.t()) :: %{String.t() => t()}
   def read_all(calls_dir) do
     for {_path, {:ok, outline}} <- scan(calls_dir),
@@ -186,10 +186,24 @@ defmodule DebtCeiling.Calls do
   end
 
   @doc false
-  # The records of `files` (relative to `root`), by file, and the files whose record is not current, as
-  # `stale/3` gives them: both from reading each record once. A stale file's record is among them unless
-  # it is `:missing`, or `:outdated` because another version of the package wrote it.
+  # The records of `files` (relative to `root`), by file, and the files whose record is not current,
+  # sorted, each with the reason; both from reading each record once. A stale file's record is among the
+  # records unless it is `:missing`, or `:outdated` because another version of the package wrote it.
   # `ebin`, when given, is the directory of the `.beam` files of the files' modules.
+  #
+  #   * `:missing`: no readable record;
+  #   * `:outdated`: the record is of other content (or the file cannot be read), or another version of the
+  #     package wrote it, which only compiling the file again changes;
+  #   * `:errors`: the record is of this content, but the tracer failed on some of its calls (the
+  #     record's `errors`), which are therefore not in it. Compiling the file again gives the same;
+  #   * `:incomplete`: the record is of this content, but a module of the file failed to compile, and it is
+  #     not known (`:rescued`) whether that failed the compile too.
+  #
+  # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
+  # record. The tracer waits for it at the end of a whole `compile`, for a second at most, but not when
+  # `compile.elixir` is run directly. Straight after a compile in the same VM a record may thus still be
+  # missing for a moment: callers should check again (`await/2`) before they act on `:missing`.
+
   @spec load(Path.t(), [String.t()], Path.t(), Path.t() | nil) ::
           {%{String.t() => t()}, [{String.t(), stale_reason()}]}
   def load(root, files, calls_dir, ebin \\ nil), do: load(root, files, calls_dir, ebin, &expand/1)
@@ -221,7 +235,7 @@ defmodule DebtCeiling.Calls do
 
   @doc false
   # What `load` (`load/3` or `outlines/3`) gives for files whose record is missing but may still be being
-  # written (see `stale/3`): looks again for a short while, until every file has a record.
+  # written (see `load/4`): looks again for a short while, until every file has a record.
   @spec await([String.t()], ([String.t()] -> {%{String.t() => record}, stale})) ::
           {%{String.t() => record}, stale}
         when record: t() | outline(), stale: [{String.t(), stale_reason()}]
@@ -242,25 +256,6 @@ defmodule DebtCeiling.Calls do
   # Removes the records of `files` (relative to the root).
   @spec delete(Path.t(), [String.t()]) :: :ok
   def delete(calls_dir, files), do: Enum.each(files, &File.rm(record_path(calls_dir, &1)))
-
-  @doc false
-  # The files (relative to `root`, as `DebtCeiling.Files` lists them) without a current record, sorted,
-  # each with the reason:
-  #
-  #   * `:missing`: no readable record;
-  #   * `:outdated`: the record is of other content (or the file cannot be read), or another version of the
-  #     package wrote it, which only compiling the file again changes;
-  #   * `:errors`: the record is of this content, but the tracer failed on some of its calls (the
-  #     record's `errors`), which are therefore not in it. Compiling the file again gives the same;
-  #   * `:incomplete`: the record is of this content, but a module of the file failed to compile, and it is
-  #     not known (`:rescued`) whether that failed the compile too.
-  #
-  # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
-  # record. The tracer waits for it at the end of a whole `compile`, for a second at most, but not when
-  # `compile.elixir` is run directly. Straight after a compile in the same VM a record may thus still be
-  # missing for a moment: callers should check again (`await/2`) before they act on `:missing`.
-  @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
-  def stale(root, files, calls_dir), do: root |> load(files, calls_dir) |> elem(1)
 
   # The `.beam` files in the ebin, by name; `nil` when it is not asked for.
   defp beams(nil), do: nil

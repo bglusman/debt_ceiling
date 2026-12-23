@@ -38,6 +38,9 @@ defmodule DebtCeiling.TracerTest do
     %{project: project, calls: calls}
   end
 
+  # The files without a current record, with the reason.
+  defp stale(ctx, files), do: ctx.project |> Calls.load(files, ctx.calls) |> elem(1)
+
   defp put_env(key, value) do
     previous = Application.fetch_env(:debt_ceiling, key)
     Application.put_env(:debt_ceiling, key, value)
@@ -224,7 +227,7 @@ defmodule DebtCeiling.TracerTest do
         assert File.exists?(Calls.record_path(ctx.calls, rel))
       end
 
-      assert Calls.stale(ctx.project, ["lib/caller.ex", "lib/target.ex"], ctx.calls) == []
+      assert stale(ctx, ["lib/caller.ex", "lib/target.ex"]) == []
     end
 
     test "a file suspended by the parallel compiler keeps the calls from before the wait", ctx do
@@ -330,7 +333,7 @@ defmodule DebtCeiling.TracerTest do
         File.write!(file, source.("def b, do: :ok"))
         capture_io(:stderr, fn -> compile!(ctx, ["lib/failing.ex"]) end)
         assert %{"lib/failing.ex" => %{complete: true}} = Calls.read_all(ctx.calls)
-        assert Calls.stale(ctx.project, ["lib/failing.ex"], ctx.calls) == []
+        assert stale(ctx, ["lib/failing.ex"]) == []
 
         File.write!(file, source.(rest))
 
@@ -338,7 +341,7 @@ defmodule DebtCeiling.TracerTest do
           assert {:error, _errors, _warnings} = compile(ctx, ["lib/failing.ex"])
         end)
 
-        assert Calls.stale(ctx.project, ["lib/failing.ex"], ctx.calls) ==
+        assert stale(ctx, ["lib/failing.ex"]) ==
                  [{"lib/failing.ex", :incomplete}],
                rest
       end
@@ -361,7 +364,7 @@ defmodule DebtCeiling.TracerTest do
 
       compile!(ctx, ["lib/rescued.ex"])
 
-      assert Calls.stale(ctx.project, ["lib/rescued.ex"], ctx.calls) ==
+      assert stale(ctx, ["lib/rescued.ex"]) ==
                [{"lib/rescued.ex", :incomplete}]
 
       assert [%{callee: {String, :upcase, 1}}] =
@@ -406,13 +409,13 @@ defmodule DebtCeiling.TracerTest do
           assert message =~ "boom"
         end)
 
-        assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) ==
+        assert stale(ctx, ["lib/nesting.ex"]) ==
                  [{"lib/nesting.ex", :incomplete}]
 
         # A good compile replaces the incomplete record, with the calls of both.
         File.write!(file, source.(""))
         capture_io(:stderr, fn -> compile!(ctx, ["lib/nesting.ex"]) end)
-        assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) == []
+        assert stale(ctx, ["lib/nesting.ex"]) == []
 
         callees =
           for call <- calls_into(Calls.read_all(ctx.calls)["lib/nesting.ex"], [String]) do
@@ -435,7 +438,7 @@ defmodule DebtCeiling.TracerTest do
       assert again["lib/target.ex"] == before["lib/target.ex"]
       assert again["lib/caller.ex"].sha256 == sha256(caller)
       assert again["lib/caller.ex"].calls != before["lib/caller.ex"].calls
-      assert Calls.stale(ctx.project, ["lib/caller.ex", "lib/target.ex"], ctx.calls) == []
+      assert stale(ctx, ["lib/caller.ex", "lib/target.ex"]) == []
     end
 
     test "skips files outside the root", ctx do

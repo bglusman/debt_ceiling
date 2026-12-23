@@ -55,6 +55,9 @@ defmodule DebtCeiling.CallsTest do
   end
 
   # What a record's file has: a tag, the format, the package's version and the outline.
+  # The files without a current record, with the reason.
+  defp stale(ctx, files), do: ctx.root |> Calls.load(files, ctx.calls) |> elem(1)
+
   defp put_stored(ctx, rel, outline, format \\ 2, version \\ Calls.version()) do
     File.mkdir_p!(ctx.calls)
     term = {:debt_ceiling_calls, format, version, outline}
@@ -65,18 +68,18 @@ defmodule DebtCeiling.CallsTest do
     test "waits for records still being written, and gives up on those that never come", ctx do
       late = record(ctx.root, "lib/a.ex", complete: false)
 
-      task =
-        Task.async(fn ->
-          Process.sleep(60)
-          Calls.write(ctx.calls, late)
-        end)
+      # The record is written once the first look has found nothing.
+      writer = spawn_link(fn -> receive(do: (:looked -> Calls.write(ctx.calls, late))) end)
 
-      load = &Calls.load(ctx.root, &1, ctx.calls)
+      load = fn files ->
+        result = Calls.load(ctx.root, files, ctx.calls)
+        send(writer, :looked)
+        result
+      end
 
       assert Calls.await(["lib/b.ex", "lib/a.ex"], load) ==
                {%{"lib/a.ex" => late}, [{"lib/a.ex", :incomplete}, {"lib/b.ex", :missing}]}
 
-      assert Task.await(task) == :ok
       assert Calls.await([], load) == {%{}, []}
     end
   end
@@ -169,7 +172,10 @@ defmodule DebtCeiling.CallsTest do
       for term <- malformed do
         put_stored(ctx, "lib/b.ex", term)
         assert Calls.read_all(ctx.calls) == good
-        assert Calls.stale(ctx.root, ["lib/b.ex"], ctx.calls) == [{"lib/b.ex", :missing}]
+
+        assert Calls.load(ctx.root, ["lib/b.ex"], ctx.calls) |> elem(1) == [
+                 {"lib/b.ex", :missing}
+               ]
       end
 
       # A well-formed record under another file's name.
@@ -266,7 +272,7 @@ defmodule DebtCeiling.CallsTest do
         do: refute(Calls.compiler_module?(module))
   end
 
-  describe "stale/3" do
+  describe "the files without a current record" do
     test "lists files with no record, another content hash or another version", ctx do
       File.write!(Path.join(ctx.root, "lib/c.ex"), "defmodule C do\nend\n")
       File.write!(Path.join(ctx.root, "lib/d.ex"), "defmodule D do\nend\n")
@@ -277,7 +283,7 @@ defmodule DebtCeiling.CallsTest do
 
       files = ["lib/d.ex", "lib/c.ex", "lib/b.ex", "lib/a.ex"]
 
-      assert Calls.stale(ctx.root, files, ctx.calls) == [
+      assert Calls.load(ctx.root, files, ctx.calls) |> elem(1) == [
                {"lib/b.ex", :outdated},
                {"lib/c.ex", :outdated},
                {"lib/d.ex", :missing}
@@ -302,7 +308,7 @@ defmodule DebtCeiling.CallsTest do
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
       File.touch!(Path.join(ctx.root, "lib/a.ex"), System.os_time(:second) + 100)
 
-      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == []
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) |> elem(1) == []
     end
 
     test "a record whose module has no beam in the ebin is outdated, only when an ebin is given",
@@ -313,7 +319,7 @@ defmodule DebtCeiling.CallsTest do
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex", modules: []))
 
       files = ["lib/a.ex", "lib/b.ex"]
-      assert Calls.stale(ctx.root, files, ctx.calls) == []
+      assert Calls.load(ctx.root, files, ctx.calls) |> elem(1) == []
       assert {_, [{"lib/a.ex", :outdated}]} = Calls.load(ctx.root, files, ctx.calls, ebin)
       assert {_, [{"lib/a.ex", :outdated}]} = Calls.outlines(ctx.root, files, ctx.calls, ebin)
       assert {_, [{"lib/a.ex", :outdated}]} = Calls.load(ctx.root, files, ctx.calls, ebin <> "x")
@@ -326,7 +332,7 @@ defmodule DebtCeiling.CallsTest do
       File.mkdir_p!(ctx.calls)
       File.write!(Calls.record_path(ctx.calls, "lib/a.ex"), "corrupt")
 
-      assert Calls.stale(ctx.root, ["lib/a.ex", "lib/gone.ex"], ctx.calls) ==
+      assert stale(ctx, ["lib/a.ex", "lib/gone.ex"]) ==
                [{"lib/a.ex", :missing}, {"lib/gone.ex", :missing}]
     end
 
@@ -334,7 +340,7 @@ defmodule DebtCeiling.CallsTest do
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
       File.rm!(Path.join(ctx.root, "lib/a.ex"))
 
-      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == [{"lib/a.ex", :outdated}]
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) |> elem(1) == [{"lib/a.ex", :outdated}]
     end
 
     test "an incomplete record is stale, as incomplete only while it matches the file", ctx do
@@ -342,7 +348,7 @@ defmodule DebtCeiling.CallsTest do
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex", complete: false))
       File.write!(Path.join(ctx.root, "lib/b.ex"), "defmodule B do\n  # edited\nend\n")
 
-      assert Calls.stale(ctx.root, ["lib/a.ex", "lib/b.ex"], ctx.calls) ==
+      assert stale(ctx, ["lib/a.ex", "lib/b.ex"]) ==
                [{"lib/a.ex", :incomplete}, {"lib/b.ex", :outdated}]
 
       assert %{"lib/a.ex" => %{complete: false}} = Calls.read_all(ctx.calls)
@@ -356,7 +362,7 @@ defmodule DebtCeiling.CallsTest do
       assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) == {%{"lib/a.ex" => rescued}, []}
 
       :ok = Calls.write(ctx.calls, %{rescued | sha256: Calls.hash("other")})
-      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == [{"lib/a.ex", :outdated}]
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) |> elem(1) == [{"lib/a.ex", :outdated}]
     end
 
     test "a record the tracer dropped a call from is stale, whatever compiles again", ctx do
@@ -368,7 +374,7 @@ defmodule DebtCeiling.CallsTest do
                Calls.load(ctx.root, ["lib/a.ex", "lib/b.ex"], ctx.calls)
 
       File.write!(Path.join(ctx.root, "lib/a.ex"), "defmodule A do\n  # edited\nend\n")
-      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == [{"lib/a.ex", :outdated}]
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) |> elem(1) == [{"lib/a.ex", :outdated}]
     end
 
     test "a record that does not say whether it is complete is missing", ctx do
@@ -376,7 +382,7 @@ defmodule DebtCeiling.CallsTest do
       :ok = Calls.write(ctx.calls, unsaid)
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex", complete: nil))
 
-      assert Calls.stale(ctx.root, ["lib/a.ex", "lib/b.ex"], ctx.calls) ==
+      assert stale(ctx, ["lib/a.ex", "lib/b.ex"]) ==
                [{"lib/a.ex", :missing}, {"lib/b.ex", :missing}]
     end
   end

@@ -5,6 +5,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
   alias DebtCeiling.{Baseline, Calls, Config, Rule}
   alias DebtCeiling.Compiler.{App, Check, Manifest}
+  alias DebtCeiling.Test.ReadTrace
 
   setup {DebtCeiling.Test.TmpDir, :unique}
 
@@ -57,14 +58,10 @@ defmodule DebtCeiling.Compiler.CheckTest do
   test "waits a moment for a record that is still being written", %{app: app, config: config} do
     record = record(app)
 
-    task =
-      Task.async(fn ->
-        Process.sleep(60)
-        Calls.write(app.calls_dir, record)
-      end)
+    ReadTrace.after_reads(1, fn -> Calls.write(app.calls_dir, record) end)
 
     result = run(app, config)
-    assert Task.await(task) == :ok
+    ReadTrace.await_fired()
 
     assert ["debt: Old is tagged as debt (r) and has no ceiling yet: 2 call sites" <> _] =
              texts(result)
@@ -84,23 +81,18 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
     record = record(app)
 
-    late = fn ->
-      Task.async(fn ->
-        Process.sleep(200)
-        Calls.write(app.calls_dir, record)
-      end)
-    end
-
-    task = late.()
+    # A run that waited would read the records again, after its pause; it would then find this one.
+    writer = ReadTrace.after_reads(2, fn -> Calls.write(app.calls_dir, record) end)
     assert ["debt: the calls in 1 file are not counted" <> _] = texts(run(app, config, manifest))
-    assert Task.await(task) == :ok
+    refute ReadTrace.fired?()
+    Process.exit(writer, :kill)
+    :erlang.trace(self(), false, [:call])
 
     # Edited since, so it may have been compiled just now.
-    :ok = Calls.delete(app.calls_dir, ["lib/a.ex"])
     File.touch!(Path.join(app.root, "lib/a.ex"), System.os_time(:second) + 5)
-    task = late.()
+    ReadTrace.after_reads(1, fn -> Calls.write(app.calls_dir, record) end)
     assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config, manifest))
-    assert Task.await(task) == :ok
+    ReadTrace.await_fired()
   end
 
   test "waits for a missing record when another file was just compiled", %{
@@ -113,14 +105,10 @@ defmodule DebtCeiling.Compiler.CheckTest do
     :ok = Calls.write(app.calls_dir, record(app, b))
     record = record(app)
 
-    task =
-      Task.async(fn ->
-        Process.sleep(60)
-        Calls.write(app.calls_dir, record)
-      end)
+    ReadTrace.after_reads(1, fn -> Calls.write(app.calls_dir, record) end)
 
     assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config, manifest))
-    assert Task.await(task) == :ok
+    ReadTrace.await_fired()
   end
 
   test "a missing record is reported; an incomplete one is used", %{app: app, config: config} do
@@ -265,13 +253,17 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
   test "a record of another package version is reported", %{app: app, config: config} do
     :ok = Calls.write(app.calls_dir, record(app, version: "0.0.0-other"))
-    late = Task.async(fn -> Process.sleep(100) && Calls.write(app.calls_dir, record(app)) end)
+    current = record(app)
 
-    # Without waiting for it: only a compile renews it.
+    # Without waiting for it: only a compile renews it. A run that waited would read the records again.
+    writer = ReadTrace.after_reads(2, fn -> Calls.write(app.calls_dir, current) end)
+
     assert ["debt: the calls in 1 file are not counted, as another version of debt_ceiling" <> _] =
              texts(run(app, config))
 
-    assert Task.await(late) == :ok
+    refute ReadTrace.fired?()
+    Process.exit(writer, :kill)
+    :ok = Calls.write(app.calls_dir, current)
     assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config))
   end
 
