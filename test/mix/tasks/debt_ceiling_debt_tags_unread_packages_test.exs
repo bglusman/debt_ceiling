@@ -4,7 +4,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
 
   import DebtCeiling.Test.MixProject
 
-  alias DebtCeiling.Baseline
+  alias DebtCeiling.{Baseline, Calls}
 
   setup {DebtCeiling.Test.TmpDir, :unique}
 
@@ -148,8 +148,17 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
 
     write(dir, %{"vendor/depx/mix.exs" => package("depx", "docs: false")})
     write(dir, config(["{Depx, :old, 2}"]))
+    error = "1 call of Depx.old/1 is not counted, and Depx.old/2 would fall from 4 to 3."
     assert {1, output} = debt(dir)
-    assert output =~ "1 call of Depx.old/1 is not counted, and Depx.old/2 would fall from 4 to 3."
+    assert output =~ error
+
+    # Also when its calls cannot be read: what it calls can.
+    path = Calls.record_path(Path.join(dir, "_build/dev/debt_ceiling/calls"), "lib/other.ex")
+    {tag, format, version, outline} = path |> File.read!() |> :erlang.binary_to_term()
+    broken = {tag, format, version, %{outline | calls: "corrupt"}}
+    File.write!(path, :erlang.term_to_binary(broken))
+    assert {1, output} = debt(dir)
+    assert output =~ error
     assert totals(dir) == %{"Depx.old/2" => 4}
   end
 

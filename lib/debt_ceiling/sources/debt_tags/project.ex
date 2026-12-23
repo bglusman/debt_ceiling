@@ -16,7 +16,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
 
   @type t :: %{
           records: [Calls.t()],
-          outlines: [Calls.outline()],
+          outlines: %{String.t() => Calls.outline()},
           tags: Join.tags(),
           own: MapSet.t(module()),
           missing: [Tag.t()],
@@ -25,11 +25,11 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
         }
 
   @doc false
-  # `records` are those of the files with calls that `tags` or `other_arities` are about, and `outlines`
-  # those of all files. `own` are the modules of the project itself, as opposed to its dependencies', and
-  # `missing` the config's tags on functions that are not there. `unread` and `other_arities` are of packages
-  # without docs (`AppTags.read/4`, `ConfigTags.other_arities/3`). `glob` is for the
-  # files the source reads: the compile may just have generated some.
+  # `records` are those of the files that call tagged code, and `outlines` those of all files. `own` are the
+  # modules of the project itself, as opposed to its dependencies', and `missing` the config's tags on
+  # functions that are not there. `unread` and `other_arities` are of packages without docs
+  # (`AppTags.read/4`, `ConfigTags.other_arities/3`). `glob` is for the files the source reads: the compile
+  # may just have generated some.
   @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()} | Build.failure()
   def read(%Context{} = ctx, glob) do
     with :ok <- check_root(ctx.root),
@@ -46,12 +46,12 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   defp calls_and_tags(ctx, apps, forced?) do
     with {:ok, outlines} <- current_outlines(apps, ctx.once),
          {:ok, read} <- tags(ctx, apps, outlines) do
-      {records, unreadable} = Join.calling(outlines, Map.merge(other_arities(read), read.tags))
+      {records, unreadable} = Join.calling(outlines, read.tags)
       stale = Enum.map(unreadable, &{&1, :missing})
 
       cond do
         stale == [] ->
-          {:ok, Map.merge(read, %{records: Map.values(records), outlines: Map.values(outlines)})}
+          {:ok, Map.merge(read, %{records: Map.values(records), outlines: outlines})}
 
         forced? ->
           {:error, stale_message(stale, %{})}
@@ -59,16 +59,6 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
         true ->
           with :ok <- force(apps, ctx.once, stale), do: calls_and_tags(ctx, apps, true)
       end
-    end
-  end
-
-  @doc false
-  # The other arities as tags, for a look at their calls.
-  @spec other_arities(%{other_arities: [{Tag.target(), [Tag.target(), ...], String.t()}]}) ::
-          Join.tags()
-  def other_arities(%{other_arities: found}) do
-    for {_target, others, _package} <- found, other <- others, into: %{} do
-      {other, %Tag{target: other}}
     end
   end
 

@@ -6,6 +6,7 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
   alias DebtCeiling.{Baseline, Calls, Context, Join}
   alias DebtCeiling.Runner.Once
   alias DebtCeiling.Sources.DebtTags.Project
+  alias DebtCeiling.Tags.Tag
 
   @doc false
   # The notes about it. It is an error when a ceiling would fall while calls at another arity, which may
@@ -19,19 +20,45 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
     counted = counted(sites)
     ceilings = ceilings(ctx)
 
-    uncounted = read.records |> Join.call_sites(Project.other_arities(read), opts) |> counted()
+    falling =
+      for {target, others, package} <- read.other_arities,
+          [_ | _] = falls <- [falls([target | others], target, counted, ceilings)],
+          do: {falls, others, package}
 
-    read.other_arities
-    |> Enum.map(fn {target, others, package} ->
-      calls = Enum.sum(for other <- others, do: Map.get(uncounted, other, 0))
-      falls = if calls > 0, do: falls([target | others], target, counted, ceilings), else: []
-      {falls, target, others, package, calls}
-    end)
-    |> Enum.split_with(&match?({[_ | _], _, _, _, _}, &1))
-    |> case do
-      {[], known} -> {:ok, Enum.map(known, &note/1) ++ packages(ctx, read)}
-      {falling, _known} -> {:error, Enum.map_join(falling, " ", &error/1)}
-    end
+    uncounted = uncounted(read.outlines, falling, opts)
+
+    errors =
+      for {falls, others, package} <- falling,
+          calls = Enum.sum(for other <- others, do: Map.get(uncounted, other, 0)),
+          calls > 0,
+          do: error(falls, others, package, calls)
+
+    if errors == [],
+      do: {:ok, Enum.map(read.other_arities, &note/1) ++ packages(ctx, read)},
+      else: {:error, Enum.join(errors, " ")}
+  end
+
+  # The calls at the other arities. They are of no tag, so the files that have them are unpacked for this,
+  # and only when a ceiling would fall. In a file that cannot be, there is at least one.
+  defp uncounted(_outlines, [], _opts), do: %{}
+
+  defp uncounted(outlines, falling, opts) do
+    tags =
+      for {_falls, others, _package} <- falling,
+          other <- others,
+          into: %{},
+          do: {other, %Tag{target: other}}
+
+    {records, unreadable} = Join.calling(outlines, tags)
+
+    unread =
+      for file <- unreadable, callee <- Calls.callees(outlines[file]), tags[callee], do: callee
+
+    records
+    |> Map.values()
+    |> Join.call_sites(tags, opts)
+    |> counted()
+    |> Map.merge(Enum.frequencies(unread), fn _callee, a, b -> a + b end)
   end
 
   defp counted(sites), do: Enum.frequencies_by(sites, & &1.callee_tag.target)
@@ -53,7 +80,7 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
         do: "#{name} would fall from #{before} to #{now}"
   end
 
-  defp error({falls, _target, others, package, calls}) do
+  defp error(falls, others, package, calls) do
     calls =
       if calls == 1,
         do: "1 call of #{names(others)} is",
@@ -63,7 +90,7 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
       "known whether they are one function: tag #{names(others)} in debt_tags: too."
   end
 
-  defp note({[], target, others, package, _calls}) do
+  defp note({target, others, package}) do
     "debt_tags: #{Join.callee_name(target)} is tagged, but its module also has #{names(others)}, and " <>
       "without docs in #{package} it is not known whether they are one function. Calls of " <>
       "#{names(others)} are not counted: tag #{if match?([_], others), do: "it", else: "them"} too if " <>
@@ -80,7 +107,7 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
     tagged = Join.at_every_arity(config.debt_tags)
 
     packages =
-      for outline <- read.outlines,
+      for {_file, outline} <- read.outlines,
           callee <- Calls.callees(outline),
           package = unread[elem(callee, 0)],
           not is_map_key(tagged, callee) and not is_map_key(tagged, elem(callee, 0)),
