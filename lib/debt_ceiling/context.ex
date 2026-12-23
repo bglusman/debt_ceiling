@@ -6,13 +6,13 @@ defmodule DebtCeiling.Context do
   `--base` the files changed since the base side: on a merge ref (CI) the PR's commits, and locally the
   working tree's changes since the merge base, uncommitted and untracked files included. `cache_dir`
   is `_build/debt_ceiling/cache`, shared by sources: keep a source's files in a subdirectory named
-  after it (the ledger's base-side cache is `cache_dir/ledger`).
+  after it (the ledger's base-side cache is `cache_dir/ledger`). `once` is internal.
   """
 
   alias DebtCeiling.{Config, Rule}
 
   @enforce_keys [:root, :config, :rule, :cache_dir, :today]
-  defstruct [:root, :config, :rule, :cache_dir, :today, files: [], changed_files: nil]
+  defstruct [:root, :config, :rule, :cache_dir, :today, files: [], changed_files: nil, once: nil]
 
   @type t :: %__MODULE__{
           root: String.t(),
@@ -21,6 +21,7 @@ defmodule DebtCeiling.Context do
           files: [String.t()],
           changed_files: [String.t()] | nil,
           cache_dir: String.t(),
-          today: Date.t()
+          today: Date.t(),
+          once: term()
         }
 end

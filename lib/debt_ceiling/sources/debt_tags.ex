@@ -25,21 +25,32 @@ defmodule DebtCeiling.Sources.DebtTags do
   the code, so the first new call is a rise; a total is thus the calls plus one. A tag in a dependency's
   own code counts from its first call on; tag it in `debt_tags:` to refuse that one too.
 
-  Only files that Mix compiles are read: a `.exs` file (a script or a test) is never counted, whatever
-  the rule's `paths:`. A `.ex` file that the current environment does not compile (`test/support` in
-  `:dev`, say) fails the rule, as its calls are unknown.
+  Mix does not compile `.exs` files (scripts and tests), so their calls are not recorded. One named in the
+  rule's own `paths:` fails the rule; those in its directories are not counted, and a note gives their
+  number. A `.ex` file that the current environment does not compile (`test/support` in `:dev`, say)
+  fails the rule too.
 
-  ## Records that are not current
+  A tag in `debt_tags:` on a function that its module does not have counts nothing: a note says so.
+
+  ## Compiling
+
+  The rule compiles the project first, as `mix compile` does, with warnings that are not errors. Mix
+  does that once in an Erlang VM: a program that calls `DebtCeiling.Runner.run/2` again after a change
+  must first call `Mix.Task.reenable/1` for the compilers.
 
   A file's record must be of the file's content now. When one is not (`_build` came from a CI cache,
-  say), the project is compiled once more with `--force`; the rule fails if that does not help. A file
-  that rescues the failure of one of its own modules never has a complete record, and costs a forced
-  compile on every run.
+  say), the project is compiled once more with `--force`, at most once in a run. The rule fails if that
+  does not help, if the project does not compile, or if an app with counted files does not have the
+  tracer.
+
+  A file that rescues the failure of one of its own modules never has a complete record. The
+  `:debt_ceiling` compiler knows such a file; without that compiler, it costs a forced compile in every
+  run.
   """
 
   @behaviour DebtCeiling.Source
 
-  alias DebtCeiling.{Context, Finding, Join}
+  alias DebtCeiling.{Context, Files, Finding, Join}
   alias DebtCeiling.Sources.DebtTags.Project
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Tags.Tag
@@ -107,7 +118,9 @@ defmodule DebtCeiling.Sources.DebtTags do
   @impl true
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts),
-         {:ok, %{records: records, tags: tags, own: own}} <- Project.read(ctx) do
+         :ok <- check_scripts(ctx),
+         {:ok, %{records: records, tags: tags, own: own, notes: notes}} <-
+           Project.read(ctx, file_glob(opts)) do
       sites = Join.call_sites(records, tags, opts)
       called = MapSet.new(sites, & &1.callee_tag.target)
 
@@ -121,7 +134,34 @@ defmodule DebtCeiling.Sources.DebtTags do
        Enum.map(sites, &call(&1, ctx.rule.name)) ++
          (declared
           |> Enum.map(&tag(&1, ctx.rule.name, ctx.root))
-          |> Enum.sort_by(& &1.key))}
+          |> Enum.sort_by(& &1.key)), notes ++ skipped_scripts(ctx)}
+    end
+  end
+
+  # A file named for this rule was meant to count. One that comes with a directory, or with the config's
+  # own `paths:`, may be there for another rule.
+  defp check_scripts(%{root: root, rule: rule}) do
+    case for path <- rule.paths || [], script?(root, path), do: path do
+      [] ->
+        :ok
+
+      scripts ->
+        {are, them} = if length(scripts) == 1, do: {"is", "it"}, else: {"are", "them"}
+
+        {:error,
+         "#{Enum.join(scripts, ", ")} #{are} not compiled by Mix, so the calls in #{them} are not " <>
+           "recorded. Remove #{them} from the rule's paths: list."}
+    end
+  end
+
+  defp script?(root, path),
+    do: Path.extname(path) == ".exs" and File.regular?(Path.join(root, path))
+
+  defp skipped_scripts(ctx) do
+    case length(Files.for_rule(ctx.config, ctx.rule, "**/*.exs")) do
+      0 -> []
+      1 -> ["1 .exs file is not counted, as Mix does not compile it"]
+      n -> ["#{n} .exs files are not counted, as Mix does not compile them"]
     end
   end
 

@@ -9,17 +9,24 @@ defmodule DebtCeiling.CLI do
   @spec root() :: String.t()
   def root, do: File.cwd!()
 
-  # The sources that read files only.
-  @uncompiled_sources [:pattern, :regex, DebtCeiling.Sources.Pattern, DebtCeiling.Sources.Regex]
+  # The sources of this package. None needs the project compiled before the run: `:debt_tags` does that
+  # itself, wherever its rule came from.
+  @builtin_sources [
+    :pattern,
+    :regex,
+    :debt_tags,
+    DebtCeiling.Sources.Pattern,
+    DebtCeiling.Sources.Regex,
+    DebtCeiling.Sources.DebtTags
+  ]
 
   @doc """
   Makes the project's code available to the run: its dependencies' load paths, and the project
-  compiled when a rule in `.debt_ceiling.exs` needs that: one on `:debt_tags`, which counts calls the
-  compile records, or on a source module of the project's own (one in `lib/` is not there on a fresh
-  checkout, and a stale one would run old code). Rules on the other built-in sources need no
-  compilation. The config is parsed, not evaluated (the run evaluates it once): any `source:` whose
-  value is not one of those, written literally, compiles the project. A config that does not
-  parse compiles nothing; the run reports it.
+  compiled when a rule in `.debt_ceiling.exs` is on a source module of the project's own (one in `lib/`
+  is not there on a fresh checkout, and a stale one would run old code). The built-in sources do not
+  need that. The config is parsed, not evaluated (the run evaluates it once): any `source:` whose value
+  is not a built-in one, written literally, compiles the project. A config that does not parse
+  compiles nothing; the run reports it.
 
   Warnings are not errors in that compile, whatever the project's `elixirc_options`: a new call of a
   strict debt tag would fail it before `mix debt_ceiling.update` could record an agreed rise.
@@ -29,31 +36,31 @@ defmodule DebtCeiling.CLI do
   @spec prepare_project((String.t(), [String.t()] -> term()), String.t()) :: :ok
   def prepare_project(run_task \\ &Mix.Task.run/2, root \\ root()) do
     run_task.("loadpaths", [])
-    if compiled_sources?(root), do: run_task.("compile", ["--no-warnings-as-errors"])
+    if own_sources?(root), do: run_task.("compile", ["--no-warnings-as-errors"])
     :ok
   end
 
-  defp compiled_sources?(root) do
+  defp own_sources?(root) do
     with {:ok, text} <- File.read(Path.join(root, ".debt_ceiling.exs")),
          {:ok, ast} <- Code.string_to_quoted(text) do
-      {_ast, compiled?} =
+      {_ast, own?} =
         Macro.prewalk(ast, false, fn
-          {:source, value} = node, compiled? -> {node, compiled? or not uncompiled_source?(value)}
-          node, compiled? -> {node, compiled?}
+          {:source, value} = node, own? -> {node, own? or not builtin_source?(value)}
+          node, own? -> {node, own?}
         end)
 
-      compiled?
+      own?
     else
       _ -> false
     end
   end
 
-  defp uncompiled_source?({:__aliases__, _, parts}) when is_list(parts) do
+  defp builtin_source?({:__aliases__, _, parts}) when is_list(parts) do
     parts = with [:"Elixir" | rest] <- parts, do: rest
-    Enum.all?(parts, &is_atom/1) and Module.concat(parts) in @uncompiled_sources
+    Enum.all?(parts, &is_atom/1) and Module.concat(parts) in @builtin_sources
   end
 
-  defp uncompiled_source?(value), do: value in @uncompiled_sources
+  defp builtin_source?(value), do: value in @builtin_sources
 
   @doc "Parses `args` against `switches` (strict); a stray argument is an error."
   @spec parse!([String.t()], keyword()) :: {keyword(), []}

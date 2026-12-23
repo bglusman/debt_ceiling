@@ -313,11 +313,46 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
         assert output =~ "FAIL debt_calls: error"
 
         assert output =~
-                 "error: call records are missing for 1 file (lib/new.ex); is DebtCeiling.Tracer " <>
-                   "in elixirc_options[:tracers] for this environment (dev)?"
+                 "error: call records are missing for 4 files (lib/empty.ex, lib/new.ex, " <>
+                   "lib/orders.ex and 1 more); is DebtCeiling.Tracer in elixirc_options[:tracers] " <>
+                   "for this environment (dev)?"
+
+        refute output =~ "compiling again"
       end
 
       assert rows(dir) == ctx.rows
+    end
+
+    test "of a tracer that is gone match files whose calls changed: an error too", ctx do
+      dir = ctx.tmp_dir
+
+      write(dir, %{
+        "lib/view.ex" => """
+        defmodule Shop.View do
+          require EEx
+          EEx.function_from_file(:def, :page, "lib/page.eex", [])
+        end
+        """,
+        "lib/page.eex" => "<%= Shop.Pricing.round(1) %>"
+      })
+
+      assert {0, _} = run(dir, ["debt_ceiling.update"])
+      rows = rows(dir)
+      assert rows[["lib/view.ex", "Shop.View.page/0", @round]] == 1
+
+      page = "<%= Shop.Pricing.round(1) %><%= Shop.Pricing.round(2) %>"
+      no_tracer = String.replace(mix_exs(:shop), "tracers: [DebtCeiling.Tracer]", "")
+      write(dir, %{"mix.exs" => no_tracer, "lib/page.eex" => page})
+      assert {1, output} = debt(dir, ["--check"])
+      assert output =~ "is DebtCeiling.Tracer in elixirc_options[:tracers]"
+
+      # Set for the whole VM instead, it counts.
+      vm = "Code.put_compiler_option(:tracers, [DebtCeiling.Tracer])\n\n"
+      write(dir, %{"mix.exs" => vm <> no_tracer})
+      File.rm_rf!(Path.join(dir, "_build"))
+      assert {1, output} = debt(dir, ["--check"])
+      assert output =~ "rose #{@round}: 3 (baseline 2)"
+      assert rows(dir) == rows
     end
 
     test "incomplete after a compile that succeeded: they are all there is", ctx do
@@ -334,12 +369,27 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
         """
       })
 
-      assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
-      # The compile, and the forced one that shows there is no more to have.
-      assert compiles(output) == 2
+      rows = Map.put(ctx.rows, ["lib/rescued.ex", "Shop.Broken.price/1", @round], 1)
 
-      assert rows(ctx.tmp_dir) ==
-               Map.put(ctx.rows, ["lib/rescued.ex", "Shop.Broken.price/1", @round], 1)
+      # The `:debt_ceiling` compiler knows that.
+      for compiles <- [1, 0] do
+        assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
+        assert compiles(output) == compiles
+        assert rows(ctx.tmp_dir) == rows
+      end
+
+      # Without that compiler, a forced compile shows that there is no more to have: one for all rules.
+      write(ctx.tmp_dir, %{
+        "mix.exs" => String.replace(mix_exs(:shop), "[:debt_ceiling]", "[]"),
+        ".debt_ceiling.exs" =>
+          "[rules: [debt_calls: [source: :debt_tags], again: [source: :debt_tags]]]"
+      })
+
+      File.rm_rf!(Path.join(ctx.tmp_dir, "_build"))
+      assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
+      assert compiles(output) == 2
+      assert rows(ctx.tmp_dir) == rows
+      assert {:ok, %{rows: ^rows}} = Baseline.read(ctx.tmp_dir, :again)
     end
 
     test "with the tracer's own errors fail the rule, naming the bug", ctx do
@@ -375,11 +425,205 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
     end
   end
 
-  test "a project that does not compile stops the task", %{tmp_dir: dir} do
-    shop(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\n  def total(x), do: y\nend\n"})
+  describe "a compile that fails" do
+    @failed "error: the project does not compile (see the errors above), so its calls cannot be counted"
+
+    test "fails each debt tag rule, and no other", %{tmp_dir: dir} do
+      shop(dir, %{
+        ".debt_ceiling.exs" => """
+        [
+          rules: [
+            debt_calls: [source: :debt_tags],
+            # Without the file that fails, nothing shows but the compile.
+            pricing: [source: :debt_tags, paths: ["lib/pricing.ex"]],
+            sleeps: [pattern: {:call, Process, :sleep}]
+          ]
+        ]
+        """,
+        "lib/orders.ex" => "defmodule Shop.Orders do\n  def total(x), do: y\nend\n"
+      })
+
+      assert {1, output} = debt(dir)
+      assert output =~ "undefined variable \"y\""
+      assert compiles(output) == 1
+      assert length(String.split(output, @failed)) == 3
+      assert output =~ "ok sleeps: 0"
+      assert Baseline.read(dir, :debt_calls) == :missing
+      assert Baseline.read(dir, :pricing) == :missing
+    end
+
+    # An alias returns the result of its last step, whatever became of the compile.
+    test "is seen when it is forced and compile is an alias", %{tmp_dir: dir} do
+      aliases = ~s(, aliases: [compile: ["compile", fn _ -> :ok end]])
+
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, aliases),
+        "lib/orders.ex" => """
+        defmodule Shop.Orders do
+          def total(x), do: Shop.Pricing.compute(x, 2)
+          if File.exists?("FLAG"), do: raise("flag")
+          def tax(x), do: Shop.Pricing.compute(x)
+        end
+        """
+      })
+
+      assert {0, _} = debt(dir)
+      before = rows(dir)
+      assert map_size(before) == 4
+
+      File.rm_rf!(calls_dir(dir))
+      File.write!(Path.join(dir, "FLAG"), "")
+
+      for args <- [[], ["--check"]] do
+        assert {1, output} = debt(dir, args)
+        assert output =~ @failed
+        assert rows(dir) == before
+      end
+
+      # What the failed compile left behind is not taken for the file's calls.
+      File.rm!(Path.join(dir, "FLAG"))
+      assert {0, _} = debt(dir, ["--check"])
+    end
+  end
+
+  describe "where the rule comes from does not matter" do
+    setup %{tmp_dir: dir} do
+      shop(dir, %{
+        ".debt_ceiling.exs" => """
+        {rules, _} = Code.eval_file("config/debt_rules.exs")
+        [rules: rules]
+        """,
+        # `lib/gen.ex` is not counted.
+        "config/debt_rules.exs" =>
+          ~s([debt_calls: [source: :debt_tags, paths: ["lib/shop", "lib/orders.ex"]]]),
+        "lib/gen.ex" => """
+        defmodule Shop.Gen do
+          defmacro price(x), do: x
+        end
+        """,
+        "lib/shop/cart.ex" => """
+        defmodule Shop.Cart do
+          require Shop.Gen
+          def price(x), do: Shop.Gen.price(x)
+        end
+        """
+      })
+
+      :ok
+    end
+
+    test "a config that evaluates another file is compiled for", %{tmp_dir: dir} do
+      assert {0, _} = debt(dir)
+      before = rows(dir)
+
+      # Only the macro's file changes; the call it adds is in another.
+      write(dir, %{
+        "lib/gen.ex" => """
+        defmodule Shop.Gen do
+          defmacro price(x), do: quote(do: Shop.Pricing.round(unquote(x)))
+        end
+        """
+      })
+
+      assert {1, output} = debt(dir, ["--check"])
+      assert output =~ "lib/shop/cart.ex Shop.Cart.price/1 #{@round}: 0 -> 1"
+      assert rows(dir) == before
+    end
+
+    test "the runner compiles without the tasks", %{tmp_dir: dir} do
+      # `--no-compile`, or `mix run` would do it.
+      code =
+        ~S|{:ok, r} = DebtCeiling.Runner.run(File.cwd!()); IO.inspect(hd(r.outcomes).total, label: "total")|
+
+      assert {0, output} = run(dir, ["run", "--no-compile", "--no-start", "-e", code])
+      assert compiles(output) == 1
+      refute output =~ "compiling again"
+      assert output =~ "total: 4"
+    end
+  end
+
+  test "a file that the compile generates counts on a fresh checkout", %{tmp_dir: dir} do
+    generator = """
+    defmodule Mix.Tasks.Compile.Generated do
+      use Mix.Task.Compiler
+
+      def run(_args) do
+        File.write!("lib/generated.ex", "defmodule Shop.Generated do\\n  def a, do: Shop.Pricing.round(1)\\nend\\n")
+        {:ok, []}
+      end
+    end
+
+    """
+
+    mix_exs =
+      String.replace(mix_exs(:shop), "Mix.compilers() ++", "[:generated] ++ Mix.compilers() ++")
+
+    shop(dir, %{"mix.exs" => generator <> mix_exs})
+    assert {0, _} = debt(dir)
+    assert rows(dir)[["lib/generated.ex", "Shop.Generated.a/0", @round]] == 1
+  end
+
+  test "a .exs file named by the rule is an error, those in its directories a note", %{
+    tmp_dir: dir
+  } do
+    rule = &"[rules: [debt_calls: [source: :debt_tags, paths: #{inspect(&1)}]]]"
+
+    shop(dir, %{
+      ".debt_ceiling.exs" => rule.(["lib", "test/shop_test.exs"]),
+      "test/shop_test.exs" => "Shop.Pricing.round(1)\n",
+      "test/test_helper.exs" => ""
+    })
+
     assert {1, output} = debt(dir)
-    refute output =~ "FAIL debt_calls"
-    assert output =~ "undefined variable \"y\""
+
+    assert output =~
+             "error: test/shop_test.exs is not compiled by Mix, so the calls in it are not recorded. " <>
+               "Remove it from the rule's paths: list."
+
+    assert compiles(output) == 0
+
+    write(dir, %{".debt_ceiling.exs" => rule.(["lib", "test"])})
+    assert {0, output} = debt(dir)
+    assert output =~ "note: 2 .exs files are not counted, as Mix does not compile them"
+    assert map_size(rows(dir)) == 4
+
+    # Named in the config's paths, it may be there for another rule.
+    config = ~s([paths: ["lib", "test/shop_test.exs"], rules: [debt_calls: [source: :debt_tags]]])
+    write(dir, %{".debt_ceiling.exs" => config})
+    assert {0, output} = debt(dir, ["--check"])
+    assert output =~ "note: 1 .exs file is not counted, as Mix does not compile it"
+  end
+
+  test "a config tag on a function that is not there is reported, and by the compiler", %{
+    tmp_dir: dir
+  } do
+    shop(dir, %{
+      ".debt_ceiling.exs" => """
+      [
+        rules: [debt_calls: [source: :debt_tags]],
+        debt_tags: [
+          {{Shop.Pricing, :comput, 2}, reason: "a typo"},
+          {{Shop.Pricing, :compute, 1}, reason: "is there"},
+          {{URI, :pars, 1}, reason: "a typo"},
+          {{Not.Here, :f, 1}, reason: "cannot tell"}
+        ]
+      ]
+      """
+    })
+
+    text = fn function ->
+      "debt_tags: the tag on #{function} counts no calls, as the module has no such public " <>
+        "function or macro"
+    end
+
+    assert {0, output} = debt(dir)
+
+    for function <- ["Shop.Pricing.comput/2", "URI.pars/1"] do
+      assert output =~ "note: #{text.(function)}"
+      assert output =~ "debt: #{text.(function)}"
+    end
+
+    assert length(String.split(output, "counts no calls")) == 5
   end
 
   test "a file this environment does not compile is named with the remedy, and nothing is compiled again",

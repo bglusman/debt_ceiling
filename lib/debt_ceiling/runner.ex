@@ -1,6 +1,7 @@
 defmodule DebtCeiling.Runner do
   @moduledoc """
-  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing.
+  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing itself, but a source may:
+  `:debt_tags` compiles the project, and Mix prints that.
 
   Modes:
 
@@ -49,7 +50,7 @@ defmodule DebtCeiling.Runner do
   alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
-  alias DebtCeiling.Runner.{Base, LedgerBase}
+  alias DebtCeiling.Runner.{Base, LedgerBase, Once}
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
 
   @modes [:local, :check, :update]
@@ -91,11 +92,11 @@ defmodule DebtCeiling.Runner do
          :ok <- check_config_root(config, root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
          {:ok, base} <- Base.prepare(root, opts[:base]) do
-      {:ok, report(root, config, rules, base, opts)}
+      Once.scope(&{:ok, report(root, config, rules, base, &1, opts)})
     end
   end
 
-  defp report(root, config, rules, base, opts) do
+  defp report(root, config, rules, base, once, opts) do
     base_totals = Base.ceiling_totals(base, root, rules)
     today = opts[:today] || Date.utc_today()
 
@@ -106,7 +107,8 @@ defmodule DebtCeiling.Runner do
       rule: nil,
       changed_files: base && base.changed_files,
       cache_dir: Path.join(root, "_build/debt_ceiling/cache"),
-      today: today
+      today: today,
+      once: once
     }
 
     {ledger_base, ledger_notes} =

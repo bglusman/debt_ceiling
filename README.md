@@ -177,15 +177,16 @@ without `u` reads it as bytes. Narrow `glob:` to leave such files out.
 
 A source is a module implementing `DebtCeiling.Source`: `id/0` and `findings/2`, which returns
 `{:ok, findings}` for the files in `ctx.files`. Those are the rule's files (its paths, minus the
-excludes) that match the source's `file_glob/1`, Elixir source (`"**/*.{ex,exs}"`) without one. A
+excludes) that match the source's `file_glob/1`, Elixir source (`"**/*.{ex,exs}"`) without one. With
+`{:ok, findings, notes}` it also gives lines to print under the rule, such as what it left out. A
 finding's key is a non-empty list of strings (`[file]` by default), and a finding without a
 fingerprint is given one. A rule names it with `source:`, as in
 `slow_queries: [source: MyApp.Debt.SlowQueries, policy: :ledger]`.
 
 When a rule's source is a module of your own, the Mix tasks compile the project before they run, so a
-source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. They do so for
-`:debt_tags` too. With only pattern and regex rules they compile nothing. Warnings are never errors in
-that compile, so a [strict tag](#debt-tags) cannot stop `mix debt_ceiling.update`.
+source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. A `:debt_tags`
+rule compiles it too, when it runs. With only pattern and regex rules nothing is compiled. Warnings are
+never errors in that compile, so a [strict tag](#debt-tags) cannot stop `mix debt_ceiling.update`.
 
 ### Policies
 
@@ -303,8 +304,11 @@ config tag may name either.
 ### Setup
 
 A tracer records the calls while the project compiles, and a compiler warns about new ones. Both go in
-`mix.exs` (each app's in an umbrella), only in the environments the dependency is installed in: without
-the condition, `MIX_ENV=prod mix compile` fails. Extend the list for environments of your own.
+`mix.exs`, only in the environments the dependency is installed in: without the condition,
+`MIX_ENV=prod mix compile` fails. Extend the list for environments of your own.
+
+In an umbrella, the dependency, the compiler and the tracer go in each app's `mix.exs`; `def cli` goes in
+the root's, and `.debt_ceiling.exs` next to that. Run the tasks from the root.
 
 ```elixir
 def project do
@@ -376,17 +380,23 @@ Not counted:
 - a struct in module-body code (e.g. `@default %S{}`);
 - calls in a module created in a process spawned during compilation (`Module.create/3` in `Task.async/1`);
 - calls in code compiled during compilation with no file name (`Code.compile_string/1`);
+- calls from Erlang modules (`src/*.erl`), as the tracer sees only what the Elixir compiler compiles;
 - calls to `Kernel`, `Kernel.SpecialForms` and `Module` (a config tag on one is an error);
-- code in dependencies, files outside the rule's paths, and every `.exs` file, even one in `paths:`: Mix
-  does not compile scripts and tests, so their calls are not recorded.
+- code in dependencies, and files outside the rule's paths;
+- `.exs` files: Mix does not compile scripts and tests, so their calls are not recorded. The report notes
+  how many it left out; one named in the rule's own `paths:` fails the rule.
+
+A tag in `debt_tags:` on a function that its module does not have (a typo, or a function that is gone)
+counts nothing either. The report and the compiler say so.
 
 A `.ex` file in the rule's paths that the current environment does not compile (`test/support` in `:dev`)
 fails the rule, as its calls are unknown: run the task in the environment that compiles it, or leave the
 file out with `paths:` or `exclude:`.
 
-The rule needs a record of each file as it is now. When one is missing or out of date, as with a `_build`
-from a CI cache, the task compiles the project once more with `--force`. If that does not help, the rule
-fails and asks for the tracer; it never counts such a file as zero.
+The rule compiles the project first and needs a record of each file as it is now. When one is missing or
+out of date, as with a `_build` from a CI cache, it compiles once more with `--force`. If that does not
+help, if the project does not compile, or if an app with counted files has no tracer, the rule fails: it
+never counts such a file as zero.
 
 ### Warnings
 

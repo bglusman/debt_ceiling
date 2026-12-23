@@ -86,8 +86,8 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     :ok
   end
 
-  defp run(dir, args) do
-    {output, status} = mix(dir, args)
+  defp run(dir, args, env \\ []) do
+    {output, status} = mix(dir, args, nil, env)
     {status, output}
   end
 
@@ -149,7 +149,63 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     assert length(Regex.scan(~r/^Compiling \d+ files? \(\.ex\)/m, output)) == 2
   end
 
-  test "an app without the tracer fails the rule", %{tmp_dir: dir} do
+  # Mix may return the result of consolidating the protocols instead of the compile's.
+  test "a forced compile that fails in one app is no count", %{tmp_dir: dir} do
+    orders = File.read!(Path.join(dir, "apps/front/lib/orders.ex"))
+    flag = Path.join(dir, "FLAG")
+    raises = "  if File.exists?(#{inspect(flag)}), do: raise(\"flag\")\n  def load"
+
+    consolidated =
+      for app <- ["back", "front"], path = "apps/#{app}/mix.exs", into: %{} do
+        mix_exs = File.read!(Path.join(dir, path))
+        {path, String.replace(mix_exs, "consolidate_protocols: false,", "")}
+      end
+
+    write(
+      dir,
+      Map.put(
+        consolidated,
+        "apps/front/lib/orders.ex",
+        String.replace(orders, "  def load", raises)
+      )
+    )
+
+    assert {0, _} = run(dir, ["debt_ceiling"])
+    assert rows(dir) == @rows
+
+    File.rm_rf!(Path.join(dir, "_build/dev/debt_ceiling/calls"))
+    File.write!(flag, "")
+
+    for args <- [[], ["--check"]] do
+      assert {1, output} = run(dir, ["debt_ceiling" | args])
+      assert output =~ "error: the project does not compile"
+      assert rows(dir) == @rows
+    end
+
+    File.rm!(flag)
+    assert {0, _} = run(dir, ["debt_ceiling", "--check"])
+  end
+
+  test "a config tag on a function that is not there is reported once", %{tmp_dir: dir} do
+    config = File.read!(Path.join(dir, ".debt_ceiling.exs"))
+    tag = "debt_tags: [{{Back.Pricing, :comput, 2}, reason: \"a typo\"}, "
+    write(dir, %{".debt_ceiling.exs" => String.replace(config, "debt_tags: [", tag)})
+
+    assert {0, output} = run(dir, ["debt_ceiling"])
+    text = "debt_tags: the tag on Back.Pricing.comput/2 counts no calls"
+    assert length(String.split(output, "note: " <> text)) == 2
+    # The app that has the module, and the one that calls it.
+    assert length(String.split(output, "debt: " <> text)) == 3
+  end
+
+  test "MIX_DEBUG=1 changes nothing", %{tmp_dir: dir} do
+    assert {0, output} = run(dir, ["debt_ceiling"], [{"MIX_DEBUG", "1"}])
+    assert output =~ "-> Running mix compile.debt_ceiling"
+    assert rows(dir) == @rows
+  end
+
+  test "an app without the tracer fails the rule",
+       %{tmp_dir: dir} do
     plain = String.replace(mix_exs(:back, @shared), "tracers: [DebtCeiling.Tracer]", "")
     write(dir, %{"apps/back/mix.exs" => plain})
 

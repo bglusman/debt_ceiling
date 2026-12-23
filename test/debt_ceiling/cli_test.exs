@@ -49,10 +49,10 @@ defmodule DebtCeiling.CLITest do
       assert tasks(dir) == ["loadpaths", @compile_task]
     end
 
-    test "compiles the project for debt tags", %{tmp_dir: dir} do
+    test "leaves the compile for debt tags to their source", %{tmp_dir: dir} do
       for source <- [":debt_tags", "DebtCeiling.Sources.DebtTags"] do
         write_config(dir, "[rules: [debt_calls: [source: #{source}]]]")
-        assert tasks(dir) == ["loadpaths", @compile_task]
+        assert tasks(dir) == ["loadpaths"]
       end
     end
 
