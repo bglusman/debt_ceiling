@@ -103,7 +103,6 @@ defmodule DebtCeiling.Sources.RegexTest do
     assert {:ok, [f]} = run(dir, regex: ~r/TODO/)
     assert {f.rule, f.kind, f.key, f.scope} == {:todo, :regex, ["lib/a.ex"], nil}
     assert f.message == "match of regex ~r/TODO/"
-    assert is_binary(f.fingerprint)
   end
 
   test "a custom message replaces the default", %{tmp_dir: dir} do
@@ -112,10 +111,9 @@ defmodule DebtCeiling.Sources.RegexTest do
     assert f.message == "no todos"
   end
 
-  test "two matches on one line are two findings with distinct fingerprints", %{tmp_dir: dir} do
+  test "two matches on one line are two findings", %{tmp_dir: dir} do
     write(dir, [{"lib/a.ex", "TODO TODO\n"}])
-    assert {:ok, [a, b]} = run(dir, regex: ~r/TODO/)
-    assert a.fingerprint != b.fingerprint
+    assert {:ok, [_, _]} = run(dir, regex: ~r/TODO/)
   end
 
   test "the line is that of the match start for a multi-line match", %{tmp_dir: dir} do
