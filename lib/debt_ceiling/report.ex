@@ -13,8 +13,9 @@ defmodule DebtCeiling.Report do
   not about one rule. `rules` maps each run rule's name to the rule, so a renderer can show its message.
 
   `overdue` lists the debt tags whose `until:` date has passed and that have calls left, those that fail
-  the run first, then the oldest. `days` is the number of days since the date, and `on_due` what applies:
-  the tag's own setting, or the config's. It is empty as well when no rule on `:debt_tags` ran or when
+  the run first, then the oldest. `days` is the number of days since the date, `on_due` what applies (the
+  tag's own setting, or the config's), `tag_file` and `tag_line` where the tag is (the line is nil for a
+  config tag), and `files` those of the calls. It is empty as well when no rule on `:debt_tags` ran or when
   that rule's `error` says that the calls could not be counted.
   """
 
@@ -36,6 +37,8 @@ defmodule DebtCeiling.Report do
 
   @type overdue :: %{
           tag: String.t(),
+          tag_file: String.t(),
+          tag_line: pos_integer() | nil,
           until: Date.t(),
           days: pos_integer(),
           reason: String.t() | nil,

@@ -99,7 +99,7 @@ defmodule DebtCeiling.Compiler.Messages do
     %Message{
       text:
         "debt: #{Join.caller_name(caller)} calls #{Join.callee_name(tag.target)}#{times}, overdue " <>
-          "since #{tag.until} (#{count(days, "day")}): #{Words.reason(tag.reason)}.",
+          "since #{tag.until} (#{count(days, "day")}): #{Words.reason(tag.reason)}",
       places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
     }
   end

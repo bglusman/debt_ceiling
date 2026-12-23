@@ -122,6 +122,45 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     assert output =~ "apps/back/lib/more.ex Back.More.one/0 #{@compute}: 0 -> 1 (line 2)"
   end
 
+  test "a deadline is for the tags of the project's apps and config, not for a dependency's", %{
+    tmp_dir: dir
+  } do
+    edit = fn file, from, to ->
+      path = Path.join(dir, file)
+      File.write!(path, String.replace(File.read!(path), from, to))
+    end
+
+    edit.("apps/back/lib/pricing.ex", ~s("v1"), ~s("v1", until: ~D[2020-01-31]))
+    own = ~s("the dependency's own", until: ~D[2020-01-31], on_due: :fail)
+    edit.("vendor/old/lib/client.ex", ~s("the dependency's own"), own)
+    edit.(".debt_ceiling.exs", "debt_tags:", "deadlines: [on_due: :fail], debt_tags:")
+
+    assert {1, output} = run(dir, ["debt_ceiling"])
+    assert output =~ "debt: Back.Report.sum/1 calls #{@compute}, overdue since 2020-01-31"
+    assert output =~ "debt: Front.Orders.total/1 calls #{@compute}, overdue since 2020-01-31"
+    # The date is still shown.
+    assert output =~ "Old.Client.put/1 is tagged as debt (the dependency's own, due 2020-01-31)"
+
+    for args <- [[], ["--check"]] do
+      assert {1, output} = run(dir, ["debt_ceiling" | args])
+      assert output =~ "Overdue debt\n  #{@compute} was due 2020-01-31 ("
+      assert output =~ "(apps/back/lib/pricing.ex:3) is overdue (deadlines: [on_due: :fail]): "
+      refute output =~ "Old.Client.put/1"
+    end
+
+    # Nor does it matter what is wrong with it. A tag of the project's own decides.
+    edit.("vendor/old/lib/client.ex", "~D[2020-01-31]", ~s("2020-01-31", since: 1))
+    edit.("apps/back/lib/pricing.ex", "~D[2020-01-31]", "~D[2999-01-31]")
+    assert {0, output} = run(dir, ["debt_ceiling"])
+    assert output =~ "ok debt_calls"
+    refute output =~ "problems"
+
+    mine = ~s([{{Old.Client, :put, 1}, reason: "mine", until: ~D[2020-01-31]}, )
+    edit.(".debt_ceiling.exs", "debt_tags: [", "debt_tags: " <> mine)
+    assert {1, output} = run(dir, ["debt_ceiling"])
+    assert output =~ "Overdue debt\n  Old.Client.put/1 was due 2020-01-31 ("
+  end
+
   test "from an app's directory, the message names the umbrella's root", %{tmp_dir: dir} do
     app = Path.join(dir, "apps/back")
 

@@ -2,10 +2,11 @@ defmodule DebtCeiling.Deadlines do
   @moduledoc false
   # What a tag's `until:` does. A deadline is missed from the day after its date, by the date in UTC, so
   # that every machine and time zone agrees with CI. Only calls can miss one: a tag without calls is
-  # paid off.
+  # paid off. A dependency's own tag has no deadline here: its author does not decide when this project
+  # fails.
   #
-  # The `:debt_tags` source marks the calls (`data/3`). From the marks the runner makes the report's
-  # overdue debt (`overdue/1`), and fails the rule where that was asked for (`judge/3`).
+  # The `:debt_tags` source marks its findings (`tag_data/3` and `call_data/2`). From the marks the runner
+  # makes the report's overdue debt (`overdue/1`), and fails the rule where that was asked for (`judge/3`).
 
   alias DebtCeiling.{Config, Finding, Outcome, Report}
   alias DebtCeiling.Policy.Tier
@@ -15,11 +16,19 @@ defmodule DebtCeiling.Deadlines do
   # The days since the tag's date; nil when it has none, or it is not missed.
   @spec days_overdue(Tag.t(), Date.t()) :: pos_integer() | nil
   def days_overdue(%Tag{until: nil}, _today), do: nil
+  def days_overdue(%Tag{dependency?: true}, _today), do: nil
 
   def days_overdue(%Tag{until: until}, today) do
     days = Date.diff(today, until)
     if days > 0, do: days
   end
+
+  @doc false
+  # The problems of a tag whose deadline cannot be told from what it says.
+  @spec problems(Tag.t()) :: [String.t()]
+  def problems(%Tag{dependency?: true}), do: []
+  def problems(%Tag{deadline_problems: []}), do: []
+  def problems(%Tag{problems: problems}), do: problems
 
   @doc false
   # What a missed deadline of the tag does. The tag's own setting wins over the config's.
@@ -28,60 +37,85 @@ defmodule DebtCeiling.Deadlines do
   def on_due(%Tag{on_due: on_due}, _config), do: on_due
 
   @doc false
-  # The `data` of a finding for a call of tagged code: `overdue:` when the tag's deadline is missed, and
-  # `invalid_deadline:` when what the tag says about its deadline is wrong.
-  @spec data(Tag.t(), Config.t(), Date.t()) :: map()
-  def data(tag, config, today) do
+  # The `data` of the finding of a tag that has calls: `overdue:` when its deadline is missed, and
+  # `invalid_deadline:` when it has `problems/1`.
+  @spec tag_data(Tag.t(), Config.t(), Date.t()) :: map()
+  def tag_data(tag, config, today) do
     on_due = on_due(tag, config)
-    days = days_overdue(tag, today)
 
     overdue =
-      if days,
-        do: %{overdue: %{until: tag.until, days: days, reason: tag.reason, on_due: on_due}},
-        else: %{}
+      if days = days_overdue(tag, today) do
+        set_in = if tag.on_due, do: :tag, else: :deadlines
+        reason = tag.reason
 
-    if tag.deadline_problems == [],
-      do: overdue,
-      else:
-        Map.put(overdue, :invalid_deadline, %{problems: tag.deadline_problems, on_due: on_due})
+        %{
+          overdue: %{until: tag.until, days: days, reason: reason, on_due: on_due, set_in: set_in}
+        }
+      else
+        %{}
+      end
+
+    case problems(tag) do
+      [] -> overdue
+      problems -> Map.put(overdue, :invalid_deadline, %{problems: problems, on_due: on_due})
+    end
   end
 
   @doc false
-  # The overdue tags of the calls that each debt rule counted, those that fail the run first, then the
-  # oldest. A call that more than one rule counts is one call.
+  # The `data` of the finding of a call.
+  @spec call_data(Tag.t(), Date.t()) :: map()
+  def call_data(tag, today), do: if(days_overdue(tag, today), do: %{overdue: true}, else: %{})
+
+  @doc false
+  # The overdue tags in the findings of each debt rule, those that fail the run first, then the oldest. A
+  # call that more than one rule counts is one call.
   @spec overdue([[Finding.t()]]) :: [Report.overdue()]
-  def overdue(calls_by_rule) do
-    calls_by_rule
-    |> Enum.map(fn calls ->
-      for(%{data: %{overdue: overdue}, key: key} <- calls, do: {key, overdue})
-      |> Enum.frequencies()
-    end)
-    |> Enum.reduce(%{}, &Map.merge(&1, &2, fn _call, a, b -> max(a, b) end))
-    |> Enum.group_by(fn {{[_file, _caller, callee], _overdue}, _count} -> callee end)
-    |> Enum.map(fn {callee, [{{_key, overdue}, _count} | _] = calls} ->
-      Map.merge(overdue, %{
-        tag: callee,
-        call_sites: Enum.sum(for {_call, count} <- calls, do: count),
-        files: for({{[file | _], _overdue}, _count} <- calls, uniq: true, do: file) |> Enum.sort()
+  def overdue(findings_by_rule) do
+    calls =
+      findings_by_rule
+      |> Enum.map(fn findings ->
+        Enum.frequencies(
+          for %{kind: :debt_call, data: %{overdue: true}, key: key} <- findings, do: key
+        )
+      end)
+      |> Enum.reduce(%{}, &Map.merge(&1, &2, fn _key, a, b -> max(a, b) end))
+      |> Enum.group_by(fn {[_file, _caller, callee], _count} -> callee end)
+
+    tags = for findings <- findings_by_rule, tag <- overdue_tags(findings), into: %{}, do: tag
+
+    tags
+    |> Enum.map(fn {name, {tag, overdue}} ->
+      overdue
+      |> Map.delete(:set_in)
+      |> Map.merge(%{
+        tag: name,
+        tag_file: tag.file,
+        tag_line: tag.line,
+        call_sites: Enum.sum(for {_key, count} <- calls[name], do: count),
+        files: Enum.sort(for {[file | _], _count} <- calls[name], uniq: true, do: file)
       })
     end)
     |> Enum.sort_by(&{&1.on_due != :fail, -&1.days, &1.tag})
   end
 
+  # Only tags that have calls are marked.
+  defp overdue_tags(findings) do
+    for %{kind: :debt_tag, data: %{overdue: overdue}, key: [_, _, name]} = tag <- findings,
+        do: {name, {tag, overdue}}
+  end
+
   @doc false
-  # Fails the outcome of the rule that counted `calls` when one is of an overdue tag with
-  # `on_due: :fail`, whatever the rule's tier: who sets that asks for the failure. A deadline that is not
-  # valid is never a pass, and fails in the same case.
+  # Fails the outcome of the rule that has these `findings` when one is an overdue tag with
+  # `on_due: :fail`, whatever the rule's tier: who sets that asks for the failure. A deadline that cannot
+  # be told is never a pass, and fails in the same case.
   #
   # An update records what is counted and can settle no deadline, so there it is only for review.
   @spec judge(Outcome.t(), [Finding.t()], :local | :check | :update) :: Outcome.t()
-  def judge(%Outcome{} = outcome, calls, mode) do
-    late =
-      for %{data: %{overdue: %{on_due: :fail}}, key: [_, _, callee]} <- calls,
-          uniq: true,
-          do: callee
+  def judge(%Outcome{} = outcome, findings, mode) do
+    late = for {_name, {_tag, %{on_due: :fail}}} = late <- overdue_tags(findings), do: late
 
-    invalid = for %{data: %{invalid_deadline: %{on_due: on_due}}} <- calls, uniq: true, do: on_due
+    invalid =
+      for %{kind: :debt_tag, data: %{invalid_deadline: %{on_due: on_due}}} <- findings, do: on_due
 
     status =
       cond do
@@ -90,7 +124,14 @@ defmodule DebtCeiling.Deadlines do
         true -> :pass
       end
 
-    notes = for callee <- Enum.sort(late), do: "#{callee} is overdue (on_due: :fail)"
+    notes = late |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&late_note/1)
     %{outcome | status: Tier.worst(outcome.status, status), notes: outcome.notes ++ notes}
+  end
+
+  defp late_note({name, {tag, overdue}}) do
+    line = if tag.line, do: ":#{tag.line}", else: ""
+    setting = if overdue.set_in == :tag, do: "on_due: :fail", else: "deadlines: [on_due: :fail]"
+
+    "#{name} (#{tag.file}#{line}) is overdue (#{setting}): remove its calls or move until:"
   end
 end

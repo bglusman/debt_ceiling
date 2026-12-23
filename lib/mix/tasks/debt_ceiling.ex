@@ -18,7 +18,8 @@ defmodule Mix.Tasks.DebtCeiling do
     * `--base REF` - compare with the base side of git ref `REF`.
     * `--rule NAME` - run only this rule; may be given more than once.
     * `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC). A later one shows
-      which debt tags will be overdue by then.
+      which debt tags will be overdue by then. It is for the report only: the lines on overdue calls that a
+      compile prints, also the one this task runs, go by today's date.
 
   The report starts with the debt tags whose `until:` date has passed and that still have calls. One with
   `on_due: :fail` (its own, or the config's `deadlines:`) fails the run; the baselines are written as they

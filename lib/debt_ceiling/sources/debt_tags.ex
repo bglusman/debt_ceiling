@@ -40,10 +40,13 @@ defmodule DebtCeiling.Sources.DebtTags do
   until no call is left or the date is moved. That is no violation of the ceiling, so a local run still
   writes a fall. `mix debt_ceiling.update` writes the counts and does not fail for it.
 
-  Today is the date in UTC, or `--today`; the day of the deadline itself is not overdue. A tag past its
-  date that this rule counts no calls of gets a note that it can go. A deadline that is not valid, such as
-  `until: "2027-06-30"`, gets a note too, and while the tag has calls the rule is `:review`, or `:fail` with
-  `on_due: :fail`.
+  Today is the date in UTC, or `--today`; the day of the deadline itself is not overdue. Deadlines are for
+  the tags of the project's own code and those in `debt_tags:`; a dependency's own `until:` and `on_due:` are
+  not looked at.
+
+  A tag that may be meant to have a deadline, or another one, gets a note: one with a bad `until:`, such as
+  `"2027-06-30"`, a bad `on_due:`, an `on_due:` without `until:`, or an unknown key, which may be a misspelt
+  one. While such a tag has calls the rule is `:review`, or `:fail` with `on_due: :fail`.
 
   ## Compiling
 
@@ -121,9 +124,9 @@ defmodule DebtCeiling.Sources.DebtTags do
         generated,
         "Not counted: calls from the tagged module itself, dynamic calls, and files Mix does not " <>
           "compile (.exs).",
-        "A tag with until: is overdue from the day after that date (UTC) while it has calls. The report " <>
-          "starts with the overdue tags. They fail the run, whatever the tier, only with " <>
-          "on_due: :fail in the tag or in deadlines:."
+        "A tag of the project with until: is overdue from the day after that date (UTC) while it " <>
+          "has calls. The report starts with the overdue tags. They fail the run, whatever the tier, " <>
+          "only with on_due: :fail in the tag or in deadlines:."
       ],
       "\n"
     )
@@ -147,10 +150,10 @@ defmodule DebtCeiling.Sources.DebtTags do
       {:ok,
        Enum.map(sites, &call(&1, ctx)) ++
          (declared
-          |> Enum.map(&tag(&1, ctx.rule.name, ctx.root))
+          |> Enum.map(&tag(&1, &1.target in called, ctx))
           |> Enum.sort_by(& &1.key)),
        Enum.map(missing, &ConfigTags.text/1) ++
-         deadline_notes(declared -- missing, called, ctx) ++ skipped_scripts(ctx)}
+         problem_notes(declared, called, ctx) ++ skipped_scripts(ctx)}
     end
   end
 
@@ -181,32 +184,19 @@ defmodule DebtCeiling.Sources.DebtTags do
     end
   end
 
-  # The deadlines that are not valid, and those of the tags that have no calls left.
-  defp deadline_notes(tags, called, ctx) do
+  # A tag that may be meant to have a deadline, or another one, is named, called or not.
+  defp problem_notes(tags, called, ctx) do
     for tag <- Enum.sort_by(tags, &Join.callee_name(&1.target)),
-        note = deadline_note(tag, tag.target in called, ctx),
-        do: note
-  end
+        [_ | _] = problems <- [Deadlines.problems(tag)] do
+      fails =
+        if tag.target in called and Deadlines.on_due(tag, ctx.config) == :fail,
+          do: "; with on_due: :fail, mix debt_ceiling fails until they are fixed",
+          else: ""
 
-  defp deadline_note(%Tag{deadline_problems: [_ | _] = problems} = tag, called?, ctx) do
-    fails =
-      if called? and Deadlines.on_due(tag, ctx.config) == :fail,
-        do: "; with on_due: :fail, mix debt_ceiling fails until it is",
-        else: ""
-
-    "the deadline of #{Join.callee_name(tag.target)}#{Join.tag_place(tag, ctx.root)} is not valid: " <>
-      Enum.join(problems, "; ") <> fails
-  end
-
-  defp deadline_note(tag, false, ctx) do
-    if Deadlines.days_overdue(tag, ctx.today) do
-      "#{Join.callee_name(tag.target)} was due #{tag.until} and this rule counts no calls of it: if " <>
-        "nothing else calls it, remove it or its debt tag#{Join.tag_place(tag, ctx.root)}; to keep " <>
-        "refusing new calls, remove only until:"
+      "the tag of #{Join.callee_name(tag.target)}#{Join.tag_place(tag, ctx.root)} has problems: " <>
+        Enum.join(problems, "; ") <> fails
     end
   end
-
-  defp deadline_note(_tag, true, _ctx), do: nil
 
   defp call(%{callee_tag: tag, at: at} = site, ctx) do
     # The line is of the file the call is written in.
@@ -224,25 +214,27 @@ defmodule DebtCeiling.Sources.DebtTags do
       key: Join.site_key(site),
       scope: site.caller,
       message: "calls #{Join.callee_name(tag.target)}#{place}, tagged as debt: #{why(tag)}",
-      data: Deadlines.data(tag, ctx.config, ctx.today)
+      data: Deadlines.call_data(tag, ctx.today)
     )
   end
 
-  defp tag(tag, rule, root) do
-    [file | _] = key = Join.tag_key(tag, root)
+  defp tag(tag, called?, ctx) do
+    [file | _] = key = Join.tag_key(tag, ctx.root)
+
+    # What a dependency says about its deadline is not looked at.
+    problems = if tag.dependency?, do: tag.problems -- tag.deadline_problems, else: tag.problems
 
     problems =
-      if tag.problems == [],
-        do: "",
-        else: "; the tag has problems: #{Enum.join(tag.problems, "; ")}"
+      if problems == [], do: "", else: "; the tag has problems: #{Enum.join(problems, "; ")}"
 
     Finding.new(
-      rule: rule,
+      rule: ctx.rule.name,
       kind: :debt_tag,
       file: file,
       line: tag.line,
       key: key,
-      message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}"
+      message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}",
+      data: if(called?, do: Deadlines.tag_data(tag, ctx.config, ctx.today), else: %{})
     )
   end
 

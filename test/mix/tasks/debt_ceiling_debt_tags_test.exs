@@ -288,14 +288,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert {0, output} = debt(dir, ["--check", "--today", "2999-06-30"])
       refute output =~ "Overdue"
 
-      # Nobody calls it: said once, and it is not overdue debt.
-      paid =
-        "  note: #{@round} was due 2999-01-01 and this rule counts no calls of it: if nothing else " <>
-          "calls it, remove it or its debt tag (lib/pricing.ex:6); to keep refusing new calls, " <>
-          "remove only until:\n"
-
-      assert output =~ paid
-
+      # Nobody calls `round/1`, so there is nothing overdue about it.
       for args <- [["--check"], []] do
         assert {0, output} = debt(dir, args ++ ["--today", "2999-07-12"])
 
@@ -304,7 +297,6 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
                  #{@compute} was due 2999-06-30 (12 days ago): pricing v1. 2 call sites in lib/orders.ex.
 
                ok debt_calls: 4 (baseline 4)
-               #{paid}\
                """
       end
     end
@@ -322,9 +314,14 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert {1, output} = debt(dir)
       assert output =~ "Overdue debt\n  #{@compute} was due 2020-01-31 ("
       assert output =~ "FAIL debt_calls: 4\n"
-      assert output =~ "  note: #{@compute} is overdue (on_due: :fail)\n"
+
+      assert output =~
+               "  note: #{@compute} (lib/pricing.ex:3) is overdue (on_due: :fail): remove its " <>
+                 "calls or move until:\n"
+
       refute output =~ "Ask."
-      refute output =~ "#{@round} is overdue"
+      refute output =~ "note: #{@round}"
+      assert output =~ " in lib/orders.ex. Fails the run.\n"
       assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 4)"
       assert {1, _} = debt(dir, ["--check"])
 
@@ -341,7 +338,8 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert {0, output} = run(dir, ["debt_ceiling.update"])
       assert output =~ "Overdue debt\n"
       assert output =~ "REVIEW debt_calls: 4"
-      assert output =~ "note: #{@compute} is overdue (on_due: :fail)\n"
+      assert output =~ "note: #{@compute} (lib/pricing.ex:3) is overdue (on_due: :fail)"
+      refute output =~ "Fails the run."
       assert output =~ "Updated .debt_ceiling/debt_calls.txt (3 -> 4)"
 
       write(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\nend\n"})
@@ -351,7 +349,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert {0, _} = debt(dir, ["--check"])
     end
 
-    test "deadlines: decides for the tags that do not say, config tags too", %{tmp_dir: dir} do
+    test "a tag's own on_due: wins over deadlines:, in both directions", %{tmp_dir: dir} do
       config = fn on_due, tag ->
         """
         [
@@ -372,22 +370,26 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       })
 
       for {on_due, tag, status} <- [
-            {":fail", "", 1},
             {":fail", ", on_due: :warn", 0},
-            {":warn", "", 0},
             {":warn", ", on_due: :fail", 1}
           ] do
         write(dir, %{".debt_ceiling.exs" => config.(on_due, tag)})
         assert {^status, output} = debt(dir)
         assert output =~ "Shop.Pricing.quote/2 was due 2020-01-31"
         assert output =~ "#{@compute} was due 2020-01-31"
-        refute output =~ "#{@compute} is overdue"
-        assert output =~ "Shop.Pricing.quote/2 is overdue (on_due: :fail)" == (status == 1)
+        refute output =~ "note: #{@compute}"
+
+        assert output =~
+                 "note: Shop.Pricing.quote/2 (.debt_ceiling.exs) is overdue (on_due: :fail)" ==
+                 (status == 1)
       end
 
       assert {0, _} = run(dir, ["debt_ceiling.report", "--format", "json", "--out", "r.json"])
 
-      assert %{"overdue" => [first, second], "rules" => [%{"status" => "fail"} = rule]} =
+      assert %{
+               "overdue" => [first, second],
+               "rules" => [%{"status" => "fail"} = rule]
+             } =
                dir |> Path.join("r.json") |> File.read!() |> Jason.decode!()
 
       assert %{"tag" => "Shop.Pricing.quote/2", "on_due" => "fail", "call_sites" => 1} = first
@@ -395,30 +397,51 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       # The findings are marked as well.
       marked =
-        for %{"data" => %{"overdue" => %{"until" => "2020-01-31"}}} = finding <- rule["findings"],
-            do: finding["key"]
+        for %{"data" => %{"overdue" => overdue}} = finding <- rule["findings"],
+            do: {finding["kind"], is_map(overdue) and Map.take(overdue, ["until", "set_in"])}
 
-      assert length(marked) == 3
+      due = %{"until" => "2020-01-31", "set_in" => "tag"}
+      calls = List.duplicate({"debt_call", false}, 3)
+      assert Enum.sort(marked) == calls ++ List.duplicate({"debt_tag", due}, 2)
     end
 
     test "a date that cannot be read is no pass, and fails with on_due: :fail", %{tmp_dir: dir} do
       shop(dir, %{"lib/pricing.ex" => due(~s(until: "2020-01-31"), ~s(, until: "2020-01-31"))})
 
       note =
-        "note: the deadline of #{@compute} (lib/pricing.ex:3) is not valid: until must be a Date"
+        "note: the tag of #{@compute} (lib/pricing.ex:3) has problems: until must be a Date"
 
       assert {0, output} = debt(dir)
       assert output =~ "REVIEW debt_calls: 4\n"
       assert output =~ note <> "\n"
       # Without a call it can be no missed deadline, but it is wrong all the same.
-      assert output =~ "note: the deadline of #{@round} (lib/pricing.ex:6) is not valid"
+      assert output =~ "note: the tag of #{@round} (lib/pricing.ex:6) has problems: until must be"
       refute output =~ "Overdue"
 
       config = "[rules: [debt_calls: [source: :debt_tags]], deadlines: [on_due: :fail]]"
       write(dir, %{".debt_ceiling.exs" => config})
       assert {1, output} = debt(dir, ["--check"])
       assert output =~ "FAIL debt_calls: 4 (baseline 4)\n"
-      assert output =~ note <> "; with on_due: :fail, mix debt_ceiling fails until it is\n"
+
+      assert output =~
+               note <> "; with on_due: :fail, mix debt_ceiling fails until they are fixed\n"
+
+      # Each of these was meant to be a deadline that fails.
+      write(dir, %{".debt_ceiling.exs" => @rule})
+
+      for {tag, status, problems} <- [
+            {~s(untill: "2020-01-31", on_due: :fail), 1,
+             "unknown key :untill; on_due does nothing without until"},
+            {"on_due: :fail", 1, "on_due does nothing without until"},
+            {"until: ~D[2020-01-31], ondue: :fail", 0, "unknown key :ondue"}
+          ] do
+        write(dir, %{"lib/pricing.ex" => due(tag)})
+        assert {^status, output} = debt(dir)
+        assert output =~ if(status == 1, do: "FAIL debt_calls", else: "REVIEW debt_calls")
+
+        assert output =~
+                 "note: the tag of #{@compute} (lib/pricing.ex:3) has problems: #{problems}"
+      end
 
       write(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\nend\n"})
       assert {0, output} = debt(dir)

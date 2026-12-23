@@ -356,7 +356,9 @@ defmodule DebtCeiling.Format.TerminalTest do
           reason: "pricing v1",
           call_sites: 3,
           files: ["lib/a.ex", "lib/b.ex"],
-          on_due: :warn
+          on_due: :warn,
+          tag_file: "lib/pricing.ex",
+          tag_line: 3
         },
         Map.new(extra)
       )
@@ -392,6 +394,20 @@ defmodule DebtCeiling.Format.TerminalTest do
 
       assert text(report(overdue: [entry])) =~
                "ago): old adapter\\x1B[31m. 9 call sites in lib/1.ex, lib/2.ex, lib/3.ex and 2 more.\n"
+    end
+
+    test "says which one fails the run, unless it is an update" do
+      entries = [overdue(on_due: :fail, days: 1), overdue(reason: "Use the new one!")]
+
+      assert String.starts_with?(text(report(overdue: entries, mode: :check)), """
+             Overdue debt
+               MyApp.Pricing.compute/2 was due 2027-06-30 (1 day ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex. Fails the run.
+               MyApp.Pricing.compute/2 was due 2027-06-30 (12 days ago): Use the new one! 3 call sites in lib/a.ex, lib/b.ex.
+             """)
+
+      update = report(overdue: entries, mode: :update)
+      refute text(update) =~ "Fails the run."
+      assert String.starts_with?(text(update, ansi: true), "\e[33mOverdue debt")
     end
 
     test "its heading is red when a tag fails the run, else yellow" do

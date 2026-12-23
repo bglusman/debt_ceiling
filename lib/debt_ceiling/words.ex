@@ -3,6 +3,8 @@ defmodule DebtCeiling.Words do
   # Pieces of the sentences that the compiler, the debt tag source and the terminal report print.
 
   @named 3
+  # How a sentence ends, also inside a quote or parentheses.
+  @ends for mark <- [".", "!", "?", "…"], close <- ["", "\"", "'", ")", "”"], do: mark <> close
 
   @doc """
   At most three of `names`, and how many more there are.
@@ -43,14 +45,20 @@ defmodule DebtCeiling.Words do
   def one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   @doc """
-  A tag's reason as the end of a sentence, whose full stop follows.
+  A tag's reason as the end of a sentence, or a sentence of its own when it is one.
 
-      iex> DebtCeiling.Words.reason("Use Req.")
-      "Use Req"
+      iex> DebtCeiling.Words.reason("pricing v1")
+      "pricing v1."
+      iex> DebtCeiling.Words.reason("Use the new one!")
+      "Use the new one!"
       iex> DebtCeiling.Words.reason(nil)
-      "no reason given"
+      "no reason given."
   """
   @spec reason(String.t() | nil) :: String.t()
-  def reason(nil), do: "no reason given"
-  def reason(reason), do: reason |> one_line() |> String.trim_trailing(".")
+  def reason(nil), do: "no reason given."
+
+  def reason(reason) do
+    reason = one_line(reason)
+    if String.ends_with?(reason, @ends), do: reason, else: reason <> "."
+  end
 end

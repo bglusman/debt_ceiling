@@ -57,7 +57,7 @@ defmodule DebtCeiling.Sources.DebtTagsTest do
     assert DebtTags.explain(count_macro_generated: false) =~ "Calls that a macro generates do not"
 
     assert DebtTags.explain([]) =~
-             "A tag with until: is overdue from the day after that date (UTC)"
+             "A tag of the project with until: is overdue from the day after that date (UTC)"
 
     assert DebtTags.explain([]) =~ "on_due: :fail"
   end

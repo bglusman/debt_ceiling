@@ -26,6 +26,7 @@ defmodule DebtCeiling.Compiler.AppTags do
     beams = own ++ Enum.map(deps, fn {module, beam, _dep} -> {module, beam} end)
 
     with {:ok, index} <- Tags.index(beams, app.tags_cache),
+         index = %{index | tags: mark_dependencies(index.tags, deps, App.siblings(app))},
          undeclared = App.undeclared(app),
          {[], no_docs} <- no_docs(app, own, deps, undeclared, MapSet.new(index.no_docs)),
          {:ok, tags} <- Join.tags(index, config_tags) do
@@ -35,6 +36,16 @@ defmodule DebtCeiling.Compiler.AppTags do
       {:error, message} -> {:error, [Messages.problem(message)]}
       {errors, warnings} -> {:error, errors ++ warnings}
     end
+  end
+
+  # The umbrella's other apps are the project, not its dependencies.
+  defp mark_dependencies(tags, deps, siblings) do
+    modules =
+      for {module, _beam, dep} <- deps, dep not in siblings, into: MapSet.new(), do: module
+
+    Map.new(tags, fn {target, tag} ->
+      {target, %{tag | dependency?: module(target) in modules}}
+    end)
   end
 
   # A module that moved to another app stays in its old app's directory until that is compiled again.

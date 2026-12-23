@@ -116,6 +116,8 @@ defmodule DebtCeiling.TagsTest do
              ["until must be a Date"], [until: nil]},
             {[reason: "r", strict: "yes"], ["strict must be a boolean"], [strict: false]},
             {[reason: "r", on_due: :error], ["on_due must be :warn or :fail"], [on_due: nil]},
+            {[reason: "r", on_due: :warn], ["on_due does nothing without until"],
+             [on_due: :warn]},
             {[reason: "r", untill: ~D[2027-01-01]], ["unknown key :untill"], [until: nil]},
             {[untill: 1, reson: "r"],
              ["unknown key :untill", "unknown key :reson", "reason is required"], [reason: nil]},
@@ -338,14 +340,17 @@ defmodule DebtCeiling.TagsTest do
       for {meta, expected} <- [
             {[reason: "r", until: date, on_due: :fail], []},
             {[reason: "r"], []},
-            {[until: date, instead: 1, strict: 1, other: 1], []},
+            {[until: date, instead: 1, strict: 1], []},
             {[reason: "r", until: "2027-06-30"], ["until must be a Date"]},
             {[reason: "r", until: date, until: date], ["duplicate key :until"]},
             {[reason: "r", until: date, on_due: :error], ["on_due must be :warn or :fail"]},
-            {[on_due: :fail, on_due: :warn], ["duplicate key :on_due"]},
-            # A misspelt `until:` would otherwise be no deadline.
-            {[reason: "r", untill: date], ["unknown key :untill"]},
-            {[reason: "r", until: date, since: date], []},
+            {[reason: "r", until: date, on_due: :fail, on_due: :warn], ["duplicate key :on_due"]},
+            # A misspelt key may be a deadline.
+            {[reason: "r", untill: "2027-06-30"], ["unknown key :untill"]},
+            {[reason: "r", until: date, ondue: :fail], ["unknown key :ondue"]},
+            {[reason: "r", on_due: :fail], ["on_due does nothing without until"]},
+            {[reason: "r", untill: date, on_due: :fail],
+             ["unknown key :untill", "on_due does nothing without until"]},
             {"by 2027-06-30", ["debt tag must be a keyword list"]}
           ] do
         assert deadline_problems(dir, meta) == expected, inspect(meta)
@@ -357,7 +362,8 @@ defmodule DebtCeiling.TagsTest do
     test "builds config tags for modules and functions" do
       assert Tags.from_config([
                {Legacy, reason: "use Req", instead: "Req"},
-               {{Jason, :decode!, 1}, reason: "use MyApp.JSON.decode!/1", on_due: :fail}
+               {{Jason, :decode!, 1},
+                reason: "use MyApp.JSON.decode!/1", until: ~D[2027-06-30], on_due: :fail}
              ]) ==
                {:ok,
                 [
@@ -372,6 +378,7 @@ defmodule DebtCeiling.TagsTest do
                     target: {Jason, :decode!, 1},
                     arities: 1..1,
                     reason: "use MyApp.JSON.decode!/1",
+                    until: ~D[2027-06-30],
                     on_due: :fail,
                     source: :config,
                     file: ".debt_ceiling.exs"
@@ -383,8 +390,13 @@ defmodule DebtCeiling.TagsTest do
       assert {:ok, [%Tag{on_due: nil}, %Tag{on_due: :warn}]} =
                Tags.from_config([
                  {Legacy, reason: "r"},
-                 {Jason, reason: "r", on_due: :warn}
+                 {Jason, reason: "r", until: ~D[2027-06-30], on_due: :warn}
                ])
+    end
+
+    test "on_due: without until: is an error" do
+      assert Tags.from_config([{Legacy, reason: "r", on_due: :fail}]) ==
+               {:error, "debt_tags[0] (#{inspect(Legacy)}): on_due does nothing without until"}
     end
 
     test "no entries is no tags" do
@@ -591,15 +603,15 @@ defmodule DebtCeiling.TagsTest do
             "not etf",
             :erlang.term_to_binary(:other),
             :erlang.term_to_binary({:debt_ceiling_tags, 999, version, %{}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 3, "0.0.0-other", %{}}),
-            :erlang.term_to_binary({:debt_ceiling_tags, 3, version, %{{"x", 1, 2} => :bad}}),
+            :erlang.term_to_binary({:debt_ceiling_tags, 4, "0.0.0-other", %{}}),
+            :erlang.term_to_binary({:debt_ceiling_tags, 4, version, %{{"x", 1, 2} => :bad}}),
             :erlang.term_to_binary(
-              {:debt_ceiling_tags, 3, version, %{{"x", 1, 2} => {[:bad], %{}}}}
+              {:debt_ceiling_tags, 4, version, %{{"x", 1, 2} => {[:bad], %{}}}}
             ),
             :erlang.term_to_binary(
-              {:debt_ceiling_tags, 3, version, %{{"x", 1, 2} => {[], :bad}}}
+              {:debt_ceiling_tags, 4, version, %{{"x", 1, 2} => {[], :bad}}}
             ),
-            :erlang.term_to_binary({:debt_ceiling_tags, 3, version, [:not_a_map]})
+            :erlang.term_to_binary({:debt_ceiling_tags, 4, version, [:not_a_map]})
           ] do
         File.write!(cache, content)
         assert Tags.index(Enum.to_list(beams), cache) == {:ok, expected}
