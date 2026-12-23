@@ -128,6 +128,15 @@ commit fails until someone runs `mix debt_ceiling` and commits. That is the file
 CI that checks a pull request's merge ref, or a merge queue, finds it before main does. The branch that
 lands second then needs the file written again.
 
+## What the report prints
+
+A rule's `message:` may have several lines: the report prints them, indented under the rule, as does
+`mix debt_ceiling.explain`. That is the one text in the output that the config's author wrote. Everything
+else in a line (file names, findings, notes, a tag's reason, what git says) is on one line, and a line break
+or other control character in it is printed as `\n` or `\xNN`, so nothing in a scanned file can make a line
+of its own, such as a `::error` line that a CI reads as a command. The package prints no such command lines
+itself.
+
 ## Commands
 
 ### `mix debt_ceiling`

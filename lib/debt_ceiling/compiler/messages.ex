@@ -38,7 +38,7 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   # A call a template or other generated code makes is written in a file that is not the caller's.
-  defp written_at(%{at: {file, line}}), do: " at #{file}:#{line}"
+  defp written_at(%{at: {file, line}}), do: " at #{Words.escape_line(file)}:#{line}"
   defp written_at(_site), do: ""
 
   defp why(tag), do: reason(tag) <> if(tag.until, do: ", due #{tag.until}", else: "")
@@ -126,7 +126,7 @@ defmodule DebtCeiling.Compiler.Messages do
     calls =
       cond do
         Enum.any?(sites, &(&1.caller != caller)) ->
-          "#{length(sites)} calls of #{callee} in #{file}"
+          "#{length(sites)} calls of #{callee} in #{Words.escape_line(file)}"
 
         match?([_], sites) ->
           "#{Join.caller_name(caller)} calls #{callee}#{written_at(hd(sites))}"

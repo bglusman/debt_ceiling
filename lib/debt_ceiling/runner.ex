@@ -58,7 +58,7 @@ defmodule DebtCeiling.Runner do
   from `root`, used instead of reading `.debt_ceiling.exs` again).
   """
 
-  alias DebtCeiling.{Config, Context, Deadlines, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.{Config, Context, Deadlines, Files, Finding, Outcome, Report, Rule, Words}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
   alias DebtCeiling.Runner.{Base, LedgerBase, Once}
@@ -103,10 +103,16 @@ defmodule DebtCeiling.Runner do
          {:ok, config} <- load_config(root, opts[:config]),
          :ok <- check_config_root(config, root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
-         {:ok, base} <- Base.prepare(root, opts[:base]) do
+         {:ok, base} <- one_line_error(Base.prepare(root, opts[:base])) do
       Once.scope(&{:ok, report(root, config, rules, base, &1, opts)})
     end
   end
+
+  # What git says, or a ref the caller typed, may hold a line break: the task prints the error as it is.
+  defp one_line_error({:error, message}) when is_binary(message),
+    do: {:error, Words.escape_line(message)}
+
+  defp one_line_error(other), do: other
 
   defp report(root, config, rules, base, once, opts) do
     base_totals = Base.ceiling_totals(base, root, rules)

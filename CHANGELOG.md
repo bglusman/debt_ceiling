@@ -9,6 +9,10 @@
   say so). An advisory rule's rise still passes. The notes name the rows that changed
   (`lib/a.ex: 3 -> 2`), ten at most. A file that was passing `--check` with stale rows now needs
   `mix debt_ceiling` and a commit.
+- A rule's `message:` with several lines is printed as those lines, indented under the rule, by the report and
+  by `mix debt_ceiling.explain`, where it was one line with a literal `\n`. All other text in the report (file
+  names, findings, notes, git's errors, rule names of the base side) stays on one line, with a line break or
+  control character escaped, so a scanned file cannot forge a line of the report.
 - A finding has a `count` (default 1, a non-negative integer): what it adds to its key's row in a ceiling's
   baseline. A source that measures can use it (see the custom sources guide); a bad count is an error of the
   rule. JSON findings carry `count`, and a rise that lists findings says how many there are where that is not

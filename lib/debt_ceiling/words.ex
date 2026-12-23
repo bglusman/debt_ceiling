@@ -45,6 +45,44 @@ defmodule DebtCeiling.Words do
   def one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   @doc """
+  Text on one line, for what a scanned file, git or a failing source can put in a report: a line break
+  becomes `\\n`, and any other control character (ESC included) `\\xNN`, so that the text cannot start a
+  line of its own.
+
+      iex> DebtCeiling.Words.escape_line("a\\nb\\e[31m")
+      "a\\\\nb\\\\x1B[31m"
+  """
+  @spec escape_line(String.t()) :: String.t()
+  def escape_line(text) do
+    text
+    |> String.replace("\n", "\\n")
+    # The pattern matches one byte in 0x00-0x1F or 0x7F, so the match is always a single byte.
+    |> String.replace(~r/[\x00-\x1f\x7f]/, fn <<c>> ->
+      "\\x" <> String.pad_leading(Integer.to_string(c, 16), 2, "0")
+    end)
+  end
+
+  @doc """
+  The lines of text an author wrote in the config (a rule's `message:`), without the blank lines around
+  them and the space at the end of each (the indentation stays), each safe to print as a line: `escape_line/1` is applied to
+  every line, so only the author's own line breaks are kept.
+
+      iex> DebtCeiling.Words.author_lines("\\nUse Settings.\\n  See the guide.  \\n")
+      ["Use Settings.", "  See the guide."]
+  """
+  @spec author_lines(String.t()) :: [String.t()]
+  def author_lines(text) do
+    text
+    |> String.split(["\r\n", "\n"])
+    |> Enum.map(&String.trim_trailing/1)
+    |> Enum.drop_while(&(&1 == ""))
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1 == ""))
+    |> Enum.reverse()
+    |> Enum.map(&escape_line/1)
+  end
+
+  @doc """
   The sentence that says what to use instead, with a leading space; nothing without it.
 
       iex> DebtCeiling.Words.use_instead("MyApp.quote/2")

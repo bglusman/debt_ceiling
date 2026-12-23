@@ -430,6 +430,16 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert out =~ "paths:"
     end
 
+    test "prints each line of a rule's message, the next ones under the first", %{repo: repo} do
+      rules = [todo: [source: :regex, regex: "TODO", message: "One.\n\n  Two.\e[31m\n"]]
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
+
+      assert ["  message: One.", "", "      Two.\\x1B[31m", "  source:" <> _] =
+               text(lines) |> String.split("\n") |> Enum.slice(1, 4)
+    end
+
     test "says what a rule's allow_rise: allows", %{repo: repo} do
       allow = [to: 24, reason: "tenant migration,\n paid back in January"]
       rules = [todo: [source: :regex, regex: "TODO", allow_rise: allow]]
