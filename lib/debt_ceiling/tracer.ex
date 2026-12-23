@@ -220,19 +220,47 @@ defmodule DebtCeiling.Tracer do
   # The stack of the process that runs the compile, or of the one that started it (Mix runs the parallel
   # compiler in a process of its own), has the task that runs the callbacks if this is a whole compile. The
   # depth of a stack trace is limited, a backtrace is not.
-  defp in_whole_compile?(run) do
+  #
+  # Only what is seen to be a direct run is left alone. When a stack cannot be read (the process is gone,
+  # or the VM is older than OTP 25, which does not say who started a process), the run is enrolled as if
+  # it were a whole compile: at worst a callback is left in Mix for a direct run, and the next whole
+  # compile settles its records, which costs a recompile. Leaving a whole compile out would let a failed
+  # one keep its records.
+  defp in_whole_compile?(run), do: compile_kind(run) != :direct
+
+  @doc false
+  # `:whole` when the run is part of `mix compile`, `:direct` when it is seen not to be, `:unknown` when
+  # that cannot be seen. `info` is `Process.info/2`.
+  @spec compile_kind(pid(), (pid(), atom() -> term())) :: :whole | :direct | :unknown
+  def compile_kind(run, info \\ &Process.info/2) do
+    run_stack = backtrace(info, run)
+
     starter =
-      case Process.info(run, :parent) do
-        {:parent, pid} when is_pid(pid) -> [pid]
-        _ -> []
+      case safe_info(info, run, :parent) do
+        {:parent, pid} when is_pid(pid) -> backtrace(info, pid)
+        _ -> nil
       end
 
-    Enum.any?([run | starter], fn pid ->
-      case Process.info(pid, :backtrace) do
-        {:backtrace, trace} -> :binary.match(trace, "Mix.Tasks.Compile.All") != :nomatch
-        _ -> false
-      end
-    end)
+    cond do
+      Enum.any?([run_stack, starter], &(is_binary(&1) and compile_all?(&1))) -> :whole
+      is_binary(run_stack) and is_binary(starter) -> :direct
+      true -> :unknown
+    end
+  end
+
+  defp compile_all?(trace), do: :binary.match(trace, "Mix.Tasks.Compile.All") != :nomatch
+
+  defp backtrace(info, pid) do
+    case safe_info(info, pid, :backtrace) do
+      {:backtrace, trace} when is_binary(trace) -> trace
+      _ -> nil
+    end
+  end
+
+  defp safe_info(info, pid, key) do
+    info.(pid, key)
+  rescue
+    _ -> nil
   end
 
   # What runs that never ended, or are not waited for, left: the direct ones, once they are over, and the

@@ -580,4 +580,56 @@ defmodule DebtCeiling.TracerTest do
       assert Calls.read_all(ctx.calls) == %{}
     end
   end
+
+  describe "compile_kind/2, which tells a whole compile from a direct one" do
+    setup do
+      %{run: self(), starter: spawn(fn -> :ok end)}
+    end
+
+    # `Process.info/2` for the two processes, with the stacks given (a missing one cannot be read).
+    defp info(%{run: run, starter: starter}, stacks) do
+      fn
+        ^run, :parent -> {:parent, starter}
+        pid, :backtrace -> if stack = stacks[pid], do: {:backtrace, stack}
+        _pid, _key -> nil
+      end
+    end
+
+    test "the starter's stack names the task of a whole compile", ctx do
+      stacks = %{
+        ctx.run => "Mix.Compilers.Elixir.compile",
+        ctx.starter => "Mix.Tasks.Compile.All.run"
+      }
+
+      assert Tracer.compile_kind(ctx.run, info(ctx, stacks)) == :whole
+    end
+
+    test "two stacks read that do not name it are a direct run", ctx do
+      stacks = %{
+        ctx.run => "Kernel.ParallelCompiler",
+        ctx.starter => "Mix.Tasks.Compile.Elixir.run"
+      }
+
+      assert Tracer.compile_kind(ctx.run, info(ctx, stacks)) == :direct
+    end
+
+    # What cannot be seen is not a direct run: it is enrolled, which costs a recompile at worst,
+    # while a whole compile left out would keep the records of a compile that failed.
+    test "a stack that cannot be read is unknown, never direct", ctx do
+      assert Tracer.compile_kind(ctx.run, info(ctx, %{ctx.run => "x"})) == :unknown
+      assert Tracer.compile_kind(ctx.run, info(ctx, %{ctx.starter => "x"})) == :unknown
+      assert Tracer.compile_kind(ctx.run, info(ctx, %{})) == :unknown
+      assert Tracer.compile_kind(ctx.run, fn _pid, _key -> raise ArgumentError end) == :unknown
+      assert Tracer.compile_kind(ctx.run, fn _pid, _key -> :undefined end) == :unknown
+    end
+
+    test "a starter that cannot be named (before OTP 25) is unknown", ctx do
+      no_parent = fn
+        _pid, :parent -> raise ArgumentError
+        _pid, :backtrace -> {:backtrace, "Kernel.ParallelCompiler"}
+      end
+
+      assert Tracer.compile_kind(ctx.run, no_parent) == :unknown
+    end
+  end
 end
