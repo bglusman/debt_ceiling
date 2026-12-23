@@ -19,7 +19,7 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
   defp baseline(rows), do: %Baseline{rule: :debt_calls, rows: Map.new(rows)}
 
   defp judge(sites, committed, more \\ []) do
-    project = %{sites: sites, waiting: [], unsure: [], late: %{}}
+    project = %{sites: sites, waiting: [], uncompiled: [], unsure: [], late: %{}}
     NewCalls.judge(sites, committed, fn _tags -> Map.merge(project, Map.new(more)) end)
   end
 
@@ -31,7 +31,14 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
       baseline([{["lib/old.ex", "(tag)", "Old"], 1}, {["lib/a.ex", "A.known/0", "Old"], 1}])
 
     assert %{new: [entry], known: [^known], unset: []} = judge([known, new], committed)
-    assert entry == %{tag: new.callee_tag, sites: [new], ceiling: 2, verdict: {:rises, 3}}
+
+    assert entry == %{
+             tag: new.callee_tag,
+             sites: [new],
+             ceiling: 2,
+             assumed: 0,
+             verdict: {:rises, 3}
+           }
   end
 
   test "one more call than the row has is new" do
@@ -80,6 +87,25 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
       assert entry(new, late: %{"Old" => "lib/old.ex"}).verdict == {:undecided, ["lib/old.ex"]}
       assert entry(new, late: %{"Other" => "lib/other.ex"}).verdict == {:rises, 3}
     end
+  end
+
+  test "the baseline rows of files not compiled in this environment count, not their tags' rows" do
+    committed =
+      baseline([
+        {["test/support/old.ex", "(tag)", "Old"], 1},
+        {["test/support/old.ex", "A.x/0", "Old"], 2},
+        {["test/support/old.ex", "A.y/0", "Other"], 4},
+        {["lib/gone.ex", "A.z/0", "Old"], 1}
+      ])
+
+    new = [site("lib/a.ex", :new, 3)]
+    files = ["test/support/old.ex"]
+    assert %{new: [entry]} = judge(new, committed, uncompiled: files)
+    assert %{ceiling: 4, assumed: 2, verdict: :holds} = entry
+
+    new = [site("lib/a.ex", :new, 3), site("lib/a.ex", :more, 3)]
+    assert %{new: [entry, _]} = judge(new, committed, uncompiled: files)
+    assert %{assumed: 2, verdict: {:rises, 5}} = entry
   end
 
   test "a file whose calls are not all recorded leaves it unknown whether a ceiling holds" do

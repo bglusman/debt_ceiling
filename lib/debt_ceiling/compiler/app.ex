@@ -173,6 +173,33 @@ defmodule DebtCeiling.Compiler.App do
   end
 
   @doc false
+  # Those of `files` that no app compiles in this environment (its `elixirc_paths` leave out
+  # `test/support`, say). None of them is in the app's own source paths; `checked` has those of the
+  # other apps that this run of Mix is done with. Until then an app may compile what is in its
+  # directory, and any app what is in none.
+  @spec uncompiled(t(), [String.t()], %{String.t() => [String.t()]}) :: [String.t()]
+  def uncompiled(%__MODULE__{} = app, files, checked) do
+    siblings = siblings(app)
+    apps = Path.split(Path.relative_to(Path.dirname(app.dir), app.root))
+    sources = checked |> Map.values() |> Enum.concat()
+
+    Enum.filter(files, fn file ->
+      directory = file |> Path.split() |> Enum.drop(length(apps)) |> List.first("")
+      name = if List.starts_with?(Path.split(file), apps), do: String.downcase(directory)
+
+      may_compile =
+        cond do
+          name == String.downcase(Path.basename(app.dir)) -> []
+          name in siblings -> [name]
+          true -> siblings
+        end
+
+      Enum.all?(may_compile, &is_map_key(checked, &1)) and
+        not Enum.any?(sources, &inside?(file, &1))
+    end)
+  end
+
+  @doc false
   # The manifests of the umbrella's other apps.
   @spec other_manifests(t()) :: [Path.t()]
   def other_manifests(%__MODULE__{manifest: own} = app) do

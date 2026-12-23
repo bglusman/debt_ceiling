@@ -37,7 +37,7 @@ defmodule DebtCeiling.Compiler.MessagesTest do
   defp new(tag, overrides \\ []),
     do:
       Map.merge(
-        %{tag: tag, sites: [site(tag)], ceiling: 14, verdict: {:rises, 15}},
+        %{tag: tag, sites: [site(tag)], ceiling: 14, assumed: 0, verdict: {:rises, 15}},
         Map.new(overrides)
       )
 
@@ -75,6 +75,16 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     test "a rise that is larger if files that changed keep their calls" do
       assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15})) =~
                "\n  This raises its ceiling 14 -> 15 or more; CI refuses the rise."
+    end
+
+    test "calls counted from the baseline are named as such" do
+      assert text(new(tag(instead: nil), assumed: 1)) =~
+               "14 -> 15; CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
+                 "file is not compiled in this environment."
+
+      assert text(new(tag(instead: nil), assumed: 2, verdict: :holds)) =~
+               ".txt. 2 of its calls are counted from the baseline, as their files are not compiled in " <>
+                 "this environment."
     end
 
     test "a ceiling it cannot judge yet, or at all" do

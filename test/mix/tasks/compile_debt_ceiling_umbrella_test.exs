@@ -517,6 +517,52 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     end
   end
 
+  describe "counted files that an app does not compile in this environment" do
+    @orders_moved %{
+      "apps/back/lib/report.ex" => @report,
+      "apps/front/lib/orders.ex" => "defmodule Front.Orders do\nend\n"
+    }
+
+    setup %{tmp_dir: dir} do
+      umbrella(
+        dir,
+        Map.merge(@orders_moved, %{
+          ".debt_ceiling.exs" => ~s([paths: ["apps"]]),
+          "apps/back/lib/pricing.ex" => @strict
+        })
+      )
+
+      baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    end
+
+    test "are waited for only until that app was checked", %{tmp_dir: dir} do
+      write(dir, %{"apps/front/test/support/case.ex" => "defmodule Front.Case do\nend\n"})
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+
+      back = Path.join(dir, "apps/back")
+      assert {0, [undecided], _} = compile(back, ["--warnings-as-errors"])
+      assert undecided =~ "is not decided until apps/front/test/support/case.ex compiles."
+    end
+
+    test "are not waited for in the app of the call", %{tmp_dir: dir} do
+      write(dir, %{"apps/back/test/support/case.ex" => "defmodule Back.Case do\nend\n"})
+      assert {0, [@undecided, @holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@holds], _} = compile(Path.join(dir, "apps/back"), ["--warnings-as-errors"])
+    end
+
+    test "outside every app are waited for until all apps were checked", %{tmp_dir: dir} do
+      write(dir, %{
+        ".debt_ceiling.exs" => ~s([paths: ["apps", "shared"]]),
+        "shared/case.ex" => "defmodule Shared.Case do\nend\n"
+      })
+
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+    end
+  end
+
   test "missing docs of an app that is not declared fail that app only", %{tmp_dir: dir} do
     files = fn options ->
       %{

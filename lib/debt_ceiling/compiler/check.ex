@@ -8,7 +8,8 @@ defmodule DebtCeiling.Compiler.Check do
   #
   # In an umbrella each app is checked right after it is compiled, before the apps that depend on it. A
   # verdict on a new call is given only when those cannot change it: when the total is above the ceiling
-  # by the current records alone, or every counted file of every app has one. Until then the call is
+  # by the current records alone, or every counted file of every app has one. (A file that no app
+  # compiles in this environment never will: its baseline rows count instead.) Until then the call is
   # undecided and fails nothing. Its key is kept in the app's manifest, and the first later app whose
   # check can decide it does, at the latest the last one compiled.
 
@@ -302,24 +303,36 @@ defmodule DebtCeiling.Compiler.Check do
     files = Enum.uniq(others ++ for({_callee, {file, _name}} <- late, do: file))
     {recorded, stale} = Calls.load(app.root, files, app.calls_dir)
 
-    waiting =
+    unrecorded =
       for {file, reason} <- stale,
           reason in [:missing, :outdated] or
             (reason == :incomplete and not accepted?(recorded[file], context.pending.manifests)),
           into: MapSet.new(),
           do: file
 
-    current = recorded |> Map.take(others) |> Map.drop(MapSet.to_list(waiting))
+    current = recorded |> Map.take(others) |> Map.drop(MapSet.to_list(unrecorded))
+
+    unrecorded_others = Enum.filter(others, &(&1 in unrecorded))
+    uncompiled = App.uncompiled(app, unrecorded_others, checked(context.pending))
 
     %{
       sites:
         current
         |> Map.merge(Map.drop(context.records, context.outdated))
         |> sites(context, tags),
-      waiting: Enum.filter(others, &(&1 in waiting)),
+      waiting: unrecorded_others -- uncompiled,
+      uncompiled: uncompiled,
       unsure: context.unsure ++ for({file, :errors} <- stale, file in others, do: file),
-      late: for({callee, {file, name}} <- late, file in waiting, into: %{}, do: {callee, name})
+      late: for({callee, {file, name}} <- late, file in unrecorded, into: %{}, do: {callee, name})
     }
+  end
+
+  # The source paths of the other apps that this run of Mix has compiled and checked.
+  defp checked(%{manifests: manifests}) do
+    for {path, %{source_paths: source_paths} = manifest} <- manifests,
+        source_paths != nil and Manifest.this_vm?(manifest),
+        into: %{},
+        do: {Path.basename(path, Path.extname(path)), source_paths}
   end
 
   # An incomplete record is all there will be when the file's own app was checked after it was written:

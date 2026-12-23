@@ -30,6 +30,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       debt: 12 known call sites of tagged code in files just compiled
 
+  A counted file that no app compiles in this environment (`test/support` in `:dev`, say) counts with its
+  rows in the baseline, and the message says how many of the calls are counted so.
+
   It also reports a tag with unknown keys or bad values, `@doc debt:` on a private function (Elixir drops
   the docs of private functions), files whose calls were not recorded, and a config or baseline it
   cannot read.
@@ -50,7 +53,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   The compiler runs for each app right after it is compiled, but a ceiling is one total over all apps. A
   new call is judged when the total is above the ceiling by the calls recorded so far, or when every
   counted file of every app has been compiled. Until then it is undecided: the message names the files
-  it waits for, nothing fails, and the first later app that can decide it does.
+  it waits for, nothing fails, and the first later app that can decide it does. The files of an app
+  without this compiler and the tracer are waited for on every compile, so add both to each app.
 
     * Compile from the umbrella's root to have every new call decided. From an app's directory, Mix
       compiles only that app and its dependencies, and those with `--no-warnings-as-errors`: a new strict
@@ -114,7 +118,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
     # A manifest that cannot be written costs the next run only: every file counts as just compiled.
     kept = Map.take(result, @kept)
-    _ = Manifest.write(app.manifest, struct!(%Manifest{diagnostics: diagnostics}, kept))
+    manifest = %Manifest{diagnostics: diagnostics, source_paths: app.source_paths}
+    _ = Manifest.write(app.manifest, struct!(manifest, kept))
 
     # Mix prints nothing for a custom compiler's diagnostics.
     shell = Mix.shell()
