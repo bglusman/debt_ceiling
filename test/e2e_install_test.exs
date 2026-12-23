@@ -4,9 +4,13 @@ defmodule DebtCeiling.E2EInstallTest do
 
   import DebtCeiling.Test.MixProject
 
+  alias DebtCeiling.ManyFiles
+
   setup {DebtCeiling.Test.TmpDir, :unique}
 
   @moduletag :e2e
+  # Several runs of Mix, a release among them, beside the rest of the suite.
+  @moduletag timeout: 300_000
 
   @root Path.expand("..", __DIR__)
 
@@ -82,8 +86,13 @@ defmodule DebtCeiling.E2EInstallTest do
 
     assert Enum.filter(built, &(Path.relative_to(&1, dir) =~ "debt_ceiling")) == []
 
-    for file <- built, File.regular?(file) do
-      refute File.read!(file) =~ "DebtCeiling", file
+    # A release has thousands of files, and `File` reads them all through one process, shared with the
+    # tests that run at the same time.
+    for file <- built do
+      case ManyFiles.read(file) do
+        {:ok, content} -> refute content =~ "DebtCeiling", file
+        {:error, reason} -> assert reason == :eisdir, file
+      end
     end
   end
 end

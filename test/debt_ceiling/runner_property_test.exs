@@ -2,6 +2,9 @@ defmodule DebtCeiling.RunnerPropertyTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  # Many small projects, one after another: over a minute on a busy machine.
+  @moduletag timeout: 300_000
+
   alias DebtCeiling.{Baseline, Report, Runner}
   alias DebtCeiling.Test.StubSource
 
