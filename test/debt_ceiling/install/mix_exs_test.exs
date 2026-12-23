@@ -231,13 +231,21 @@ defmodule DebtCeiling.Install.MixExsTest do
     end
   end
 
-  test "knows a project that compiles without docs" do
-    assert MixExs.no_docs?(file("[elixirc_options: [docs: false]]"))
-    refute MixExs.no_docs?(file("[elixirc_options: [docs: true]]"))
-    refute MixExs.no_docs?(file("[elixirc_options: [docs: Mix.env() != :prod]]"))
-    refute MixExs.no_docs?(file("[elixirc_options: options()]"))
-    refute MixExs.no_docs?(file("[app: :app]"))
-    refute MixExs.no_docs?("not elixir (")
+  test "knows whether a project compiles with docs" do
+    for {project, functions, docs} <- [
+          {"[elixirc_options: [docs: false]]", "", false},
+          {"[elixirc_options: options()]", "defp options, do: [docs: false]", false},
+          {"[elixirc_options: [docs: Mix.env() == :prod]]", "", :computed},
+          {"[elixirc_options: @options]", "@options [docs: docs?()]", :computed},
+          {"[elixirc_options: [docs: true]]", "", true},
+          {"[elixirc_options: [debug_info: false]]", "", true},
+          {"[elixirc_options: options()]", "defp options, do: []", true},
+          {"[app: :app, docs: [main: \"readme\"]]", "", true}
+        ] do
+      assert {project, MixExs.docs(file(project, functions))} == {project, docs}
+    end
+
+    assert MixExs.docs("not elixir (") == true
   end
 
   test "knows an umbrella and its apps" do

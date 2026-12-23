@@ -382,7 +382,9 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
             {umbrella(%{"a" => app("A", ",\n      elixirc_options: [docs: false]"), "b" => b}),
              "apps/a/mix.exs has `docs: false`, and tags are read from the docs"},
             {umbrella(%{"a" => app("A", "", only_test), "b" => b}),
-             "apps/a/mix.exs has debt_ceiling in :test, but not in :dev"}
+             "apps/a/mix.exs has debt_ceiling in :test, but the check runs in :dev"},
+            {%{"mix.exs" => mix_exs(",\n      elixirc_options: [docs: Mix.env() == :prod]")},
+             "mix.exs computes `docs:`, and tags are read from the docs"}
           ] do
         igniter = install(files)
         config = content(igniter, ".debt_ceiling.exs")
@@ -399,6 +401,20 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       end
     end
 
+    # What the other environments lack does not matter to it.
+    test "is on in an umbrella whose apps have the dependency where the check runs" do
+      only = &~s([{:debt_ceiling, "~> 0.1", only: #{&1}, runtime: false}])
+      files = umbrella(%{"a" => app("A", "", only.(":dev")), "b" => app("B", "")})
+      assert content(install(files), ".debt_ceiling.exs") =~ @live
+
+      files =
+        %{"a" => app("A", "", only.("[:test, :ci]"))}
+        |> umbrella()
+        |> Map.update!("mix.exs", &String.replace(&1, "[:dev, :test]", "[:test, :qa]"))
+
+      assert content(install(files), ".debt_ceiling.exs") =~ @live
+    end
+
     test "is not mentioned to a project that keeps its config" do
       igniter =
         install(%{
@@ -407,6 +423,49 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
         })
 
       refute Enum.any?(igniter.notices, &(&1 =~ "debt_calls"))
+    end
+  end
+
+  # The tests run in :test, so :ci stands for what the environment of the installation lacks.
+  describe "a dependency that is not in :dev" do
+    defp only(env, files \\ %{}, argv \\ []) do
+      mix_exs = String.replace(mix_exs(""), "only: [:dev, :test]", "only: :#{env}")
+      files |> Map.put("mix.exs", mix_exs) |> install(argv)
+    end
+
+    test "is counted in the environment it is in, by hand when Igniter runs in another" do
+      igniter = only(:ci)
+      assert igniter.tasks == []
+
+      assert_has_notice(
+        igniter,
+        &(&1 =~ "Now run `MIX_ENV=ci mix debt_ceiling`, which writes today's counts")
+      )
+
+      assert_has_notice(igniter, &(&1 =~ "Then commit mix.exs, mix.lock, .debt_ceiling/"))
+      refute Enum.any?(igniter.notices, &(&1 =~ "Now commit"))
+
+      igniter = only(:test)
+      assert_has_task(igniter, "debt_ceiling", [])
+      refute Enum.any?(igniter.notices, &(&1 =~ "Now run"))
+      assert_has_notice(igniter, &(&1 =~ "Now commit"))
+    end
+
+    test "has that environment in every command it is told" do
+      for {igniter, prefix} <- [{only(:ci), "MIX_ENV=ci mix"}, {install(), "mix"}] do
+        config = content(igniter, ".debt_ceiling.exs")
+        assert config =~ ~r/^#     #{prefix} debt_ceiling +counts, /m
+        assert config =~ ~r/^#     #{prefix} debt_ceiling\.update +accepts /m
+        assert config =~ ~r/^#     #{prefix} debt_ceiling\.explain RULE +says /m
+
+        assert_has_notice(igniter, fn notice ->
+          notice =~ "run `#{prefix} debt_ceiling --check --base " and
+            notice =~ "in the environment you run `mix debt_ceiling` in"
+        end)
+      end
+
+      kept = only(:ci, %{".debt_ceiling.exs" => "[rules: []]\n"})
+      assert_has_notice(kept, &(&1 =~ "`MIX_ENV=ci mix debt_ceiling` writes any baseline"))
     end
   end
 
@@ -575,7 +634,8 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
         assert text =~ "merge_group:"
         assert text =~ "permissions:\n  contents: read\n"
         assert text =~ "fetch-depth: 0\n"
-        refute text =~ "MIX_ENV"
+        refute text =~ "MIX_ENV:"
+        assert text =~ "if you set MIX_ENV for that, set it here too."
         assert text =~ ~s(run: mix debt_ceiling --check --base "origin/$BASE"\n)
         assert text =~ "BASE: ${{ github.base_ref }}\n"
 
@@ -646,9 +706,10 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
         if env,
           do:
             assert(
-              text =~ "    runs-on: ubuntu-24.04\n    env:\n      MIX_ENV: #{env}\n    steps:\n"
+              text =~
+                "use this one for `mix debt_ceiling` too.\n    env:\n      MIX_ENV: #{env}\n    steps:\n"
             ),
-          else: assert(text =~ "    runs-on: ubuntu-24.04\n    steps:\n")
+          else: refute(text =~ "MIX_ENV:")
       end
     end
   end

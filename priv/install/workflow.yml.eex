@@ -15,8 +15,11 @@ jobs:
   debt_ceiling:
     name: Debt ceiling
     runs-on: ubuntu-24.04
-<%= if @mix_env do %>    env:
+<%= if @mix_env do %>    # Counts can differ between environments: use this one for `mix debt_ceiling` too.
+    env:
       MIX_ENV: <%= @mix_env %>
+<% else %>    # Counts can differ between environments. This is the one of a plain `mix debt_ceiling`:
+    # if you set MIX_ENV for that, set it here too.
 <% end %>    steps:
       - uses: actions/checkout@v7
         with:

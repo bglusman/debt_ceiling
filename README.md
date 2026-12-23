@@ -34,14 +34,15 @@ This needs [Igniter](https://hexdocs.pm/igniter): if you do not have it, run
 - `.debt_ceiling.exs`, with a few rules to start from: calls of code you [tag as debt](#debt-tags), config
   reads, `Process.sleep`, `String.to_atom`, leftover `IO.inspect` and `dbg`, TODOs;
 - the compiler and tracer that rule needs, next to the compilers and tracers your `mix.exs` has (in an
-  umbrella, each app's). Where that has to be done by hand, or the project has `docs: false`, the rule is
-  commented out and the installer says what to do;
+  umbrella, each app's). Where that has to be done by hand, or `docs:` in `elixirc_options` is false or
+  computed, the rule is commented out and the installer says why;
 - `.github/workflows/debt_ceiling.yml`, which checks pull requests and pushes to `main` or `master`, if
   the project has a `.github` directory (`--ci` writes it anyway, `--no-ci` does not).
 
-Then it counts today's debt into `.debt_ceiling/`. Commit all of it. It leaves an existing config or
-workflow alone, and a second run changes nothing. In an umbrella, run it at the root. `--dry-run` and
-`--yes` are Igniter's; see `mix help debt_ceiling.install`.
+Then it counts today's debt into `.debt_ceiling/`, or says what to run if the dependency is not installed
+in `:dev`. Commit all of it. It leaves an existing config or workflow alone, and a second run changes
+nothing. In an umbrella, run it at the root. `--dry-run` and `--yes` are Igniter's; see
+`mix help debt_ceiling.install`.
 
 If `mix deps.compile` then fails on `Mix.Tasks.PhoenixLiveView.Upgrade`, which can follow any
 `mix igniter.install` in a Phoenix project, run `mix deps.compile phoenix_live_view --force` once.

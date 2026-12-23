@@ -1,13 +1,14 @@
 # The debt this project has today is counted in .debt_ceiling/: it may fall, never rise.
 #
-#     mix debt_ceiling                counts, and lowers the ceilings of what fell
-#     mix debt_ceiling.update         accepts a rise, for the reviewer to judge
-#     mix debt_ceiling.explain RULE   says what a rule counts
-#
+<%= for {command, does} <- [
+  {"debt_ceiling", "counts, and lowers the ceilings of what fell"},
+  {"debt_ceiling.update", "accepts a rise, for the reviewer to judge"},
+  {"debt_ceiling.explain RULE", "says what a rule counts"}
+] do %>#     <%= @mix %> <%= String.pad_trailing(command, 28) %><%= does %>
+<% end %>#
 # Change, add or delete rules: https://hexdocs.pm/debt_ceiling lists every option. The rules read lib/
-# (every app's lib/ in an umbrella) unless `paths:` says otherwise. A rise fails
-# `mix debt_ceiling --check`, except in a rule with `tier: :reviewed`, where it is only listed for the
-# reviewer.
+# (every app's lib/ in an umbrella) unless `paths:` says otherwise. A rise fails the run, and CI with it,
+# except in a rule with `tier: :reviewed`, where it is only listed for the reviewer.
 [
   # Tags for code that is not yours to edit, such as a dependency's. For your own, see `debt_calls`.
   # debt_tags: [{{Jason, :decode!, 1}, reason: "raises on bad input"}],

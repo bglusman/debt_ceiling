@@ -26,8 +26,8 @@ defmodule Mix.Tasks.DebtCeiling.Install.Docs do
 
       * `.debt_ceiling.exs`, with a few rules to start from, unless there is one. One counts the calls of
         code tagged as debt, from the first `@doc debt: [reason: "..."]` you write. It is commented out,
-        with the reason, where it would fail: with `docs: false`, or if the next step has to be done by
-        hand;
+        with the reason, where it would fail: with `docs: false` (or a `docs:` that is computed), or if
+        the next step has to be done by hand;
       * the `:debt_ceiling` compiler and the `DebtCeiling.Tracer` tracer in `mix.exs`, next to those
         there are, only in the environments the dependency is installed in. In an umbrella it adds them
         to each app's `mix.exs`, with the dependency. Where it cannot edit a `mix.exs` safely, it leaves the
@@ -37,7 +37,9 @@ defmodule Mix.Tasks.DebtCeiling.Install.Docs do
         a plain `mix debt_ceiling` does, unless the dependency is not installed in `:dev`: then it sets
         `MIX_ENV` to one that has it.
 
-    Then it runs `mix debt_ceiling`, which writes today's counts to `.debt_ceiling/`. Commit all of it.
+    Then it runs `mix debt_ceiling`, which writes today's counts to `.debt_ceiling/`. If the dependency is
+    not installed in the environment this runs in (`only: :test`), it says what to run instead. Commit all of
+    it.
     Run again, it changes nothing that is there.
 
     In an umbrella, run it at the umbrella's root.
@@ -83,7 +85,6 @@ if Code.ensure_loaded?(Igniter) do
     @config ".debt_ceiling.exs"
     @baselines ".debt_ceiling"
     @workflow ".github/workflows/debt_ceiling.yml"
-    @check ~s(mix debt_ceiling --check --base "origin/<base branch>")
 
     # `mix igniter.install` can remove Igniter from the project when it is done.
     @doc false
@@ -161,13 +162,28 @@ if Code.ensure_loaded?(Igniter) do
       dep = Enum.find_value([root | Map.values(apps)], &found(MixExs.dep(&1)))
       envs = if dep, do: dep.envs, else: @envs
 
+      env = check_env(envs)
       {igniter, no_tags} = mix_files(igniter, root, apps, dep, envs)
 
       igniter
-      |> config(root, no_tags)
-      |> workflow(igniter.args.options[:ci], envs)
+      |> config(root, no_tags, env)
+      |> workflow(igniter.args.options[:ci], env)
       |> commit_notice()
     end
+
+    # The environment to set for the package's tasks, on the user's machine and in CI alike: a rule on debt
+    # tags counts what the environment compiles. Nil for that of a plain `mix debt_ceiling`, which is
+    # Mix's choice, wherever it has the dependency.
+    defp check_env(envs) do
+      cond do
+        :dev in envs -> nil
+        :test in envs -> :test
+        true -> hd(envs)
+      end
+    end
+
+    defp mix(nil), do: "mix"
+    defp mix(env), do: "MIX_ENV=#{env} mix"
 
     defp found({:ok, dep}), do: dep
     defp found(:none), do: nil
@@ -187,11 +203,11 @@ if Code.ensure_loaded?(Igniter) do
     # The baselines are written by a `mix` of its own, after the files are: it runs the rules just written.
     # `no_tags` says why the rule on debt tags would fail: it is commented out then, as a check that fails
     # from the start is of no use for the other rules either.
-    defp config(igniter, root, no_tags) do
+    defp config(igniter, root, no_tags, env) do
       if Igniter.exists?(igniter, @config) do
         Igniter.add_notice(
           igniter,
-          "Kept your #{@config}. `mix debt_ceiling` writes any baseline that is missing."
+          "Kept your #{@config}. `#{mix(env)} debt_ceiling` writes any baseline that is missing."
         )
       else
         {igniter, applications} = applications(igniter, root)
@@ -199,10 +215,24 @@ if Code.ensure_loaded?(Igniter) do
         igniter
         |> Igniter.copy_template(template("debt_ceiling.exs.eex"), @config,
           applications: applications,
-          no_tags: no_tags
+          no_tags: no_tags,
+          mix: mix(env)
         )
-        |> Igniter.add_task("debt_ceiling")
+        |> count(env)
         |> no_tags_notice(no_tags)
+      end
+    end
+
+    # Igniter runs a task in the environment it was started in, which may not have the dependency.
+    defp count(igniter, env) do
+      if env in [nil, Mix.env()] do
+        Igniter.add_task(igniter, "debt_ceiling")
+      else
+        Igniter.add_notice(
+          igniter,
+          "Now run `#{mix(env)} debt_ceiling`, which writes today's counts to #{@baselines}/: the " <>
+            "dependency is not installed in #{inspect(Mix.env())}, where this ran."
+        )
       end
     end
 
@@ -260,15 +290,17 @@ if Code.ensure_loaded?(Igniter) do
         own = found(MixExs.dep(text))
         own_envs = if own, do: own.envs, else: envs
         {igniter, reasons} = wire(igniter, path, text, own_envs, dep.source)
-        {igniter, no_tags ++ reasons ++ missing_envs(path, own_envs, envs -- own_envs)}
+        {igniter, no_tags ++ reasons ++ not_checked(path, own_envs, check_env(envs) || :dev)}
       end)
     end
 
-    defp missing_envs(_path, _envs, []), do: []
-
-    defp missing_envs(path, envs, missing) do
-      [has, lacks] = for envs <- [envs, missing], do: Enum.map_join(envs, " and ", &inspect/1)
-      ["#{path} has debt_ceiling in #{has}, but not in #{lacks}"]
+    defp not_checked(path, envs, env) do
+      if env in envs do
+        []
+      else
+        has = Enum.map_join(envs, " and ", &inspect/1)
+        ["#{path} has debt_ceiling in #{has}, but the check runs in #{inspect(env)}"]
+      end
     end
 
     defp no_app_changed(igniter, unread) do
@@ -306,14 +338,20 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     defp no_docs(path, text) do
-      if MixExs.no_docs?(text),
-        do: ["#{path} has `docs: false`, and tags are read from the docs"],
-        else: []
+      case MixExs.docs(text) do
+        true -> []
+        false -> ["#{path} has `docs: false`, and tags are read from the docs"]
+        :computed -> ["#{path} computes `docs:`, and tags are read from the docs"]
+      end
     end
 
-    defp workflow(igniter, false, _envs), do: igniter
+    defp workflow(igniter, false, _env), do: igniter
 
-    defp workflow(igniter, ci, envs) do
+    defp workflow(igniter, ci, env) do
+      check =
+        "`#{mix(env)} debt_ceiling --check --base \"origin/<base branch>\"` for each pull request, in " <>
+          "the environment you run `mix debt_ceiling` in"
+
       cond do
         Igniter.exists?(igniter, @workflow) ->
           Igniter.add_notice(igniter, "Kept your #{@workflow}.")
@@ -322,17 +360,17 @@ if Code.ensure_loaded?(Igniter) do
           Igniter.add_notice(
             igniter,
             "No CI workflow was written: GitHub reads them at the repository's root, and this project is in " <>
-              "#{dir}. Run `#{@check}` there for each pull request."
+              "#{dir}. There, run #{check}."
           )
 
         ci || Igniter.exists?(igniter, ".github") ->
-          write_workflow(igniter, envs)
+          write_workflow(igniter, env)
 
         true ->
           Igniter.add_notice(
             igniter,
             "No CI workflow was written: there is no .github directory (`--ci` writes one anyway). Have " <>
-              "your CI run `#{@check}` for each pull request, with the base branch's history fetched."
+              "your CI run #{check}, with the base branch's history fetched."
           )
       end
     end
@@ -346,7 +384,7 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
-    defp write_workflow(igniter, envs) do
+    defp write_workflow(igniter, env) do
       igniter = Igniter.include_glob(igniter, ".github/workflows/*.{yml,yaml}")
 
       workflows =
@@ -356,16 +394,6 @@ if Code.ensure_loaded?(Igniter) do
 
       paths = Versions.version_files() ++ Enum.sort(workflows)
       files = for path <- paths, {_, text} = read(igniter, path), text, do: {path, text}
-
-      # What a rule on debt tags counts is what the environment compiles, so it has to be the one of a
-      # plain `mix debt_ceiling`. That is Mix's choice, wherever it has the dependency.
-      env =
-        cond do
-          :dev in envs -> nil
-          :test in envs -> :test
-          true -> hd(envs)
-        end
-
       assigns = files |> Versions.find() |> Map.put(:mix_env, env) |> Map.to_list()
       Igniter.copy_template(igniter, template("workflow.yml.eex"), @workflow, assigns)
     end
@@ -391,7 +419,9 @@ if Code.ensure_loaded?(Igniter) do
         # The dependency's own two files, which `mix igniter.install` wrote before this task ran.
         baselines = if @config in changed, do: [@baselines <> "/"], else: []
         files = Enum.uniq(["mix.exs", "mix.lock"] ++ baselines ++ Enum.sort(changed))
-        Igniter.add_notice(igniter, "Now commit #{Enum.join(files, ", ")}.")
+        # `count/2` may have left a step before it.
+        now = if baselines != [] and igniter.tasks == [], do: "Then", else: "Now"
+        Igniter.add_notice(igniter, "#{now} commit #{Enum.join(files, ", ")}.")
       end
     end
   end

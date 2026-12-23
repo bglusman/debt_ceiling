@@ -39,19 +39,36 @@ defmodule DebtCeiling.Install.MixExs do
   end
 
   @doc false
-  # Whether the project says `docs: false` in its `elixirc_options:`. A computed value is not known.
-  @spec no_docs?(String.t()) :: boolean()
-  def no_docs?(text) do
+  # Whether the project compiles with docs, as `docs:` in its `elixirc_options:` says, or a function or
+  # attribute these come from; `:computed` when it is there but not written out.
+  @spec docs(String.t()) :: boolean() | :computed
+  def docs(text) do
     with {:ok, source} <- Source.parse(text),
          {:ok, project} <- project(source),
-         {:ok, options} <- Source.fetch(project, :elixirc_options),
-         true <- Source.items(options) != nil,
-         {:ok, docs} <- Source.fetch(options, :docs) do
-      match?({:__block__, _, [false]}, docs)
+         {:ok, options} <- Source.fetch(project, :elixirc_options) do
+      cond do
+        mentions?(
+          source,
+          options,
+          &match?({{:__block__, _, [:docs]}, {:__block__, _, [false]}}, &1)
+        ) ->
+          false
+
+        mentions?(source, options, &computed_docs?/1) ->
+          :computed
+
+        true ->
+          true
+      end
     else
-      _ -> false
+      _ -> true
     end
   end
+
+  defp computed_docs?({{:__block__, _, [:docs]}, value}),
+    do: not match?({:__block__, _, [true]}, value)
+
+  defp computed_docs?(_node), do: false
 
   @doc false
   # The project's dependency on this package: its source, and the environments it is installed in.
