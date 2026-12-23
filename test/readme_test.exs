@@ -82,7 +82,7 @@ defmodule DebtCeiling.ReadmeTest do
     assert guides ==
              ~w(guides/ci.md guides/configuration.md guides/custom-sources.md guides/debt-tags.md)
 
-    assert guides -- config[:docs][:extras] == []
+    assert guides -- config[:docs].()[:extras] == []
     assert "guides" in config[:package][:files]
   end
 

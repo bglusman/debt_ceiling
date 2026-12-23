@@ -1,8 +1,5 @@
 # Changelog
 
-This is the Elixir package. The Ruby gem of the same name has its own history on the
-[master branch](https://github.com/bglusman/debt_ceiling/tree/master).
-
 ## 0.1.0-alpha.1 (2026-12-23)
 
 First release.

@@ -59,7 +59,7 @@ defmodule DebtCeiling.PublicAPITest do
 
   test "the docs group every public module but the Mix tasks, each once" do
     grouped =
-      Mix.Project.config()[:docs][:groups_for_modules]
+      Mix.Project.config()[:docs].()[:groups_for_modules]
       |> Keyword.values()
       |> Enum.concat()
 
