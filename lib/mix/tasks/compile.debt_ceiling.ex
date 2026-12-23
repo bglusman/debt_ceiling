@@ -63,8 +63,6 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     * A strict call can fail an app though a later app has just lost as many calls, when that is because
       of a macro and not of an edit to its own files: only compiling the later app shows it, and the
       failure comes first. Run `mix compile --no-warnings-as-errors` once.
-    * A file that rescues the failure of one of its own modules counts as not compiled for the other apps
-      until `mix debt_ceiling` has run once.
     * Declare the apps an app calls (`in_umbrella: true`). One that is not declared may be compiled later,
       so the first compile can miss its tags: the calls of them are found by the next compile. For the
       same reason a tag in such an app is undecided while its file has changed, and its missing docs are

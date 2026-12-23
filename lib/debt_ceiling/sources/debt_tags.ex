@@ -43,9 +43,6 @@ defmodule DebtCeiling.Sources.DebtTags do
   say), the project is compiled once more with `--force`, at most once in a run. The rule fails if that
   does not help, or if an app with counted files does not have the tracer. If the project does not
   compile, the run fails whatever the rule's tier.
-
-  A file that rescues the failure of one of its own modules never has a complete record. Only a forced
-  compile that succeeds tells it from one whose compile failed, so each version of such a file costs one.
   """
 
   @behaviour DebtCeiling.Source

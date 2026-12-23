@@ -186,9 +186,10 @@ fingerprint is given one. A rule names it with `source:`, as in
 When a rule's source is a module of your own, the Mix tasks compile the project before they run, so a
 source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. They do so too
 when a rule they run is on `:debt_tags`, or on another source whose `needs/0` is `:compiled`. With only
-pattern and regex rules nothing is compiled. Warnings are never errors in that compile, so a
-[strict tag](#debt-tags) cannot stop `mix debt_ceiling.update`. When the project does not compile, the
-task stops with exit status 1 before any rule runs, and writes nothing.
+pattern and regex rules nothing is compiled, so when your build generates source files, compile before the
+check. Warnings are never errors in that compile, so a [strict tag](#debt-tags) cannot stop
+`mix debt_ceiling.update`. When the project does not compile, the task stops with exit status 1 before any
+rule runs, and writes nothing.
 
 ### Policies
 

@@ -24,13 +24,14 @@ defmodule DebtCeiling.Calls do
   # `compiled_at` (`System.os_time/0`) only tells one compile of a file from the next, for a reader that
   # keeps the one it saw last.
   #
-  # `complete` is false when a module of the file failed to compile, so later calls may be missing. The
-  # `:debt_tags` source makes it `:rescued` once a forced compile that succeeded wrote such a record: the
-  # file rescues that failure, and there are no more calls to have.
+  # `complete` is false when a module of the file failed to compile, so later calls may be missing. It
+  # becomes `:rescued` once the compile has succeeded: the file rescues that failure, and there are no more
+  # calls to have. The tracer does this at the end of the compile, or else the `:debt_tags` source after a
+  # forced one. A compile that fails leaves no records.
   #
-  # A record is current when `complete` is not false, it has no errors, its hash matches the file's content and
-  # its version the package's. Content, not mtime, decides, so a CI cache restored with reset mtimes
-  # stays current.
+  # A record is current when `complete` is not false, it has no errors, its hash matches the file's
+  # content and its version the package's. Content, not mtime, decides, so a CI cache restored with reset
+  # mtimes stays current.
   #
   # `DebtCeiling.Calls.Paths` says where the records and the root are.
 

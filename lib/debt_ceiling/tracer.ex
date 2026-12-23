@@ -34,10 +34,11 @@ defmodule DebtCeiling.Tracer do
   Each file's calls are written when the file finishes compiling, to
   `_build/<env>/debt_ceiling/calls/`, with the file's SHA-256 and the package version, so a stale
   record is found by content rather than by mtime. The previous record is removed when the file
-  starts compiling, and the record of a file with a module that failed to compile is marked
-  incomplete. Paths are relative to the project root (the umbrella's in an umbrella); files outside
-  it are not recorded. The tracer never raises into the compiler: an internal error drops the event
-  and is noted in the record, and without a Mix project it records nothing.
+  starts compiling, and a compile that fails leaves no record of the files it compiled. A file that
+  rescues the failure of one of its own modules has a record, marked as such. Paths are relative to
+  the project root (the umbrella's in an umbrella); files outside it are not recorded. The tracer
+  never raises into the compiler: an internal error drops the event and is noted in the record, and
+  without a Mix project it records nothing.
   """
 
   alias DebtCeiling.Calls
@@ -113,6 +114,7 @@ defmodule DebtCeiling.Tracer do
     with dir when is_binary(dir) <- Paths.calls_dir(),
          {:ok, rel} <- Paths.relative(file, root),
          _ = File.rm(Calls.record_path(dir, rel)),
+         :ok <- after_compile(root, dir, rel),
          {:ok, content} <- File.read(file) do
       %{
         file: file,
@@ -129,6 +131,42 @@ defmodule DebtCeiling.Tracer do
       _ -> nil
     end
   end
+
+  # Only the result of the whole compile says what a record is worth. One callback for each file: files
+  # compile in processes of their own, which share nothing that says the first has registered. Mix runs
+  # the callbacks once `compile.elixir` returns, but not when that task is run directly.
+  defp after_compile(root, dir, rel) do
+    if Paths.mix_project?() do
+      Mix.Task.Compiler.after_compiler(:elixir, fn result ->
+        settle(result, root, dir, rel)
+        result
+      end)
+    end
+
+    :ok
+  end
+
+  # Nothing was compiled: the callback is left from a compile that did not run it.
+  defp settle({:noop, _diagnostics}, _root, _dir, _rel), do: :ok
+
+  # A failed compile may have expanded a macro that is not there any more, and Mix does not always
+  # compile the file again (1.17 and 1.18 do not when the cause is put back with its old mtime), so its
+  # records go, complete or not. In one that succeeded, the file rescued the failure of its module.
+  defp settle(result, root, dir, rel) do
+    if failed?(result) do
+      Calls.delete(dir, [rel])
+    else
+      with {%{^rel => record}, [{^rel, :incomplete}]} <- Calls.load(root, [rel], dir),
+           do: Calls.write(dir, %{record | complete: :rescued})
+    end
+  end
+
+  # With `--warnings-as-errors`, Elixir 1.18 and later save the compile, so that the next one has nothing
+  # to do, and then return an error with nothing but warnings. Its records are as good as any.
+  defp failed?({:error, diagnostics}),
+    do: diagnostics == [] or Enum.any?(diagnostics, &(&1.severity == :error))
+
+  defp failed?(_result), do: false
 
   defp stop(nil, _rest), do: :ok
 
@@ -156,8 +194,8 @@ defmodule DebtCeiling.Tracer do
   end
 
   # A module still open here failed: the record misses its later calls, so it is not complete. A
-  # failure outside any module (a `raise` at the top level, after complete modules) is not visible;
-  # the build fails and Mix compiles the file again, which replaces the record.
+  # failure outside any module (a `raise` at the top level, after complete modules) is not visible
+  # here, but it fails the compile (`settle/4`).
   defp write(state) do
     Calls.write(state.dir, %{
       file: state.rel,

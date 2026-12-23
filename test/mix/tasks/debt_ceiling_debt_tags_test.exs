@@ -355,6 +355,20 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert rows(dir) == rows
     end
 
+    test "of a compile that only warnings failed are kept", ctx do
+      unused = "defmodule Shop.Unused do\n  def a(x), do: (y = 1; x)\nend\n"
+      write(ctx.tmp_dir, %{"lib/unused.ex" => unused})
+
+      # From Elixir 1.18, Mix has kept the compile, and compiles nothing the next time.
+      assert {1, output} = run(ctx.tmp_dir, ["compile", "--warnings-as-errors"])
+      assert output =~ "variable \"y\" is unused"
+
+      assert {0, output} = run(ctx.tmp_dir, ["compile"])
+      refute output =~ "no current call record"
+      assert {0, output} = debt(ctx.tmp_dir, ["--check"])
+      assert compiles(output) == 0
+    end
+
     test "incomplete after a compile that succeeded: they are all there is", ctx do
       write(ctx.tmp_dir, %{
         "lib/rescued.ex" => """
@@ -371,17 +385,17 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       rows = Map.put(ctx.rows, ["lib/rescued.ex", "Shop.Broken.price/1", @round], 1)
 
-      # The compile, and a forced one that shows that there is no more to have: once for each version of
-      # the file.
-      for compiles <- [2, 0] do
+      for compiles <- [1, 0] do
         assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
         assert compiles(output) == compiles
         assert rows(ctx.tmp_dir) == rows
       end
 
-      # Without the `:debt_ceiling` compiler too, and once for all rules.
+      # Mix tells the tracer nothing when an alias runs the Elixir compiler itself. A forced compile then
+      # shows that there is no more to have: once for each version of the file, and for all rules. The
+      # `:debt_ceiling` compiler is not needed.
       write(ctx.tmp_dir, %{
-        "mix.exs" => String.replace(mix_exs(:shop), "[:debt_ceiling]", "[]"),
+        "mix.exs" => mix_exs(:shop, ~s(, aliases: [compile: ["compile.elixir"]])),
         ".debt_ceiling.exs" =>
           "[rules: [debt_calls: [source: :debt_tags], again: [source: :debt_tags]]]"
       })
@@ -396,7 +410,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       end
 
       # An alias that drops `--force` proves nothing about the file.
-      alias = ", aliases: [compile: fn _args -> Mix.Tasks.Compile.run([]) end]"
+      alias = ", aliases: [compile: fn _args -> Mix.Task.run(\"compile.elixir\", []) end]"
       write(ctx.tmp_dir, %{"mix.exs" => mix_exs(:shop, alias)})
       File.rm_rf!(Path.join(ctx.tmp_dir, "_build"))
       assert {1, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
@@ -422,6 +436,68 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert {0, output} = debt(dir)
       assert output =~ "1 file has no current call record; compiling again with --force"
       assert rows(dir) == ctx.rows
+    end
+
+    # This can fail only on Elixir 1.17 and 1.18, where Mix does not compile the files again.
+    test "of a failed compile are gone, also those that look complete", ctx do
+      dir = ctx.tmp_dir
+
+      gen = fn price, check ->
+        """
+        defmodule Shop.Gen do
+          defmacro price(x), do: #{price}
+          defmacro check, do: #{check}
+        end
+        """
+      end
+
+      good = gen.("quote(do: Shop.Pricing.round(unquote(x)))", ":ok")
+
+      write(dir, %{
+        ".debt_ceiling.exs" =>
+          ~s([rules: [debt_calls: [source: :debt_tags, exclude: ["lib/gen.ex"]]]]),
+        "lib/gen.ex" => good,
+        # Compiles, with fewer calls, before the next file fails.
+        "lib/user.ex" => """
+        defmodule Shop.User do
+          require Shop.Gen
+          def a(x), do: Shop.Gen.price(x)
+        end
+        """,
+        # Fails between its modules.
+        "lib/two.ex" => """
+        defmodule Shop.One do
+          def a(x), do: Shop.User.a(x)
+        end
+
+        require Shop.User
+        require Shop.Gen
+        Shop.Gen.check()
+
+        defmodule Shop.Two do
+          def b(x), do: Shop.Pricing.round(x)
+        end
+        """
+      })
+
+      # Mix does not take a file of this very second for unchanged.
+      old = System.os_time(:second) - 60
+      touch = fn -> File.touch!(Path.join(dir, "lib/gen.ex"), old) end
+      touch.()
+      for file <- ["lib/user.ex", "lib/two.ex"], do: File.touch!(Path.join(dir, file), old)
+
+      assert {0, _} = run(dir, ["debt_ceiling.update"])
+      rows = rows(dir)
+      assert map_size(rows) == map_size(ctx.rows) + 2
+
+      write(dir, %{"lib/gen.ex" => gen.("x", "raise(\"half-typed\")")})
+      assert {1, output} = run(dir, ["compile"])
+      assert output =~ "half-typed"
+
+      write(dir, %{"lib/gen.ex" => good})
+      touch.()
+      assert {0, _} = debt(dir)
+      assert rows(dir) == rows
     end
 
     # Mix 1.17 and 1.18 do not compile `lib/cart.ex` again.

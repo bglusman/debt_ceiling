@@ -144,11 +144,11 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     end
   end
 
-  # An incomplete record that a forced compile wrote, and that succeeded, is all there will be of this
-  # version of the file: it rescued the failure of one of its modules. No other compile shows that: a
-  # failed one may have left the record, and Mix does not always compile the file again. All of the app's
-  # files are looked at, for the run's other rules. The record says so from now on, until the file is
-  # compiled again; one that cannot be written stays incomplete.
+  # The tracer marks the record of a file that rescues the failure of one of its modules when the compile
+  # ends. It cannot when the record was written just after that, or when `compile.elixir` was run directly.
+  # A forced compile that succeeded then shows that the record it wrote is all there will be of this
+  # version of the file. All of the app's files are looked at, for the run's other rules. A record that
+  # cannot be written stays incomplete.
   defp accept_rescued(app, since) do
     {records, stale} = load_files(app, App.files(app))
 

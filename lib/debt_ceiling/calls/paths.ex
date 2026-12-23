@@ -45,8 +45,10 @@ defmodule DebtCeiling.Calls.Paths do
     end
   end
 
+  @doc false
   # Mix may be absent (plain `elixirc`) or not running a project.
-  defp mix_project? do
+  @spec mix_project?() :: boolean()
+  def mix_project? do
     Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil
   catch
     :exit, _ -> false
