@@ -418,7 +418,7 @@ defmodule DebtCeiling.Runner.ModesTest do
       assert %Outcome{status: :fail, error: "boom", notes: [note]} = outcome(report, :debt)
 
       assert note ==
-               ".debt_ceiling/debt.txt: line 1: header names rule \"other\", expected \"debt\""
+               ".debt_ceiling/debt.txt: line 1: header names rule \"other\", expected \"debt\"; run mix debt_ceiling.update to write it again"
 
       assert report.written == []
       assert Report.exit_status(report) == 1
@@ -433,7 +433,7 @@ defmodule DebtCeiling.Runner.ModesTest do
       for {write_broken, error} <- [
             {fn -> conflict_markers(repo, :debt) end, @conflict},
             {fn -> GitRepo.write(repo, ".debt_ceiling/debt.txt", "x\n") end,
-             ".debt_ceiling/debt.txt: line 1: expected key columns and a count separated by tabs, got \"x\""}
+             ".debt_ceiling/debt.txt: line 1: expected key columns and a count separated by tabs, got \"x\"; run mix debt_ceiling.update to write it again"}
           ],
           mode <- [:local, :check] do
         write_broken.()
@@ -452,7 +452,7 @@ defmodule DebtCeiling.Runner.ModesTest do
         assert %Outcome{status: :fail, error: error} = outcome(run!(repo, mode: mode), :debt)
 
         assert error ==
-                 ".debt_ceiling/debt.txt: line 1: header names rule \"other\", expected \"debt\""
+                 ".debt_ceiling/debt.txt: line 1: header names rule \"other\", expected \"debt\"; run mix debt_ceiling.update to write it again"
       end
     end
   end

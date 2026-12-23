@@ -161,7 +161,7 @@ defmodule DebtCeiling.Policy.LedgerTest do
     assert out.resolved == []
     assert length(out.findings) == 2
     assert out.total == 2
-    assert "no base to compare with" in out.notes
+    assert "no base to compare with: run with --base REF" in out.notes
   end
 
   test "findings without fingerprints get them assigned on both sides" do

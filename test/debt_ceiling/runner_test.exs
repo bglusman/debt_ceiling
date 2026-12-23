@@ -282,7 +282,7 @@ defmodule DebtCeiling.RunnerTest do
                status: :pass,
                policy: :ledger,
                total: 2,
-               notes: ["no base to compare with"]
+               notes: ["no base to compare with: run with --base REF"]
              } =
                outcome(report, :led)
 

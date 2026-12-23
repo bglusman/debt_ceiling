@@ -521,6 +521,23 @@ defmodule DebtCeiling.ConfigTest do
                Config.from_keyword(config, "/project", skip_unavailable_sources: true)
     end
 
+    test "a mistyped built-in source names the built-in ones" do
+      assert {:error, message} =
+               Config.from_keyword([rules: [own: [source: :regexp, regex: ~r/x/]]], "/project")
+
+      assert message ==
+               "rule :own: unknown source :regexp; built in: :pattern, :regex, :debt_tags; " <>
+                 "or a module that implements DebtCeiling.Source"
+    end
+
+    test "a regex: key implies the regex source" do
+      assert {:ok, %Config{rules: [%{source: DebtCeiling.Sources.Regex}]}} =
+               Config.from_keyword([rules: [own: [regex: ~r/TODO/]]], "/project")
+
+      assert {:error, "rule :own has no source (set source:, pattern: or regex:)"} =
+               Config.from_keyword([rules: [own: [policy: :ceiling]]], "/project")
+    end
+
     test "any other problem with a rule is still an error" do
       for {rule, message} <- [
             {[policy: :ceiling], "rule :own has no source"},

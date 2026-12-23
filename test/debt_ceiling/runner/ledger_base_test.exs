@@ -630,7 +630,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     config(repo, led: [])
     two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})
 
-    assert %Outcome{notes: ["no base to compare with"]} = outcome(run!(repo, []), :led)
+    assert %Outcome{notes: ["no base to compare with: run with --base REF"]} =
+             outcome(run!(repo, []), :led)
+
     assert stub_roots(:led) == [repo]
     refute File.exists?(worktrees(repo))
   end

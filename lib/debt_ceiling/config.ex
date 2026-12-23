@@ -457,6 +457,25 @@ defmodule DebtCeiling.Config do
     end)
   end
 
+  defp inferred_source(spec) do
+    cond do
+      Keyword.has_key?(spec, :pattern) -> :pattern
+      Keyword.has_key?(spec, :regex) -> :regex
+      true -> nil
+    end
+  end
+
+  # A lower-case atom such as :regexp is a mistyped built-in name, not a module.
+  defp custom_source(name, mod) do
+    if String.starts_with?(Atom.to_string(mod), "Elixir.") do
+      {:ok, mod}
+    else
+      {:error,
+       "rule #{inspect(name)}: unknown source #{inspect(mod)}; built in: :pattern, :regex, " <>
+         ":debt_tags; or a module that implements DebtCeiling.Source"}
+    end
+  end
+
   defp resolve_source(name, spec) do
     with {:ok, mod} <- source_module(name, spec) do
       if Code.ensure_loaded?(mod),
@@ -469,15 +488,15 @@ defmodule DebtCeiling.Config do
     source =
       case Keyword.fetch(spec, :source) do
         {:ok, s} -> s
-        :error -> if Keyword.has_key?(spec, :pattern), do: :pattern, else: nil
+        :error -> inferred_source(spec)
       end
 
     case source do
       :pattern -> {:ok, DebtCeiling.Sources.Pattern}
       :regex -> {:ok, DebtCeiling.Sources.Regex}
       :debt_tags -> {:ok, DebtCeiling.Sources.DebtTags}
-      nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
-      mod when is_atom(mod) -> {:ok, mod}
+      nil -> {:error, "rule #{inspect(name)} has no source (set source:, pattern: or regex:)"}
+      mod when is_atom(mod) -> custom_source(name, mod)
       other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
     end
   end
@@ -549,7 +568,9 @@ defmodule DebtCeiling.Config do
         supported_policy(name, source, p)
 
       nil ->
-        {:error, "rule #{inspect(name)} needs a policy: the source has no default"}
+        {:error,
+         "rule #{inspect(name)} needs a policy: the source has no default; set policy: to " <>
+           ":ceiling, :ledger or :signal"}
 
       other ->
         {:error,

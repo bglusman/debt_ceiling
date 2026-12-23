@@ -32,7 +32,7 @@ defmodule DebtCeiling.Policy.Ledger do
 
     case base do
       nil ->
-        %{outcome | notes: ["no base to compare with"]}
+        %{outcome | notes: ["no base to compare with: run with --base REF"]}
 
       base ->
         compare(
