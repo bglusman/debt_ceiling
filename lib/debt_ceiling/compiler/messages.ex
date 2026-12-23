@@ -188,6 +188,18 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   @doc false
+  # The same for a dependency with tags in the baseline.
+  @spec no_package_docs(String.t(), [module(), ...]) :: Message.t()
+  def no_package_docs(package, modules) do
+    problem(
+      "docs are missing for #{some(Enum.map(modules, &inspect/1))} in #{package}; debt tags cannot be " <>
+        "read, and the baseline has some of #{package}'s. Compile it with docs (mix deps.compile " <>
+        "#{package} --force), or tag the code in debt_tags: in .debt_ceiling.exs",
+      :error
+    )
+  end
+
+  @doc false
   @spec problem(String.t(), :warning | :error) :: Message.t()
   def problem(text, severity \\ :warning),
     do: %Message{text: "debt: " <> text, severity: severity}

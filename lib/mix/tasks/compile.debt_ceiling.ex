@@ -48,8 +48,11 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
   The tags of code compiled without docs (`docs: false` in `elixirc_options`) cannot be read; those in the
   config still work. With a rule that counts debt tags, or a baseline of them, each compile says so in one
-  line for each such app. New calls of such code fail nothing, even if its tag is strict and warnings are
-  errors: `mix debt_ceiling` fails the rule instead.
+  line for each such app. It fails nothing for it, even if the tag is strict and warnings are errors.
+  In `mix debt_ceiling` it is an error of the `:debt_tags` rule until the docs are back: exit 1 for a `:hard`
+  rule (the default), and the baseline stays as it is. A baseline without such a rule is not checked by
+  `mix debt_ceiling` at all, so there the line is all you get. A dependency without docs is named only when
+  the baseline has a tag of it.
 
   ## In an umbrella
 

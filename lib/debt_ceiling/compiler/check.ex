@@ -77,7 +77,9 @@ defmodule DebtCeiling.Compiler.Check do
 
     calling = Map.values(records) ++ Map.values(context.pending.records)
 
-    case AppTags.read_all(app, config.debt_tags, calling) do
+    baseline_tags = AppTags.baseline_tags(app.root, rule.name)
+
+    case AppTags.read_all(app, config.debt_tags, calling, baseline_tags) do
       {:ok, tags, late, no_docs, tag_messages} ->
         judged = context |> Map.put(:late, late) |> judge(tags)
         no_docs = no_docs(no_docs, context)

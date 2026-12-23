@@ -41,8 +41,9 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   A file's record must be of the file's content now. When one is not (`_build` came from a CI cache,
   say), the project is compiled once more with `--force`, at most once in a run. The rule fails if that
-  does not help, or if an app with counted files does not have the tracer. If the project does not
-  compile, the run fails whatever the rule's tier.
+  does not help, or if an app with counted files does not have the tracer. It fails too if tags cannot be
+  read because code was compiled without docs: the project's own, or that of a dependency of which the
+  baseline has a tag. If the project does not compile, the run fails whatever the rule's tier.
   """
 
   @behaviour DebtCeiling.Source

@@ -35,7 +35,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
          :ok <- check_compiled_here(files, apps),
          :ok <- check_tracer(apps),
          {:ok, records} <- current_records(apps, ctx.once),
-         {:ok, read} <- tags(ctx.config, apps, records) do
+         {:ok, read} <- tags(ctx, apps, records) do
       {:ok, Map.put(read, :records, Map.values(records))}
     end
   end
@@ -173,15 +173,17 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     end
   end
 
-  defp tags(config, apps, records) do
+  # A tag that cannot be read is an error: it would pass for one that was removed, and lower the baseline.
+  defp tags(%{config: config} = ctx, apps, records) do
     files = Map.new(apps, &{&1.app.name, &1.files})
+    baseline_tags = AppTags.baseline_tags(ctx.root, ctx.rule.name)
 
     read =
       EachApp.map(fn ->
         app = App.current()
         calling = records |> Map.take(files[app.name]) |> Map.values()
 
-        case AppTags.read(app, config.debt_tags, calling) do
+        case AppTags.read(app, config.debt_tags, calling, baseline_tags) do
           {:ok, tags, _late, _messages} ->
             own = Enum.map(App.modules(app), &elem(&1, 0))
             {:ok, %{tags: tags, own: own, missing: ConfigTags.missing(app, config.debt_tags)}}

@@ -230,4 +230,26 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
              "error: 1 file of this rule is not compiled in this environment (dev), so its calls " <>
                "cannot be counted: apps/front/lib/orders.ex."
   end
+
+  test "docs that cannot be read in one app fail the rule and leave the baseline as it was", %{
+    tmp_dir: dir
+  } do
+    assert {0, _} = run(dir, ["debt_ceiling"])
+    declared = File.read!(Path.join(dir, "apps/front/mix.exs"))
+    undeclared = String.replace(declared, "{:back, in_umbrella: true}, ", "")
+
+    for front <- [declared, undeclared] do
+      write(dir, %{
+        "apps/front/mix.exs" => front,
+        "apps/back/mix.exs" => mix_exs(:back, @shared, ", docs: false")
+      })
+
+      for args <- [["debt_ceiling"], ["debt_ceiling", "--check"], ["debt_ceiling.update"]] do
+        assert {1, output} = run(dir, args)
+        assert output =~ "error: docs are disabled for back; debt tags cannot be read"
+        refute output =~ "gone"
+        assert rows(dir) == @rows
+      end
+    end
+  end
 end

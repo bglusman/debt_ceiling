@@ -2,24 +2,27 @@ defmodule DebtCeiling.Compiler.AppTags do
   @moduledoc false
   # Reads the debt tags an app's calls can be calls of.
 
-  alias DebtCeiling.{Calls, Join, Tags}
+  alias DebtCeiling.{Baseline, Calls, Join, Tags}
   alias DebtCeiling.Compiler.{App, Message, Messages}
   alias DebtCeiling.Tags.Tag
+
+  @config ".debt_ceiling.exs"
 
   @typedoc "An app with modules whose docs, and so whose tags, are missing, and the message about it."
   @type no_docs :: {String.t(), Message.t()}
 
   @doc false
-  # `read_all/3` for a count, which would be too low without some of the tags.
+  # `read_all/4` for a count, which would be too low without some of the tags.
   #
   # Modules of the project (the app and the umbrella's other apps it calls) without docs are an error:
   # their tags would read as none, and their calls as zero. Those of an undeclared app are a warning, as
   # an error would stop the compile that brings the docs.
-  @spec read(App.t(), [Tag.t()], [Calls.t()]) ::
+  @spec read(App.t(), [Tag.t()], [Calls.t()], [String.t()]) ::
           {:ok, Join.tags(), %{String.t() => {String.t(), String.t()}}, [Message.t()]}
           | {:error, [Message.t(), ...]}
-  def read(app, config_tags, records) do
-    with {:ok, tags, late, no_docs, messages} <- read_all(app, config_tags, records) do
+  def read(app, config_tags, records, baseline_tags) do
+    with {:ok, tags, late, no_docs, messages} <-
+           read_all(app, config_tags, records, baseline_tags) do
       case no_docs |> Enum.map(&elem(&1, 1)) |> Enum.split_with(&(&1.severity == :error)) do
         {[], warnings} -> {:ok, tags, late, warnings ++ messages}
         {errors, warnings} -> {:error, errors ++ warnings}
@@ -28,16 +31,35 @@ defmodule DebtCeiling.Compiler.AppTags do
   end
 
   @doc false
+  # The doc tags, by name, that a rule's committed baseline has.
+  @spec baseline_tags(Path.t(), atom()) :: [String.t()]
+  def baseline_tags(root, rule) do
+    case Baseline.read(root, rule) do
+      {:ok, %Baseline{rows: rows}} ->
+        for {[file, _, callee] = key, _count} <- rows,
+            Join.tag_key?(key),
+            file != @config,
+            do: callee
+
+      _ ->
+        []
+    end
+  end
+
+  @doc false
   # The tags in force: the doc tags of the app's modules and of the other modules that `records` call,
   # and the config's; with the messages about the doc tags, those about missing docs apart.
   #
+  # Most packages without docs have no tags either: one is only named when `baseline_tags` has a tag of
+  # a module that is called.
+  #
   # Also returned, by callee: the tags read from an umbrella app that this one does not declare, each with
   # its file and what to call that in a message. Such an app may be compiled later, so the tag may be gone.
-  @spec read_all(App.t(), [Tag.t()], [Calls.t()]) ::
+  @spec read_all(App.t(), [Tag.t()], [Calls.t()], [String.t()]) ::
           {:ok, Join.tags(), %{String.t() => {String.t(), String.t()}}, [no_docs()],
            [Message.t()]}
           | {:error, [Message.t(), ...]}
-  def read_all(app, config_tags, records) do
+  def read_all(app, config_tags, records, baseline_tags) do
     own = App.modules(app)
     named = callee_modules(records) ++ Enum.map(config_tags, &module(&1.target))
     deps = app |> App.dep_modules(named -- Enum.map(own, &elem(&1, 0))) |> one_each()
@@ -46,7 +68,9 @@ defmodule DebtCeiling.Compiler.AppTags do
     with {:ok, index} <- Tags.index(beams, app.tags_cache),
          {:ok, tags} <- Join.tags(index, config_tags) do
       undeclared = App.undeclared(app)
-      no_docs = no_docs(app, own, deps, undeclared, MapSet.new(index.no_docs))
+      missing = MapSet.new(index.no_docs)
+      expected = baseline_tags -- Enum.map(config_tags, &Join.callee_name(&1.target))
+      no_docs = no_docs(app, own, deps, undeclared, missing) ++ lost(app, deps, missing, expected)
       late = late(app, tags, for({module, _, dep} <- deps, dep in undeclared, do: {module, dep}))
       {:ok, tags, late, no_docs, tag_problems(app, index.tags, own)}
     else
@@ -109,6 +133,27 @@ defmodule DebtCeiling.Compiler.AppTags do
       end
 
     own_messages ++ sibling_messages
+  end
+
+  # The packages without docs that have some of the `expected` tags.
+  defp lost(app, deps, no_docs, expected) do
+    siblings = App.siblings(app)
+
+    deps
+    |> Enum.filter(fn {module, _beam, dep} ->
+      dep not in siblings and module in no_docs and Enum.any?(expected, &of?(&1, module))
+    end)
+    |> Enum.group_by(&elem(&1, 2), &elem(&1, 0))
+    |> Enum.map(fn {dep, modules} -> {dep, Messages.no_package_docs(dep, modules)} end)
+  end
+
+  # Whether a tag's name is the module's or one of its functions', not that of a module nested in it.
+  defp of?(name, module) do
+    case String.split(name, inspect(module), parts: 2) do
+      ["", ""] -> true
+      ["", "." <> function] -> not String.match?(function, ~r/\A[A-Z]/)
+      _ -> false
+    end
   end
 
   # An Erlang module may have no docs whatever the options.

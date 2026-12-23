@@ -350,7 +350,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       app = "DebtCeiling.Compiler.App.current()"
 
       read =
-        "{:error, [message]} = DebtCeiling.Compiler.AppTags.read(#{app}, [], []); " <>
+        "{:error, [message]} = DebtCeiling.Compiler.AppTags.read(#{app}, [], [], []); " <>
           "IO.puts([to_string(message.severity), \" \", message.text])"
 
       assert {output, 0} = mix(dir, ["run", "--no-start", "-e", read])

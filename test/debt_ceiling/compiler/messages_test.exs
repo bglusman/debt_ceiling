@@ -190,6 +190,15 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     assert Messages.failed(2, false) =~ "debt: 2 new calls of tagged code fail this compile: "
   end
 
+  test "no_package_docs/2" do
+    assert %{severity: :error, text: text} = Messages.no_package_docs("old", [Old.Client])
+
+    assert text ==
+             "debt: docs are missing for Old.Client in old; debt tags cannot be read, and the baseline " <>
+               "has some of old's. Compile it with docs (mix deps.compile old --force), or tag the code " <>
+               "in debt_tags: in .debt_ceiling.exs"
+  end
+
   test "no_docs/2" do
     assert %{severity: :error, text: text} = Messages.no_docs(:my_app, :all)
     assert text == "debt: docs are disabled for my_app; debt tags cannot be read"
