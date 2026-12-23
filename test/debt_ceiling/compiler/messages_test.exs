@@ -196,7 +196,8 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
     assert Messages.no_docs(:my_app, [MyApp.A, MyApp.B]).text ==
              "debt: docs are missing for MyApp.A, MyApp.B in my_app; debt tags cannot be read. " <>
-               "Compile my_app with docs (mix compile --force)"
+               "Compile my_app with docs: remove docs: false from its elixirc_options " <>
+               "if it is there, then run mix compile --force"
   end
 
   test "private_tag/3" do

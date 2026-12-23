@@ -181,7 +181,8 @@ defmodule DebtCeiling.Compiler.Messages do
   def no_docs(app, modules) do
     problem(
       "docs are missing for #{some(Enum.map(modules, &inspect/1))} in #{app}; debt tags cannot be " <>
-        "read. Compile #{app} with docs (mix compile --force)",
+        "read. Compile #{app} with docs: remove docs: false from its elixirc_options if it is " <>
+        "there, then run mix compile --force",
       :error
     )
   end

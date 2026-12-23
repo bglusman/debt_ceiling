@@ -758,7 +758,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
   end
 
   @missing "debt: docs are missing for Vault in vault; debt tags cannot be read. " <>
-             "Compile vault with docs (mix compile --force)"
+             "Compile vault with docs: remove docs: false from its elixirc_options " <>
+             "if it is there, then run mix compile --force"
 
   test "missing docs of an app that is not declared are told once", %{tmp_dir: dir} do
     umbrella(dir, undeclared(mix_exs(:vault, @last, ", docs: false")))
