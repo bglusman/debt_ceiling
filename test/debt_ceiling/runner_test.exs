@@ -243,12 +243,77 @@ defmodule DebtCeiling.RunnerTest do
       assert %Outcome{status: :pass, error: nil} = outcome(report, :other)
     end
 
-    test "the default paths may be missing", %{repo: repo} do
+    @tag :unreadable_dir
+    test "an unreadable directory fails the rule and leaves the baseline, whatever the source", %{
+      repo: repo
+    } do
+      GitRepo.write(repo, "lib/a.ex", "")
+      GitRepo.write(repo, "lib/sub/b.ex", "")
+      config(repo, hard: [], adv: [tier: :advisory])
+      baseline(repo, :hard, %{"lib/a.ex" => 2})
+      stub(repo, %{hard: %{"lib/a.ex" => 1}})
+      before = baseline_text(repo, :hard)
+      File.chmod!(Path.join(repo, "lib/sub"), 0o000)
+      on_exit(fn -> File.chmod(Path.join(repo, "lib/sub"), 0o755) end)
+
+      for mode <- [:local, :check, :update] do
+        report = run!(repo, mode: mode)
+        assert %Outcome{status: :fail, error: error, total: nil} = outcome(report, :hard)
+        assert error =~ "cannot read lib/sub: permission denied"
+        assert report.written == []
+        assert baseline_text(repo, :hard) == before
+      end
+    end
+
+    test "a project none of whose default paths exists fails the rule, with the remedy", %{
+      repo: repo
+    } do
+      File.rmdir!(Path.join(repo, "lib"))
+      config(repo, debt: [], own: [paths: ["src"]])
+      baseline(repo, :debt, %{})
+      before = baseline_text(repo, :debt)
+
+      for mode <- [:local, :check, :update] do
+        report = run!(repo, mode: mode)
+
+        assert %Outcome{status: :fail, error: error, total: nil} = outcome(report, :debt)
+        assert error == "none of the default paths exists (lib): set paths: in .debt_ceiling.exs"
+        assert baseline_text(repo, :debt) == before
+      end
+
+      # With a path of its own a rule is not about the default paths.
+      File.mkdir_p!(Path.join(repo, "src"))
+      assert %Outcome{error: nil} = outcome(run!(repo, mode: :check), :own)
+    end
+
+    test "renaming lib in a branch fails --check --base, whatever the totals", %{repo: repo} do
+      config(repo, debt: [])
+      GitRepo.write(repo, "lib/a.ex", "")
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 1}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "rename")
+      GitRepo.git(repo, ["mv", "lib", "src"])
+      baseline(repo, :debt, %{"src/a.ex" => 1})
+      stub(repo, %{debt: %{}})
+      GitRepo.commit(repo, "lib is src")
+
+      report = run!(repo, mode: :check, base: "main")
+
+      assert %Outcome{status: :fail, error: "none of the default paths exists" <> _} =
+               outcome(report, :debt)
+    end
+
+    test "an umbrella's apps without a lib are not missing paths while another has one", %{
+      repo: repo
+    } do
+      File.rmdir!(Path.join(repo, "lib"))
+      GitRepo.write(repo, "apps/one/lib/a.ex", "")
+      GitRepo.write(repo, "apps/two/mix.exs", "")
       config(repo, debt: [])
       baseline(repo, :debt, %{})
 
-      assert %Outcome{status: :pass, error: nil, total: 0} =
-               outcome(run!(repo, mode: :check), :debt)
+      assert %Outcome{status: :pass, error: nil} = outcome(run!(repo, mode: :check), :debt)
     end
 
     test "a branch that deletes a configured directory still gets a report against its base", %{
@@ -282,7 +347,7 @@ defmodule DebtCeiling.RunnerTest do
                status: :pass,
                policy: :ledger,
                total: 2,
-               notes: ["no base to compare with"]
+               notes: ["no base to compare with: run with --base REF"]
              } =
                outcome(report, :led)
 
@@ -296,7 +361,9 @@ defmodule DebtCeiling.RunnerTest do
       GitRepo.write(
         repo,
         "stub_findings.exs",
-        inspect(%{sig: [[file: "lib/a.ex", data: %{violation: true}], [file: "lib/b.ex"]]})
+        inspect(%{
+          sig: [[file: "lib/a.ex", violation: true], [file: "lib/b.ex", data: %{violation: true}]]
+        })
       )
 
       assert %Outcome{status: :fail, total: 1} = outcome(run!(repo, []), :sig)
@@ -388,8 +455,7 @@ defmodule DebtCeiling.RunnerTest do
       config(repo, a: [])
 
       assert {:error, message} = Runner.run(repo, rules: [:a, :nope])
-      assert message =~ ":nope"
-      assert message =~ ":a"
+      assert message == "unknown rule nope; configured rules: a"
     end
 
     test "today defaults to the current date and can be set", %{repo: repo} do
@@ -492,7 +558,8 @@ defmodule DebtCeiling.RunnerTest do
 
     test "no config is the install message", %{repo: repo} do
       assert Runner.run(repo, []) ==
-               {:error, "No .debt_ceiling.exs found. Create one (see the README)."}
+               {:error,
+                "No .debt_ceiling.exs found. Run `mix igniter.install debt_ceiling`, or create one (see the README)."}
     end
 
     test "a broken config is its error", %{repo: repo} do

@@ -1,0 +1,181 @@
+# Continuous integration
+
+This guide covers the commands, how to run the check in CI, the `--base` comparison, the JSON report, and
+what the package needs from git and writes to disk.
+
+## Continuous integration
+
+Run the check on pull requests against the base branch. The [installer](configuration.md#installation)
+writes `.github/workflows/debt_ceiling.yml`; by hand, put this there:
+
+```yaml
+name: Debt ceiling
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  debt:
+    name: Debt ceiling
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.18"
+          otp-version: "27"
+      - run: mix deps.get
+      - run: mix debt_ceiling --check --base "origin/$BASE"
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+      - run: mix debt_ceiling --check
+        if: github.event_name != 'pull_request'
+```
+
+With a merge queue, add `merge_group:` under `on:`; it gets the second check, as a push does.
+
+A rule on [debt tags](debt-tags.md) or a [source of your own](custom-sources.md) compiles the project
+first.
+
+This repository checks itself the same way: see its
+[`.debt_ceiling.exs`](https://github.com/bglusman/debt_ceiling/blob/main/.debt_ceiling.exs) and
+[CI workflow](https://github.com/bglusman/debt_ceiling/blob/main/.github/workflows/ci.yml).
+
+## What the base comparison adds
+
+`--check` alone compares the counts with the committed baselines, which the branch itself can raise.
+`--base` also compares them with the baselines committed on the base side, so a raised baseline cannot
+hide a rise, and lists the rules that are new, removed, changed, or configured on the base side without a
+baseline there. A pull request that changes `deadlines:`, `debt_tags:` or `strict:` shows the settings
+that changed; that informs the reviewer and never fails by itself:
+
+```
+Changed settings (they apply to the rules on debt tags): strict
+```
+
+The ledger policy needs `--base`; see [Policies](configuration.md#policies).
+
+The base side is chosen like this:
+
+- On a pull request, `actions/checkout` checks out GitHub's merge ref (the PR merged into the current
+  base). When HEAD's first parent is `REF`'s commit, that commit is the base side.
+- Otherwise (locally, or when the base branch moved after the merge ref was built) the base side is the
+  merge base of `REF` and HEAD, and the report notes when the branch is behind `REF`.
+
+The base commit must be in the clone: use `fetch-depth: 0` (or enough history for the merge base).
+Without it the run stops with "Cannot find the merge base of REF and HEAD; fetch more history
+(fetch-depth: 0) or check the ref."
+
+`scope: :changed` uses the files the branch changed: the PR's commits on a merge ref, and locally also
+uncommitted and untracked files.
+
+## When the team agrees to a rise
+
+`--base` in CI refuses a rise of a hard rule, even after `mix debt_ceiling.update` and a commit. To land
+a rise that was agreed, set the rule's `tier: :reviewed` in the same pull request. The report lists the
+rule as changed and as `REVIEW` for the reviewer, and the check passes. Set it back in the next pull
+request. For one line of code, `exempt_marker:` does it without a rise.
+
+## Commands
+
+### `mix debt_ceiling`
+
+```
+mix debt_ceiling [--check] [--base REF] [--rule NAME]... [--today YYYY-MM-DD]
+```
+
+The local run counts every rule and prints the report. It rewrites a ceiling rule's baseline when the rows
+differ from the counts and the total did not rise, against the committed baseline or, with `--base`, the
+base side (so a fall is kept and rows follow moved code), and prints each file it wrote:
+`Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.` It never raises a total, does not
+seed a missing baseline above the base side's total, and writes nothing for a rule whose source or
+base-side baseline could not be read.
+
+- `--check` - CI mode: writes nothing. Also fails a rule whose committed total is above its count (a fall
+  nobody committed) and a ceiling rule with no committed baseline, whatever the tier. Stale rows with an
+  unchanged total pass.
+- `--base REF` - also compare with the base side of `REF` (see [What the base comparison adds](#what-the-base-comparison-adds)).
+- `--rule NAME` - run only this rule; repeat for more.
+- `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC), for
+  [deadlines](debt-tags.md#deadlines). The report goes by it; what the compiler prints does not.
+
+Exit status: 1 when any rule fails (a hard violation, a hard rule whose source failed, a baseline in
+conflict or unreadable, an overdue debt tag with `on_due: :fail`, or a `--check` failure), when the
+project had to compile and did not, or on a usage error; otherwise 0, whatever the reviewed and advisory
+rules found.
+
+### `mix debt_ceiling.update`
+
+```
+mix debt_ceiling.update [--rule NAME]... [--base REF]
+```
+
+Rewrites the baselines to the current counts, rises included. Use it for a rule that is `:reviewed`, or
+when the team agreed to a rise (see [When the team agrees to a rise](#when-the-team-agrees-to-a-rise)). It
+also replaces a baseline that holds merge conflict markers, which is how a conflict in a baseline file is
+resolved. With `--base`, a rise it wrote is still reported against the base side (and fails a hard
+rule). An overdue debt tag never fails an update.
+
+### `mix debt_ceiling.report`
+
+```
+mix debt_ceiling.report [--format terminal|json] [--base REF] [--rule NAME]... [--today YYYY-MM-DD] [--out PATH]
+```
+
+Renders the report without writing any baseline. It judges as `--check` does, and exits 0 whatever it
+finds (gate with `mix debt_ceiling --check`). With `--today` it shows what will be overdue on that date.
+JSON is written only to `--out`, so compiler output on stdout cannot corrupt it.
+
+### `mix debt_ceiling.explain`
+
+```
+mix debt_ceiling.explain RULE
+```
+
+Prints the rule's message, source, policy, tier, paths and excludes, and what it counts: the pattern or
+regex, where it is allowed and what exempts a line.
+
+## The JSON report
+
+`mix debt_ceiling.report --format json --out report.json` writes a document with `"schema": 1`, every
+finding with its fingerprint, and the overdue tags in `"overdue"`. These fields are for tools:
+
+- Each rule has `"reasons"`, a list of why it did not pass: `rise`, `uncommitted_fall`, `no_baseline`,
+  `overdue`, `error`, `violation`.
+- In `groups[]`, `base_total` is a number or `null`, and `"base"` says which: `"known"`, `"missing"` (the
+  base side has no baseline) or `"unknown"`.
+- A debt tag finding has `data.reason`, `data.instead` and `data.until`. `data.deadline` is the object
+  of the deadline once it is overdue, and `null` before. `data.overdue` is a boolean on both kinds of finding.
+- A call that is in a template has `data.at`, the template's file and line.
+- With `--base`, `lifecycle.changed_settings` lists the settings (`deadlines`, `debt_tags`, `strict`)
+  that changed.
+- A signal finding has the boolean `violation`.
+
+The format may change before 0.1.0.
+
+## Git and platforms
+
+`--base` and ledger rules run git. If `git` is not on the `PATH`, set the executable (a name or a path) in
+`config/config.exs`:
+
+```elixir
+config :debt_ceiling, git_executable: "/opt/bin/git"
+```
+
+Git commands whose output is parsed as data (reading a base side's files, listing changed and untracked
+files) run git through a POSIX `sh`, to discard its stderr; worktree paths are resolved with `sh` too.
+Every other git call runs `git` directly. So Windows is not supported in 0.1.
+
+The package writes under `.debt_ceiling/` (baselines), `_build/debt_ceiling/` (the ledger cache, pruned
+of files older than 30 days, and temporary worktrees), `_build/<env>/debt_ceiling/` (the debt tag
+compiler's records and caches) and, where you ask with `--out PATH`, that path. While a ledger base side
+is computed, git itself registers the temporary worktree under `.git/worktrees/`; it is removed
+afterwards. The package makes no network calls.

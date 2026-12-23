@@ -27,7 +27,7 @@ defmodule DebtCeiling.Build do
   end
 
   defp run(args) do
-    _ = Mix.Task.run("compile", args ++ ["--no-warnings-as-errors"])
+    _ = Mix.Task.run("compile", args ++ ["--no-warnings-as-errors", "--debt-quiet"])
     :ok
   catch
     # Mix has printed the errors. The compilers are enabled for a later run in this VM, which would

@@ -253,6 +253,62 @@ defmodule DebtCeiling.ConfigTest do
     assert msg =~ "expected {:ok, opts} or {:error, message}"
   end
 
+  describe "a source's config-time callbacks" do
+    defp with_callback(callback, action, dir) do
+      for callback <- [:default_policy, :option_keys, :policies, :validate_opts, :needs, :version],
+          do: Process.delete({DebtCeiling.TestCallbackSource, callback})
+
+      Process.put({DebtCeiling.TestCallbackSource, callback}, action)
+      Config.from_keyword([rules: [r: [source: DebtCeiling.TestCallbackSource]]], dir)
+    end
+
+    test "that raise, throw or exit are an error naming the module, never a crash", %{
+      tmp_dir: dir
+    } do
+      for callback <- [:default_policy, :option_keys, :policies, :validate_opts, :needs, :version],
+          action <- [:raise, :throw, :exit] do
+        assert {:error, message} = with_callback(callback, action, dir)
+
+        assert message =~ "rule :r: DebtCeiling.TestCallbackSource.#{callback}/",
+               "#{callback} #{action}: #{message}"
+
+        assert message =~ ~r/(raised|failed)/, message
+      end
+    end
+
+    test "that return junk are an error naming the module and what was expected", %{tmp_dir: dir} do
+      for {callback, junk, expected} <- [
+            {:option_keys, :bad, "a list of atoms"},
+            {:option_keys, ["pattern"], "a list of atoms"},
+            {:option_keys, [:a | :b], "a list of atoms"},
+            {:default_policy, :nope, "one of [:ceiling, :ledger, :signal]"},
+            {:default_policy, "ceiling", "one of [:ceiling, :ledger, :signal]"},
+            {:needs, :both, "one of [:source, :compiled]"},
+            {:version, 0, "a positive integer"},
+            {:version, "1", "a positive integer"}
+          ] do
+        assert {:error, message} = with_callback(callback, {:return, junk}, dir)
+
+        assert message ==
+                 "rule :r: DebtCeiling.TestCallbackSource.#{callback}/0 returned #{inspect(junk)}; " <>
+                   "expected #{expected}",
+               message
+      end
+    end
+
+    test "that work are used", %{tmp_dir: dir} do
+      assert {:ok, %Config{rules: [%Rule{policy: :ceiling}]}} =
+               with_callback(:option_keys, {:return, [:x]}, dir)
+    end
+  end
+
+  test "a module that implements no source is said so, not asked for a policy", %{tmp_dir: dir} do
+    assert {:error, message} = Config.from_keyword([rules: [x: [source: String]]], dir)
+
+    assert message ==
+             "rule :x: String is not a source: it does not implement DebtCeiling.Source (it has no findings/2)"
+  end
+
   test "a rule set to false is dropped", %{tmp_dir: dir} do
     rules = [keep: [source: TestSource], gone: false]
     assert {:ok, %Config{rules: [%Rule{name: :keep}]}} = Config.from_keyword([rules: rules], dir)
@@ -261,6 +317,65 @@ defmodule DebtCeiling.ConfigTest do
   test "an apps/ dir without apps/*/lib falls back to lib", %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, "apps/a"))
     assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([], dir)
+  end
+
+  describe "the umbrella's directory of apps" do
+    setup %{tmp_dir: dir} do
+      for app <- ["a", "b"], do: File.mkdir_p!(Path.join(dir, "services/#{app}/lib"))
+      File.mkdir_p!(Path.join(dir, "apps/z/lib"))
+      :ok
+    end
+
+    test "is the apps_path of mix.exs, not apps", %{tmp_dir: dir} do
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        ~s(defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: "./services/"]\nend\n)
+      )
+
+      assert {:ok, %Config{paths: ["services/a/lib", "services/b/lib"], default_paths?: true}} =
+               Config.from_keyword([], dir)
+
+      assert {:ok, %Config{paths: ["lib"], default_paths?: false}} =
+               Config.from_keyword([paths: ["lib"]], dir)
+    end
+
+    test "is apps only where there is no mix.exs to say", %{tmp_dir: dir} do
+      assert {:ok, %Config{paths: ["apps/z/lib"]}} = Config.from_keyword([], dir)
+    end
+
+    # An `apps/` directory with a `lib` in it does not make a project an umbrella: `lib` would be
+    # dropped from every rule, and what is in it would count as nothing.
+    test "a project that is not an umbrella has lib, whatever apps/ holds", %{tmp_dir: dir} do
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        "defmodule M do\n  use Mix.Project\n  def project, do: []\nend\n"
+      )
+
+      assert {:ok, %Config{paths: ["lib"], default_paths?: true}} = Config.from_keyword([], dir)
+    end
+
+    test "a mix.exs that is not Elixir cannot be judged", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "mix.exs"), "defmodule M do\n  def project, do: [\n")
+
+      assert {:error, message} = Config.from_keyword([], dir)
+      assert message =~ "mix.exs cannot be read"
+      assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([paths: ["lib"]], dir)
+    end
+
+    test "that mix.exs computes is an error naming the remedy, unless paths: are given", %{
+      tmp_dir: dir
+    } do
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        "defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: dir()]\nend\n"
+      )
+
+      assert {:error, message} = Config.from_keyword([], dir)
+      assert message =~ "mix.exs sets apps_path: to something other than a string"
+      assert message =~ "set paths: in .debt_ceiling.exs"
+
+      assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([paths: ["lib"]], dir)
+    end
   end
 
   test "an unreadable apps/ dir does not raise", %{tmp_dir: dir} do
@@ -475,6 +590,30 @@ defmodule DebtCeiling.ConfigTest do
                Config.from_keyword(config, "/project", skip_unavailable_sources: true)
     end
 
+    test "a mistyped built-in source names the built-in ones" do
+      assert {:error, message} =
+               Config.from_keyword([rules: [own: [source: :regexp, regex: ~r/x/]]], "/project")
+
+      assert message ==
+               "rule :own: unknown source :regexp; built in: :pattern, :regex, :debt_tags; " <>
+                 "or a module that implements DebtCeiling.Source"
+    end
+
+    test "pattern and regex rules do not take the signal policy" do
+      for rule <- [[pattern: "TODO", policy: :signal], [regex: ~r/TODO/, policy: :signal]] do
+        assert {:error, message} = Config.from_keyword([rules: [own: rule]], "/project")
+        assert message =~ "supports only policy :ceiling or :ledger, got: :signal"
+      end
+    end
+
+    test "a regex: key implies the regex source" do
+      assert {:ok, %Config{rules: [%{source: DebtCeiling.Sources.Regex}]}} =
+               Config.from_keyword([rules: [own: [regex: ~r/TODO/]]], "/project")
+
+      assert {:error, "rule :own has no source (set source:, pattern: or regex:)"} =
+               Config.from_keyword([rules: [own: [policy: :ceiling]]], "/project")
+    end
+
     test "any other problem with a rule is still an error" do
       for {rule, message} <- [
             {[policy: :ceiling], "rule :own has no source"},
@@ -511,7 +650,8 @@ defmodule DebtCeiling.ConfigTest do
 
     test "a bad entry is a config error naming it", %{tmp_dir: dir} do
       assert Config.from_keyword([debt_tags: [{HTTPoison, untill: ~D[2027-01-01]}]], dir) ==
-               {:error, "debt_tags[0] (HTTPoison): unknown key :untill; reason is required"}
+               {:error,
+                "debt_tags[0] (HTTPoison): unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline; reason is required"}
 
       assert Config.from_keyword([debt_tags: :none], dir) ==
                {:error,
@@ -543,6 +683,67 @@ defmodule DebtCeiling.ConfigTest do
           ] do
         assert Config.from_keyword([deadlines: deadlines], dir) == {:error, message}
       end
+    end
+  end
+
+  describe "a value that is not what it should be is an error, never a crash" do
+    test "a nil exclude is none", %{tmp_dir: dir} do
+      assert {:ok, %Config{exclude: []}} = Config.from_keyword([exclude: nil], dir)
+
+      assert {:ok, %Config{rules: [%{exclude: []}]}} =
+               Config.from_keyword([rules: [a: [pattern: {:module, Foo}, exclude: nil]]], dir)
+    end
+
+    test "text that is not UTF-8 is not a path or a glob", %{tmp_dir: dir} do
+      bad = <<255, 254>>
+      rule = [pattern: {:module, Foo}]
+
+      for keyword <- [
+            [exclude: [bad]],
+            [paths: [bad]],
+            [rules: [a: rule ++ [exclude: [bad]]]],
+            [rules: [a: rule ++ [paths: [bad]]]],
+            [rules: [a: rule ++ [allowed_in: [bad]]]]
+          ] do
+        assert {:error, message} = Config.from_keyword(keyword, dir)
+        assert is_binary(message) and String.valid?(message)
+      end
+    end
+
+    test "whatever a key is given", %{tmp_dir: dir} do
+      values = [nil, 1, :a, "x", %{}, {1}, [nil], [1], [:a], ["a\0b"], [<<255>>], [[]], [%{}]]
+
+      for key <- [:exclude, :paths, :packs, :strict, :deadlines, :debt_tags, :rules],
+          value <- values do
+        assert match?(
+                 {tag, _} when tag in [:ok, :error],
+                 Config.from_keyword([{key, value}], dir)
+               )
+      end
+
+      for key <- [:paths, :exclude, :allowed_in, :regex, :pattern, :policy, :group_by],
+          value <- values,
+          source <- [
+            [pattern: {:module, Foo}],
+            [source: :regex, regex: "x"],
+            [source: :debt_tags]
+          ] do
+        keyword = [rules: [r: [{key, value} | source]]]
+        assert match?({tag, _} when tag in [:ok, :error], Config.from_keyword(keyword, dir))
+      end
+    end
+  end
+
+  describe "strict" do
+    test "is false unless the config says so", %{tmp_dir: dir} do
+      assert {:ok, %Config{strict: false}} = Config.from_keyword([], dir)
+      assert {:ok, %Config{strict: false}} = Config.from_keyword([strict: false], dir)
+      assert {:ok, %Config{strict: true}} = Config.from_keyword([strict: true], dir)
+    end
+
+    test "must be a boolean", %{tmp_dir: dir} do
+      assert Config.from_keyword([strict: :compiler], dir) ==
+               {:error, "strict must be true or false, got: :compiler"}
     end
   end
 end

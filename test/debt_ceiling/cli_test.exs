@@ -4,7 +4,7 @@ defmodule DebtCeiling.CLITest do
   alias DebtCeiling.CLI
 
   # A strict debt tag must not fail the compile before the run.
-  @compile_task "compile --no-warnings-as-errors"
+  @compile_task "compile --no-warnings-as-errors --debt-quiet"
 
   setup {DebtCeiling.Test.TmpDir, :unique}
 
@@ -60,6 +60,15 @@ defmodule DebtCeiling.CLITest do
       write_config(dir, """
       source = Module.concat([MyApp, Source])
       [rules: [mine: [source: source]]]
+      """)
+
+      assert tasks(dir) == ["loadpaths", @compile_task]
+    end
+
+    test "a source module the config resolves without writing it compiles", %{tmp_dir: dir} do
+      write_config(dir, """
+      {rules, _} = Code.eval_string("[mine: [source: MyApp.Source]]")
+      [rules: rules]
       """)
 
       assert tasks(dir) == ["loadpaths", @compile_task]

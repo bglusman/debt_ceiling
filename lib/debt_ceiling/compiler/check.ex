@@ -13,7 +13,7 @@ defmodule DebtCeiling.Compiler.Check do
   # undecided and fails nothing. Its key is kept in the app's manifest, and the first later app whose
   # check can decide it does, at the latest the last one compiled.
 
-  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Join, ManyFiles, Rule}
+  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Files, Join, ManyFiles, Rule, Tags}
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
   alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
   alias DebtCeiling.Tags.Tag
@@ -25,7 +25,8 @@ defmodule DebtCeiling.Compiler.Check do
           compiled?: boolean(),
           files: %{String.t() => Manifest.file()},
           missing: %{String.t() => integer() | nil},
-          undecided: %{[String.t()] => {boolean(), Tag.t() | nil}}
+          undecided: %{[String.t()] => {boolean(), Tag.t() | nil}},
+          no_docs: [String.t()]
         }
 
   # The debt rule's source, by name: a config without such a rule gets the default name.
@@ -36,8 +37,8 @@ defmodule DebtCeiling.Compiler.Check do
 
   @doc false
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
-  # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing` and
-  # `undecided` what the manifest keeps.
+  # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing`,
+  # `undecided` and `no_docs` what the manifest keeps.
   @spec run(App.t(), Config.t(), Manifest.t(), boolean(), Date.t()) :: result()
   def run(app, config, manifest, warnings_as_errors?, today \\ Date.utc_today())
 
@@ -61,14 +62,18 @@ defmodule DebtCeiling.Compiler.Check do
       compiled?: compiled != MapSet.new(),
       files: manifest_files(app, all_outlines, manifest, compiled),
       missing: for({file, :missing} <- all_stale, into: %{}, do: {file, mtime(app, file)}),
-      undecided: %{}
+      undecided: %{},
+      no_docs: []
     }
 
     pending = pending(app)
     called = Calls.called_modules(Map.values(outlines) ++ Map.values(pending.records))
 
-    case AppTags.read(app, config.debt_tags, called) do
-      {:ok, tags, late, tag_messages} ->
+    committed = Baseline.read(app.root, rule.name)
+    baseline_tags = AppTags.baseline_tags(committed)
+
+    case AppTags.read_all(app, config.debt_tags, called, baseline_tags) do
+      {:ok, tags, late, no_docs, tag_messages} ->
         # The calls of the other apps' tags too: what they left undecided is judged by the whole total.
         {records, unreadable} = Join.calling(outlines, Map.merge(tags, pending.tags))
         stale = unread(stale, unreadable)
@@ -78,6 +83,7 @@ defmodule DebtCeiling.Compiler.Check do
           config: config,
           rule: rule,
           named: %{name: rule.name, tier: tier},
+          committed: committed,
           files: files,
           # Those of the files that call tagged code.
           records: records,
@@ -90,18 +96,37 @@ defmodule DebtCeiling.Compiler.Check do
         }
 
         judged = judge(context, tags)
+        no_docs = no_docs(no_docs, context)
 
         messages =
           unrecorded(stale, outlines) ++
             dropped(stale, outlines) ++
+            Enum.map(no_docs, &elem(&1, 1)) ++
             tag_messages ++
             missing_functions(app, config, called) ++
-            private_tags(result.files) ++ overdue(context, tags, today) ++ judged.messages
+            private_tags(result.files) ++
+            overdue(context, tags, today) ++ paths(config, rule, tier) ++ judged.messages
 
-        Map.merge(result, %{judged | messages: messages})
+        result
+        |> Map.merge(%{judged | messages: messages})
+        |> Map.put(:no_docs, Enum.map(no_docs, &elem(&1, 0)))
 
       {:error, messages} ->
         %{result | messages: messages}
+    end
+  end
+
+  # A rule that reads the default paths, none of which exists, counts nothing, and `mix debt_ceiling` fails it.
+  # (A path that the config names and that is not there is for that task alone.) Without a rule nothing
+  # counts.
+  defp paths(_config, _rule, nil), do: []
+
+  defp paths(config, rule, _tier) do
+    with true <- is_nil(rule.paths) and config.default_paths?,
+         {:error, message} <- Files.check_paths(config, rule) do
+      [Messages.reported_problem(message)]
+    else
+      _ -> []
     end
   end
 
@@ -166,11 +191,11 @@ defmodule DebtCeiling.Compiler.Check do
   end
 
   # The parallel compiler may count a file as done just before the tracer writes its record, and the
-  # tracer does not always wait for that (`Calls.stale/3`), so a missing record is waited for, if its file
+  # tracer does not always wait for that (`Calls.load/4`), so a missing record is waited for, if its file
   # could have been compiled just now: another file was, or the file is not as it was when its record was
   # missing last time.
   defp load(app, files, manifest) do
-    load = &Calls.outlines(app.root, &1, app.calls_dir)
+    load = &Calls.outlines(app.root, &1, app.calls_dir, app.ebin)
     {outlines, stale} = load.(files)
     compiled? = compiled(outlines, manifest) != MapSet.new()
 
@@ -211,6 +236,25 @@ defmodule DebtCeiling.Compiler.Check do
     case for {file, :errors} <- stale, do: {file, outlines[file].errors} do
       [] -> []
       files -> [Messages.dropped(Enum.sort(files))]
+    end
+  end
+
+  # Missing docs hide tags, and `mix debt_ceiling` refuses to count without them. Here that is only said:
+  # the compiler warns of what it can see. It is not said when nothing counts the tags. In an umbrella the
+  # first check of a `mix` that needs an app's docs says it, and the later ones do not repeat it.
+  defp no_docs(no_docs, %{committed: committed, named: %{tier: tier}, pending: pending}) do
+    if tier == nil and committed == :missing do
+      []
+    else
+      told =
+        for {_path, manifest} <- pending.manifests,
+            Manifest.this_vm?(manifest),
+            name <- manifest.no_docs,
+            do: name
+
+      for {name, message} <- no_docs,
+          name not in told,
+          do: {name, %{message | severity: :warning}}
     end
   end
 
@@ -277,8 +321,8 @@ defmodule DebtCeiling.Compiler.Check do
         do: Messages.private_tag(file, line, name)
   end
 
-  defp judge(%{app: app, rule: rule} = context, tags) do
-    case Baseline.read(app.root, rule.name) do
+  defp judge(%{committed: committed, rule: rule} = context, tags) do
+    case committed do
       {:ok, committed} ->
         judge(context, tags, committed)
 
@@ -355,7 +399,7 @@ defmodule DebtCeiling.Compiler.Check do
       Map.get(context.pending.keys, Join.site_key(site), {context.warnings_as_errors?, tag})
 
     warnings_as_errors? and NewCalls.rise?(new) and
-      (tag.strict or context.config.warnings == :compiler)
+      Tags.strict?(tag, context.config.strict)
   end
 
   defp sites(records, %{rule: rule}, tags) do

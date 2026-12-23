@@ -26,12 +26,16 @@ defmodule DebtCeiling.Runner.BaseConfig do
   @module_definers [:defmodule, :defprotocol, :defimpl]
 
   # The base config's rules as `[{name, digest | nil, policy | nil}]` in config order (`nil`: the rule
-  # could not be built) and its top-level `paths` and `exclude`, normalised.
+  # could not be built), its top-level `paths` and `exclude`, normalised, and its debt settings.
   @type t :: %{
           rules: [{atom(), String.t() | nil, DebtCeiling.Rule.policy() | nil}],
           paths: [String.t()],
-          exclude: [String.t()]
+          exclude: [String.t()],
+          debt: %{strict: boolean(), deadlines: keyword(), debt_tags: [term()]}
         }
+
+  # The top-level keys that decide what the rules on debt tags do.
+  @debt_settings [:strict, :deadlines, :debt_tags]
 
   @doc false
   # The base config's summary, or `:unknown` with a note when it cannot be read.
@@ -59,7 +63,30 @@ defmodule DebtCeiling.Runner.BaseConfig do
   def changed?(rule, base_digest, base_config, config) do
     base_digest != rule.digest or
       (is_nil(rule.paths) and base_config.paths != normalized(config.paths)) or
-      base_config.exclude != normalized(config.exclude)
+      base_config.exclude != normalized(config.exclude) or
+      (rule.source == DebtCeiling.Sources.DebtTags and changed_settings(base_config, config) != [])
+  end
+
+  @doc false
+  # The debt settings (`strict:`, `deadlines:`, `debt_tags:`) that differ between the base side and HEAD.
+  # The order of keys and of tag entries is no difference.
+  @spec changed_settings(t(), Config.t()) :: [:strict | :deadlines | :debt_tags]
+  def changed_settings(base_config, %Config{} = config) do
+    head = debt_settings(config)
+    Enum.filter(@debt_settings, &(Map.fetch!(base_config.debt, &1) != Map.fetch!(head, &1)))
+  end
+
+  defp debt_settings(%Config{} = config) do
+    %{
+      strict: config.strict,
+      deadlines: config.deadlines,
+      debt_tags:
+        config.debt_tags
+        |> Enum.map(
+          &{&1.target, &1.arities, &1.reason, &1.instead, &1.until, &1.strict, &1.on_due}
+        )
+        |> Enum.sort()
+    }
   end
 
   defp normalized(entries),
@@ -115,8 +142,8 @@ defmodule DebtCeiling.Runner.BaseConfig do
   defp module_ref(module) when module in [Kernel, Module], do: module
   defp module_ref(_other), do: nil
 
-  # Without `paths:`, Config defaults to the `apps/*/lib` directories it finds on disk, which are HEAD's;
-  # the base side's defaults come from the base commit's tree instead.
+  # Without `paths:`, Config defaults to the `<apps_path>/*/lib` directories it finds on disk, which are
+  # HEAD's; the base side's defaults come from the base commit's tree instead.
   defp with_base_default_paths(keyword, root, commit) do
     if Keyword.keyword?(keyword) and not Keyword.has_key?(keyword, :paths) do
       with {:ok, paths} <- base_default_paths(root, commit),
@@ -126,22 +153,17 @@ defmodule DebtCeiling.Runner.BaseConfig do
     end
   end
 
+  # The text of the base commit's `mix.exs` says where its umbrella's apps are, as Mix tells HEAD's.
   defp base_default_paths(root, commit) do
-    with {:ok, apps} <- Git.ls_dirs(root, commit, "apps") do
-      apps
-      |> Enum.reduce_while({:ok, []}, fn app, {:ok, acc} ->
-        case Git.ls_dirs(root, commit, app) do
-          {:ok, dirs} ->
-            {:cont, {:ok, if("#{app}/lib" in dirs, do: acc ++ ["#{app}/lib"], else: acc)}}
+    with {:ok, layout} <- base_layout(root, commit),
+         do: Config.default_paths(layout, &Git.ls_dirs(root, commit, &1))
+  end
 
-          {:error, _} = error ->
-            {:halt, error}
-        end
-      end)
-      |> case do
-        {:ok, []} -> {:ok, ["lib"]}
-        other -> other
-      end
+  defp base_layout(root, commit) do
+    case Git.show(root, commit, "mix.exs") do
+      {:ok, text} -> Config.apps_dir_of(text)
+      :missing -> {:ok, {:guess, Config.default_apps_dir()}}
+      {:error, _} = error -> error
     end
   end
 
@@ -194,8 +216,14 @@ defmodule DebtCeiling.Runner.BaseConfig do
 
   defp entry(%Rule{} = rule), do: {rule.name, rule.digest, rule.policy}
 
-  defp summary(%Config{} = config, rules),
-    do: %{rules: rules, paths: normalized(config.paths), exclude: normalized(config.exclude)}
+  defp summary(%Config{} = config, rules) do
+    %{
+      rules: rules,
+      paths: normalized(config.paths),
+      exclude: normalized(config.exclude),
+      debt: debt_settings(config)
+    }
+  end
 
   # Mirrors Config: a user rule replaces a pack rule of the same name, and `name: false` disables it.
   defp merge_rule({name, false}, acc, _keyword, _root), do: List.keydelete(acc, name, 0)

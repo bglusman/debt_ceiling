@@ -19,7 +19,10 @@ defmodule DebtCeiling.Test.GitRepo do
   @cleared_env ~w(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
                   GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL)
 
-  @doc "Creates a repository on branch `main` with its own identity and no signing; returns its path."
+  @doc """
+  Creates a repository on branch `main` with its own identity and no signing; returns its path. It has
+  an empty `lib`, the default path that every rule must find.
+  """
   @spec new() :: Path.t()
   def new do
     path =
@@ -40,6 +43,7 @@ defmodule DebtCeiling.Test.GitRepo do
       git(path, ["config", "user.name", "Debt Ceiling Test"])
       git(path, ["config", "user.email", "test@example.com"])
       git(path, ["config", "commit.gpgsign", "false"])
+      File.mkdir_p!(Path.join(path, "lib"))
       path
     rescue
       error ->

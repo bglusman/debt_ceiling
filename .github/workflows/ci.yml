@@ -37,7 +37,7 @@ jobs:
     env:
       MIX_ENV: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: erlef/setup-beam@v1
         with:
@@ -71,7 +71,7 @@ jobs:
     env:
       MIX_ENV: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: erlef/setup-beam@v1
         with:
@@ -91,7 +91,7 @@ jobs:
     env:
       MIX_ENV: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -101,6 +101,11 @@ jobs:
           otp-version: "29"
 
       - run: mix deps.get
+
+      # Igniter is optional: a project without it compiles the package without a warning.
+      - run: mix compile --no-optional-deps --warnings-as-errors
+        env:
+          MIX_BUILD_PATH: _build/no_optional_deps
 
       - run: mix debt_ceiling --check --base "origin/$BASE"
         if: github.event_name == 'pull_request'

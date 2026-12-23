@@ -16,7 +16,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     baseline(dir, [{@tag_row, 1}])
 
     raised =
-      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 1 -> 2."
+      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 1 -> 2 (the tag counts as one)."
 
     assert {0, [^raised], _} = compile(dir)
     assert {0, [^raised], _} = compile(Path.join(dir, "apps/front"))
@@ -74,7 +74,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
         "Whether this raises its ceiling of 2 is not decided until apps/front/lib/orders.ex compiles." <>
         @remedy
 
-    raised = new <> "This raises its ceiling 2 -> 3."
+    raised = new <> "This raises its ceiling 2 -> 3 (the tag counts as one)."
 
     assert {0, [^undecided, ^raised, "debt: 1 known call site" <> _], _} = compile(dir)
     assert {0, [^raised], _} = compile(dir)
@@ -103,7 +103,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     ])
 
     raised =
-      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 2 -> 3."
+      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 2 -> 3 (the tag counts as one)."
 
     # From nothing, and when only the check runs again.
     for _ <- 1..2 do
@@ -111,28 +111,6 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
       assert raised in lines
       refute Enum.any?(lines, &(&1 =~ "not decided"))
     end
-  end
-
-  test "missing docs of an app that is not declared fail that app only", %{tmp_dir: dir} do
-    files = fn options ->
-      %{
-        "apps/attic/mix.exs" => mix_exs(:attic, @shared),
-        "apps/attic/lib/attic.ex" => String.replace(@attic, "Old.go", "Vault.go"),
-        "apps/vault/mix.exs" => mix_exs(:vault, @last, options),
-        "apps/vault/lib/vault.ex" => "defmodule Vault do\n  def go, do: :ok\nend\n"
-      }
-    end
-
-    umbrella(dir, files.(", docs: false"))
-    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
-    assert {1, _, _} = compile(dir)
-    disabled = "debt: docs are disabled for vault; debt tags cannot be read"
-    assert {1, ["debt: docs are missing for Vault in vault; " <> _, ^disabled], _} = compile(dir)
-
-    # Fixed: the earlier app does not stop the compile that brings the docs.
-    write(dir, files.(""))
-    assert {0, ["debt: docs are missing for Vault in vault; " <> _], _} = compile(dir)
-    assert {0, [], _} = compile(dir)
   end
 
   test "a call into an app that the calling app does not declare is found", %{tmp_dir: dir} do
@@ -168,16 +146,5 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
 
     baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
     assert {0, ["debt: 1 known call site" <> _], _} = compile(dir)
-  end
-
-  test "an app without docs fails, also when only an app that calls it has the compiler", %{
-    tmp_dir: dir
-  } do
-    no_docs = mix_exs(:back, @shared, ", docs: false")
-    umbrella(dir, %{"apps/back/mix.exs" => no_docs})
-    assert {1, ["debt: docs are disabled for back; debt tags cannot be read"], _} = compile(dir)
-
-    write(dir, %{"apps/back/mix.exs" => String.replace(no_docs, " ++ [:debt_ceiling]", "")})
-    assert {1, ["debt: docs are missing for Back.Pricing in back; " <> _], _} = compile(dir)
   end
 end

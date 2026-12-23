@@ -115,7 +115,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaReplacedTest do
       })
 
       new = "debt: Back.Run.run1/0 now calls Legacy.go/0 (old).\n  "
-      raised = new <> "This raises its ceiling 2 -> 3."
+      raised = new <> "This raises its ceiling 2 -> 3 (the tag counts as one)."
 
       assert {1,
               [

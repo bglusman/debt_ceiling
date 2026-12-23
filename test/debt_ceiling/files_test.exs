@@ -143,11 +143,8 @@ defmodule DebtCeiling.FilesTest do
 
     File.mkdir_p!(Path.join(dir, "lib/empty"))
     File.ln_s!("../other", Path.join(dir, "lib/link"))
-    File.ln_s!("../../other", Path.join(dir, "lib/deep/link.ex"))
     File.ln_s!("../other/e.ex", Path.join(dir, "lib/file_link.ex"))
     File.ln_s!("nowhere", Path.join(dir, "lib/dangling.ex"))
-    # A link to a directory above it goes on until the system refuses.
-    File.ln_s!(".", Path.join(dir, "other/more/loop"))
 
     expected =
       Path.join(dir, "lib/**/*.ex")
@@ -158,14 +155,80 @@ defmodule DebtCeiling.FilesTest do
 
     assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), "**/*.ex") == expected
     assert "lib/link/more/f.ex" in expected
-    assert "lib/link/more/loop/loop/f.ex" in expected
-    assert "lib/deep/link.ex/e.ex" in expected
+  end
+
+  test "a link to a directory that was walked is not followed: no file is listed twice", %{
+    tmp_dir: dir
+  } do
+    for f <- ["lib/a.ex", "lib/sub/b.ex", "other/e.ex"], do: touch(dir, f)
+    File.ln_s!("..", Path.join(dir, "lib/up"))
+    File.ln_s!(".", Path.join(dir, "lib/sub/self"))
+    File.ln_s!("../sub", Path.join(dir, "lib/again"))
+    File.ln_s!("../other", Path.join(dir, "lib/o1"))
+    File.ln_s!("../other", Path.join(dir, "lib/o2"))
+
+    for glob <- ["**/*.ex", "**/*.{ex,exs}"] do
+      assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), glob) ==
+               ["lib/a.ex", "lib/o1/e.ex", "lib/sub/b.ex"]
+    end
+  end
+
+  test "a glob that hits PCRE's limit on a path is an error, not a path it does not match" do
+    glob = String.duplicate("**/", 14) <> "b/*.ex"
+    matcher = Files.glob_matcher([glob])
+
+    assert matcher.("b/f.ex")
+
+    assert_raise Files.Error, ~r/gave up on .*a\/a\/a.*simplify/, fn ->
+      matcher.(String.duplicate("a/", 40) <> "c/f.ex")
+    end
+  end
+
+  describe "a directory that cannot be read" do
+    @describetag :unreadable_dir
+
+    setup %{tmp_dir: dir} do
+      for f <- ["lib/a.ex", "lib/sub/b.ex", "lib/sub/deeper/c.md", "lib/other/d.ex"],
+          do: touch(dir, f)
+
+      File.chmod!(Path.join(dir, "lib/sub"), 0o000)
+      on_exit(fn -> File.chmod(Path.join(dir, "lib/sub"), 0o755) end)
+    end
+
+    test "is an error naming it, for each glob, not no files", %{tmp_dir: dir} do
+      for glob <- ["**/*.ex", "**/*.{ex,exs}", "**/*.md"] do
+        error =
+          assert_raise Files.Error, fn ->
+            Files.for_rule(config(dir, paths: ["lib"]), rule([]), glob)
+          end
+
+        assert error.message =~ "cannot read lib/sub: permission denied"
+      end
+    end
+
+    test "is not looked at when the glob cannot match in it", %{tmp_dir: dir} do
+      assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), "*.ex") == ["lib/a.ex"]
+    end
+
+    test "as a configured path too", %{tmp_dir: dir} do
+      assert_raise Files.Error, ~r{cannot read lib/sub}, fn ->
+        Files.for_rule(config(dir, paths: ["lib/sub"]), rule([]))
+      end
+    end
   end
 
   test "\".\" selects from the project root", %{tmp_dir: dir} do
     for f <- ["a.ex", "lib/b.ex"], do: touch(dir, f)
 
     assert Files.for_rule(config(dir, paths: ["."]), rule([])) == ["a.ex", "lib/b.ex"]
+  end
+
+  test "\".\" skips the dependencies and the build of the project, not a directory of that name below",
+       %{tmp_dir: dir} do
+    for f <- ["a.ex", "lib/deps/b.ex", "deps/dep/lib/c.ex", "_build/dev/d.ex"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["."]), rule([])) == ["a.ex", "lib/deps/b.ex"]
+    assert Files.for_rule(config(dir, paths: ["deps"]), rule([])) == ["deps/dep/lib/c.ex"]
   end
 
   test "a file named directly is considered even when hidden or in a dot directory", %{
@@ -221,12 +284,52 @@ defmodule DebtCeiling.FilesTest do
       assert Files.missing_paths(config, rule([])) == ["src", "lib/b.ex"]
     end
 
-    test "default paths are never missing; a rule's own paths always count", %{tmp_dir: dir} do
+    test "default paths are not missing one by one; a rule's own paths always count", %{
+      tmp_dir: dir
+    } do
       config = config(dir, paths: ["lib"], default_paths?: true)
 
       assert Files.missing_paths(config, rule([])) == []
       assert Files.missing_paths(config, rule(paths: ["lib", "lib"])) == ["lib"]
       assert Files.missing_paths(config, rule(paths: [])) == []
+    end
+  end
+
+  describe "check_paths/2" do
+    test "fails when none of the default paths exists, not when one does", %{tmp_dir: dir} do
+      config = config(dir, paths: ["apps/a/lib", "apps/b/lib"], default_paths?: true)
+
+      assert {:error, message} = Files.check_paths(config, rule([]))
+
+      assert message ==
+               "none of the default paths exists (apps/a/lib, apps/b/lib): set paths: in .debt_ceiling.exs"
+
+      touch(dir, "apps/b/lib/x.ex")
+      assert Files.check_paths(config, rule([])) == :ok
+    end
+
+    test "names the apps' lib of an umbrella, not lib", %{tmp_dir: dir} do
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        ~s(defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: "services"]\nend\n)
+      )
+
+      File.mkdir_p!(Path.join(dir, "services/web"))
+      config = config(dir, paths: ["lib"], default_paths?: true)
+
+      assert Files.check_paths(config, rule([])) ==
+               {:error,
+                "none of the default paths exists (services/*/lib): set paths: in .debt_ceiling.exs"}
+    end
+
+    test "names configured paths that do not exist", %{tmp_dir: dir} do
+      config = config(dir, paths: ["lib"], default_paths?: false)
+      assert Files.check_paths(config, rule([])) == {:error, "configured path lib does not exist"}
+
+      assert Files.check_paths(config, rule(paths: ["a", "b"])) ==
+               {:error, "configured paths a, b do not exist"}
+
+      assert Files.check_paths(config, rule(paths: [])) == :ok
     end
   end
 end

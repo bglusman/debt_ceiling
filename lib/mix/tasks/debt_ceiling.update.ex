@@ -2,8 +2,14 @@ defmodule Mix.Tasks.DebtCeiling.Update do
   @shortdoc "Rewrites debt baselines to the current counts, rises included"
 
   @moduledoc """
-  Rewrites ceiling baselines to the current counts, including a rise (for a reviewed rule, or a hard
-  one the owner has agreed to raise). Replaces a baseline that holds merge conflict markers.
+  Rewrites ceiling baselines to the current counts, including a rise. Replaces a baseline that holds merge
+  conflict markers.
+
+  A rise is for a rule with `tier: :reviewed`, where CI lists it for the reviewer. `mix debt_ceiling --check
+  --base REF` in CI still refuses a rise of a `:hard` rule, whatever the committed file says: it compares the
+  count with the base branch's. To land a rise that was agreed, set the rule's `tier: :reviewed` in the same
+  pull request (the report lists a changed rule for the reviewer) and set it back in the next. For one
+  line of code, the rule's `exempt_marker:` takes it out of the count without a rise.
 
       mix debt_ceiling.update [--rule NAME]... [--base REF]
 
@@ -11,7 +17,7 @@ defmodule Mix.Tasks.DebtCeiling.Update do
 
     * `--rule NAME` - update only this rule; may be given more than once.
     * `--base REF` - compare with the base side of git ref `REF`; a rise the update wrote is reported
-      (and fails a hard rule).
+      (and fails a hard rule, as CI will).
 
   Prints each file written as `Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.`
   The project is compiled first when a rule's source is a module of its own, and when a rule on

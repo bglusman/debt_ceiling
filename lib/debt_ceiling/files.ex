@@ -16,7 +16,8 @@ defmodule DebtCeiling.Files do
   @doc """
   Sorted project-relative paths under the rule's paths that match `glob`, minus the excludes.
 
-  Dot files and dot directories are skipped when walking a directory (as `Path.wildcard/2` does); a
+  Dot files and dot directories are skipped when walking a directory (as `Path.wildcard/2` does), and
+  so are `deps` and `_build` directly under the project root, which a path of `.` would reach; a
   file named directly in `paths` is always considered.
   """
   @spec for_rule(Config.t(), Rule.t(), String.t()) :: [String.t()]
@@ -40,51 +41,170 @@ defmodule DebtCeiling.Files do
     |> Enum.flat_map(&(listed[&1] || list(config.root, &1, glob)))
     |> Enum.uniq()
     |> Enum.reject(fn path ->
-      under_prefix?(path, prefixes) or Enum.any?(patterns, &Regex.match?(&1, path))
+      under_prefix?(path, prefixes) or Enum.any?(patterns, &glob_match?(&1, path))
     end)
     |> Enum.sort()
   end
 
-  @doc "The files that a normalized `path` selects: those in it that match `glob`, or the file it is."
+  defmodule Error do
+    @moduledoc false
+    # A directory or file that cannot be read: its files cannot be counted. The message names it.
+    defexception [:message]
+  end
+
+  @doc """
+  The files that a normalized `path` selects: those in it that match `glob`, or the file it is.
+
+  Raises `DebtCeiling.Files.Error` for a directory that exists and cannot be read: its files would count
+  as none. A link to a directory that was already walked (one to a directory above it, say) is not
+  followed, so no file is listed twice. A path that does not exist selects nothing (`missing_paths/2`).
+  """
   @spec list(String.t(), String.t(), String.t()) :: [String.t()]
   def list(root, path, glob) do
     full = Path.join(root, path)
 
     if File.regular?(full) do
       last_segment = glob |> String.split("/") |> List.last()
-      if Regex.match?(regex!(last_segment), Path.basename(path)), do: [path], else: []
+      if glob_match?(regex!(last_segment), Path.basename(path)), do: [path], else: []
     else
-      full |> walk(glob) |> Enum.map(&Path.relative_to(&1, root))
+      full |> walk(glob, root) |> Enum.map(&Path.relative_to(&1, root))
     end
   end
 
-  # `Path.wildcard/2` asks for the names in every file it finds, as if it were a directory, and then each
-  # is looked at again: with thousands of files that is most of what an idle `mix compile` pays.
-  defp walk(directory, "**/*.ex"), do: elixir_files([directory])
+  # Not `Path.wildcard/2`, which gives nothing for a directory it cannot read, and follows a link to a
+  # directory above it until the system refuses the path. It also asks for the names in every file it
+  # finds, as if it were a directory, and then each is looked at again: with thousands of files that is
+  # most of what an idle `mix compile` pays.
+  #
+  # Dot files and directories are not looked at, as there. The glob is matched against the path from the
+  # directory, so `lib/[v1]` is that directory, not `lib/v`.
+  defp walk(directory, glob, root) do
+    directory = Path.expand(directory)
+    matches? = matcher(glob, directory)
+    walked = MapSet.new(for dir <- self_and_parents(directory), key = directory_key(dir), do: key)
 
-  # The directory is a name, not a glob: `lib/[v1]` is that directory, not `lib/v`.
-  defp walk(directory, glob) do
-    directory
-    |> escape()
-    |> Path.join(glob)
-    |> Path.wildcard()
-    |> Enum.filter(&File.regular?/1)
+    for file <- elixir_files([directory], levels(glob), walked, root), matches?.(file), do: file
   end
 
-  # Links are followed. One to a directory above it ends when the system refuses the path.
-  defp elixir_files([]), do: []
+  defp matcher("**/*.ex", _directory), do: &String.ends_with?(&1, ".ex")
 
-  defp elixir_files(directories) do
+  defp matcher(glob, directory) do
+    regex = regex!(glob)
+    &glob_match?(regex, Path.relative_to(&1, directory))
+  end
+
+  # How many directories deep a glob may match: no limit with `**`, or with `{` and a `/`.
+  defp levels(glob) do
+    if String.contains?(glob, "**") or
+         (String.contains?(glob, "{") and String.contains?(glob, "/")),
+       do: nil,
+       else: length(String.split(glob, "/")) - 1
+  end
+
+  defp self_and_parents(directory) do
+    parent = Path.dirname(directory)
+    if parent == directory, do: [directory], else: [directory | self_and_parents(parent)]
+  end
+
+  # Who a directory is, whatever it is called: `{device, inode}`. Not known (nil) where there are no inodes.
+  defp directory_key(directory) do
+    case ManyFiles.stat(directory) do
+      {:ok, %File.Stat{inode: inode, major_device: device}} when inode != 0 -> {device, inode}
+      _ -> nil
+    end
+  end
+
+  defp elixir_files([], _levels, _walked, _root), do: []
+
+  defp elixir_files(directories, levels, walked, root) do
     found =
       for directory <- directories,
-          {:ok, names} <- [File.ls(directory)],
-          name <- names,
+          name <- names(directory, root),
           not String.starts_with?(name, "."),
           do: Path.join(directory, name)
 
-    types = for {path, {:ok, %File.Stat{type: type}}} <- ManyFiles.stats(found), do: {type, path}
-    files = for {:regular, path} <- types, String.ends_with?(path, ".ex"), do: path
-    files ++ elixir_files(for {:directory, path} <- types, do: path)
+    stats = for {path, stat} <- ManyFiles.stats(found), do: {path, stat(stat, path, root)}
+    files = for {path, %File.Stat{type: :regular}} <- stats, do: path
+
+    if levels == 0 do
+      files
+    else
+      {next, walked} =
+        unwalked(for({path, %File.Stat{type: :directory} = s} <- stats, do: {path, s}), walked)
+
+      files ++ elixir_files(next, levels && levels - 1, walked, root)
+    end
+  end
+
+  defp unwalked(directories, walked) do
+    Enum.reduce(directories, {[], walked}, fn {path, stat}, {next, walked} ->
+      key = if stat.inode != 0, do: {stat.major_device, stat.inode}
+
+      if key != nil and key in walked,
+        do: {next, walked},
+        else: {next ++ [path], if(key, do: MapSet.put(walked, key), else: walked)}
+    end)
+  end
+
+  defp names(directory, root) do
+    case File.ls(directory) do
+      {:ok, names} -> names |> without_build_output(directory, root) |> Enum.sort()
+      {:error, :enoent} -> []
+      {:error, reason} -> unreadable(directory, root, reason)
+    end
+  end
+
+  # `paths: ["."]` selects the project, not the code of its dependencies and its build.
+  defp without_build_output(names, directory, root) do
+    if Path.expand(directory) == Path.expand(root),
+      do: Enum.reject(names, &(&1 in ["deps", "_build"])),
+      else: names
+  end
+
+  # A link to nothing is not a file; what cannot be looked at otherwise is not known to be none.
+  defp stat({:ok, %File.Stat{} = stat}, _path, _root), do: stat
+  defp stat({:error, :enoent}, _path, _root), do: nil
+  defp stat({:error, reason}, path, root), do: unreadable(path, root, reason)
+
+  defp unreadable(path, root, reason) do
+    raise Error,
+          "cannot read #{Path.relative_to(path, Path.expand(root))}: " <>
+            "#{:file.format_error(reason)}, so the files in it cannot be counted"
+  end
+
+  @doc """
+  Whether the rule's paths are there: `:ok`, or the error that fails the rule. A configured path
+  (`missing_paths/2`) that does not exist is one; so is the default paths, none of which exists (the
+  rule would count nothing, and a branch that renames `lib` would pass for having no debt).
+  """
+  @spec check_paths(Config.t(), Rule.t()) :: :ok | {:error, String.t()}
+  def check_paths(%Config{} = config, %Rule{} = rule) do
+    case missing_paths(config, rule) do
+      [] when rule.paths == nil and config.default_paths? ->
+        if Enum.any?(config.paths, &File.exists?(Path.join(config.root, &1))),
+          do: :ok,
+          else:
+            {:error,
+             "none of the default paths exists (#{default_paths_text(config)}): set paths: in " <>
+               ".debt_ceiling.exs"}
+
+      [] ->
+        :ok
+
+      [path] ->
+        {:error, "configured path #{path} does not exist"}
+
+      paths ->
+        {:error, "configured paths #{Enum.join(paths, ", ")} do not exist"}
+    end
+  end
+
+  # An umbrella's defaults are the `lib` of its apps, not `lib`.
+  defp default_paths_text(%Config{root: root} = config) do
+    case Config.apps_dir(root) do
+      {:ok, {:umbrella, dir}} -> Path.join(dir, "*/lib")
+      _ -> Enum.join(config.paths, ", ")
+    end
   end
 
   @doc """
@@ -120,12 +240,27 @@ defmodule DebtCeiling.Files do
     end
   end
 
+  # `Regex.match?/2`, which takes the limit PCRE gives up at for no match: a path that an exclude should
+  # remove, or a glob should select, would pass for one that it does not.
+  defp glob_match?(%Regex{re_pattern: pattern} = regex, subject) do
+    case :re.run(subject, pattern, [:report_errors, {:capture, :none}]) do
+      :match ->
+        true
+
+      :nomatch ->
+        false
+
+      {:error, _limit} ->
+        raise Error,
+              "the glob #{inspect(Regex.source(regex))} gave up on #{inspect(subject)} (PCRE's " <>
+                "limit), so it cannot say whether it matches; simplify it"
+    end
+  end
+
   defp glob?(entry), do: String.contains?(entry, @glob_chars)
 
   defp under_prefix?(path, prefixes),
     do: Enum.any?(prefixes, &(path == &1 or String.starts_with?(path, &1 <> "/")))
-
-  defp escape(path), do: String.replace(path, ~r/[\\*?\[\]{}]/, "\\\\\\0")
 
   # Glob to anchored regex: `**/` any directories (or none), `**` anything, `*` within a segment,
   # `?` one non-slash character, `{a,b}` alternatives, `[...]` a class.
@@ -165,7 +300,7 @@ defmodule DebtCeiling.Files do
   @spec glob_matcher([String.t()]) :: (String.t() -> boolean())
   def glob_matcher(globs) do
     regexes = Enum.map(globs, &(&1 |> normalize() |> regex!()))
-    fn path -> Enum.any?(regexes, &Regex.match?(&1, path)) end
+    fn path -> Enum.any?(regexes, &glob_match?(&1, path)) end
   end
 
   defp to_regex("", 0), do: ""
@@ -190,4 +325,5 @@ defmodule DebtCeiling.Files do
   end
 
   defp to_regex(<<c::utf8, rest::binary>>, d), do: Regex.escape(<<c::utf8>>) <> to_regex(rest, d)
+  defp to_regex(_not_utf8, _depth), do: raise(ArgumentError, "not valid UTF-8")
 end

@@ -24,14 +24,26 @@ defmodule DebtCeiling.Format.Terminal do
     ansi? = Keyword.get_lazy(opts, :ansi, &IO.ANSI.enabled?/0)
 
     sections =
-      [lifecycle(report.lifecycle), Enum.map(report.notes, &"Note: #{&1}")]
+      [lifecycle(report.lifecycle), Enum.map(report.notes, &"Note: #{oneline(&1)}")]
       |> List.flatten()
       |> Enum.concat(outcome_sections(report, ansi?))
 
     case sections do
       [] -> "No rules were run.\n"
-      lines -> Enum.map(overdue(report, ansi?) ++ lines, &[&1, "\n"])
+      lines -> Enum.map(overdue(report, ansi?) ++ lines ++ rise_hint(report), &[&1, "\n"])
     end
+  end
+
+  # What to do about a rise that fails the run, said once. An update accepts rises, so it has nothing to say.
+  defp rise_hint(%Report{mode: :update}), do: []
+
+  defp rise_hint(%Report{outcomes: outcomes}) do
+    if Enum.any?(outcomes, &(&1.status == :fail and :rise in &1.reasons)),
+      do: [
+        "",
+        "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
+      ],
+      else: []
   end
 
   defp overdue(%Report{overdue: []}, _ansi?), do: []
@@ -49,7 +61,8 @@ defmodule DebtCeiling.Format.Terminal do
     oneline(
       "  #{entry.tag} was due #{entry.until} (#{Words.count(entry.days, "day")} ago): " <>
         "#{Words.reason(entry.reason)} #{Words.count(entry.call_sites, "call site")} in " <>
-        "#{Words.some(entry.files)}." <> if(fails?, do: " Fails the run.", else: "")
+        "#{Words.some(entry.files)}." <>
+        if(fails?, do: " Fails the run.", else: "") <> Words.use_instead(entry.instead)
     )
   end
 
@@ -57,7 +70,8 @@ defmodule DebtCeiling.Format.Terminal do
     new_rules: "New rules",
     removed_rules: "Removed rules",
     changed_rules: "Changed rules",
-    missing_base_baselines: "Rules with no baseline on the base branch"
+    missing_base_baselines: "Rules with no baseline on the base branch",
+    changed_settings: "Changed settings (they apply to the rules on debt tags)"
   ]
 
   defp lifecycle(lifecycle) do
@@ -109,33 +123,47 @@ defmodule DebtCeiling.Format.Terminal do
 
   defp counts(%Outcome{policy: :ledger} = o),
     do:
-      "#{o.total || length(o.findings)} findings (#{length(o.new)} new, #{length(o.resolved)} resolved)"
+      "#{Words.count(o.total || length(o.findings), "finding")} (#{length(o.new)} new, #{length(o.resolved)} resolved)"
 
-  defp counts(%Outcome{} = o), do: "#{o.total || length(o.findings)} findings"
+  defp counts(%Outcome{policy: :signal} = o) do
+    over = Enum.count(o.findings, &(&1.violation == true))
+    "#{Words.count(o.total || length(o.findings), "finding")}, #{over} over the limit"
+  end
 
-  # `total (baseline n, base n)`, leaving out a side that has no total.
-  defp totals(total, baseline_total, base_total) do
+  defp counts(%Outcome{} = o), do: Words.count(o.total || length(o.findings), "finding")
+
+  # `total (baseline n, base n)`, leaving out a side that has no total, and ending with `remark` when given.
+  defp totals(total, baseline_total, base_total, remark \\ nil) do
     extras =
       [baseline: baseline_total, base: base_total]
       |> Enum.filter(fn {_, v} -> is_integer(v) end)
-      |> Enum.map_join(", ", fn {k, v} -> "#{k} #{v}" end)
+      |> Enum.map(fn {k, v} -> "#{k} #{v}" end)
+      |> Enum.concat(List.wrap(remark))
+      |> Enum.join(", ")
 
     if extras == "", do: "#{total}", else: "#{total} (#{extras})"
   end
 
-  # A new group's line says what its `new <group>: <total>` note says.
-  defp notes(%Outcome{groups: groups, notes: notes}) do
-    shown =
-      for g <- groups, g.status == :new, into: MapSet.new(), do: "new #{g.group}: #{g.total}"
+  # A group's line says what the notes `group_notes` hold say.
+  defp notes(%Outcome{notes: notes, group_notes: group_notes}), do: notes -- group_notes
 
-    Enum.reject(notes, &MapSet.member?(shown, &1))
+  # A grouped ceiling's groups that rose or are new. A debt tag's group says why the code is debt and what
+  # to use instead, which the tag's own finding holds; its count includes the tag itself.
+  defp groups(%Outcome{groups: groups, findings: findings}) do
+    tags = for %{kind: :debt_tag, key: key} = f <- findings, into: %{}, do: {List.last(key), f}
+
+    for g <- groups, g.status in [:rose, :new] do
+      tag = tags[g.group]
+      counts = totals(g.total, g.baseline_total, g.base_total, tag && "the tag counts as one")
+      "  #{g.status} #{oneline(g.group)}: #{counts}#{why(tag)}"
+    end
   end
 
-  # A grouped ceiling's groups that rose or are new.
-  defp groups(%Outcome{groups: groups}) do
-    for g <- groups, g.status in [:rose, :new] do
-      "  #{g.status} #{oneline(g.group)}: #{totals(g.total, g.baseline_total, g.base_total)}"
-    end
+  defp why(nil), do: ""
+
+  defp why(%Finding{data: data}) do
+    reason = if data[:reason], do: Words.reason(data[:reason]), else: "no reason given."
+    oneline(": " <> reason <> Words.use_instead(data[:instead]))
   end
 
   defp rose({key, old, new}, findings),
@@ -148,7 +176,21 @@ defmodule DebtCeiling.Format.Terminal do
   defp lines(key, findings) do
     lines = for f <- findings, f.key == key, f.file in key, f.line, uniq: true, do: f.line
 
-    case lines |> Enum.sort() |> Enum.split(@max_lines) do
+    # A call a template makes has no line in its caller's file: it says where it is written.
+    lines_text(lines |> Enum.sort() |> Enum.split(@max_lines)) <> written_at(key, findings)
+  end
+
+  defp written_at(key, findings) do
+    places =
+      for %Finding{key: ^key, data: %{at: %{file: file, line: line}}} <- findings,
+          uniq: true,
+          do: "#{file}:#{line}"
+
+    if places == [], do: "", else: " (at #{Enum.join(Enum.sort(places), ", ")})"
+  end
+
+  defp lines_text(split) do
+    case split do
       {[], []} -> ""
       {[line], []} -> " (line #{line})"
       {lines, []} -> " (lines #{Enum.join(lines, ", ")})"

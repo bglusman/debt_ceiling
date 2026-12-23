@@ -13,8 +13,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
         tracers: if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])
       ]
 
-  In an umbrella, both go in each app's `mix.exs`. Without a `.debt_ceiling.exs` at the project root (the
-  umbrella's in an umbrella) it does nothing.
+  `mix igniter.install debt_ceiling` adds them. In an umbrella, both go in each app's `mix.exs`, and so does
+  the dependency: Mix compiles an app with only its own dependencies loaded. Without a
+  `.debt_ceiling.exs` at the project root (the umbrella's in an umbrella) it does nothing.
 
   ## What it prints
 
@@ -50,20 +51,30 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   does not have, `@doc debt:` on a private function (Elixir drops the docs of private functions), files
   whose calls were not recorded, and a config or baseline it cannot read.
 
+  The package's own tasks (`mix debt_ceiling` and the others that compile the project) pass the switch
+  `--debt-quiet`: their report lists the new calls, the tags without a ceiling and the overdue ones itself, so
+  the compile does not say them again, nor an error of the config or of the paths, which the task reports.
+  It still prints what is an error, and every other problem.
+
   ## What fails a compile
 
   By default nothing does: the messages are warnings, and `mix debt_ceiling --check` decides in CI. When
   warnings are errors (`mix compile --warnings-as-errors`, or `warnings_as_errors: true` in
-  `elixirc_options`), a new call that raises the ceiling fails the compile if its tag has `strict: true`
-  or `.debt_ceiling.exs` sets `warnings: :compiler`. `mix test --warnings-as-errors` does not pass the
+  `elixirc_options`), a new call that raises the ceiling fails the compile if its tag has `strict: true`,
+  or has no `strict:` of its own and `.debt_ceiling.exs` sets `strict: true`. `mix test --warnings-as-errors` does not pass the
   switch to compilers other than Elixir's; set the option in `elixirc_options` for that.
 
   A missed deadline never fails a compile, whatever `on_due:`, `strict:` and the warning settings are: with
   `on_due: :fail` it is `mix debt_ceiling` that fails. A date must not stop people from compiling code that
   nobody changed.
 
-  One thing always fails it: modules of the project compiled without docs (`docs: false` in
-  `elixirc_options`), as their tags cannot be read and their calls would count as zero.
+  The tags of code compiled without docs (`docs: false` in `elixirc_options`) cannot be read; those in the
+  config still work. With a rule that counts debt tags, or a baseline of them, each compile says so in one
+  line for each such app. It fails nothing for it, even if the tag is strict and warnings are errors.
+  In `mix debt_ceiling` it is an error of the `:debt_tags` rule until the docs are back: exit 1 for a `:hard`
+  rule (the default), and the baseline stays as it is. A baseline without such a rule is not checked by
+  `mix debt_ceiling` at all, so there the line is all you get. A dependency without docs is named only when
+  the baseline has a tag of it.
 
   ## In an umbrella
 
@@ -82,8 +93,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
       failure comes first. Run `mix compile --no-warnings-as-errors` once.
     * Declare the apps an app calls (`in_umbrella: true`). One that is not declared may be compiled later,
       so the first compile can miss its tags: the calls of them are found by the next compile. For the
-      same reason a tag in such an app is undecided while its file has changed, and its missing docs are
-      only a warning for the app that calls it.
+      same reason a tag in such an app is undecided while its file has changed.
     * The doc tags of a package are read for the apps that declare it. A call from another app is counted
       by `mix debt_ceiling` only.
   """
@@ -96,7 +106,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   @recursive true
 
   # What a run's result has for the manifest.
-  @kept [:files, :missing, :undecided]
+  @kept [:files, :missing, :undecided, :no_docs]
 
   @impl Mix.Task.Compiler
   def run(args) do
@@ -105,7 +115,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     case load_config(app.root) do
       {:ok, config} ->
         manifest = Manifest.read(app.manifest)
-        app |> Check.run(config, manifest, warnings_as_errors?(args)) |> finish(app)
+        check(app, config, manifest, args)
 
       {:error, :not_found} ->
         _ = File.rm(app.manifest)
@@ -113,10 +123,29 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       # The files stay as they were seen last, so those just compiled count as such next time.
       {:error, message} ->
-        kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
-        problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
-        kept |> Map.merge(problem) |> finish(app)
+        problem(app, message, args)
     end
+  end
+
+  # A directory of the app that cannot be read is said, not a crash of the compile; its files are not
+  # counted, so nothing is judged.
+  defp check(app, config, manifest, args) do
+    app |> Check.run(config, manifest, warnings_as_errors?(args)) |> finish(app, args)
+  rescue
+    e in DebtCeiling.Files.Error -> problem(app, e.message, args)
+  end
+
+  defp problem(app, message, args) do
+    kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
+
+    problem = %{
+      messages: [Messages.reported_problem(message)],
+      known: 0,
+      failed: 0,
+      compiled?: false
+    }
+
+    kept |> Map.merge(problem) |> finish(app, args)
   end
 
   # A config may read a file: it is evaluated in the root, as the other tasks do, though Mix compiles an
@@ -135,7 +164,14 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     Keyword.get(switches, :warnings_as_errors, options[:warnings_as_errors] == true)
   end
 
-  defp finish(result, app) do
+  # The package's own tasks pass this switch: their report says the new calls, the tags without a ceiling
+  # and the overdue ones itself. An error is always printed.
+  defp quiet?(args) do
+    {switches, _args, _unknown} = OptionParser.parse(args, strict: [debt_quiet: :boolean])
+    Keyword.get(switches, :debt_quiet, false)
+  end
+
+  defp finish(result, app, args) do
     diagnostics = Enum.flat_map(result.messages, &Message.diagnostics(&1, app.root))
 
     # A manifest that cannot be written costs the next run only: every file counts as just compiled.
@@ -145,7 +181,12 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
     # Mix prints nothing for a custom compiler's diagnostics.
     shell = Mix.shell()
-    for %{print?: true, text: text} <- result.messages, do: shell.error(text)
+    quiet? = quiet?(args)
+
+    for %{print?: true, text: text} = message <- result.messages,
+        not (quiet? and message.reported? and message.severity != :error),
+        do: shell.error(text)
+
     if result.failed > 0, do: shell.error(Messages.failed(result.failed, App.siblings(app) != []))
     if result.known > 0, do: shell.info(Messages.known(result.known))
 

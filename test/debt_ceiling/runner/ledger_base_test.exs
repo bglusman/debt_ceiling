@@ -374,7 +374,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
     assert name.(config, "0.1.0") == name.(%{config | root: "/b", raw: [x: 1]}, "0.1.0")
     assert name.(config, "0.1.0") != name.(config, "0.1.1")
-    assert name.(config, "0.1.0") != name.(%{config | warnings: :compiler}, "0.1.0")
+    assert name.(config, "0.1.0") != name.(%{config | strict: true}, "0.1.0")
     assert name.(config, "0.1.0") != name.(%{config | deadlines: [on_due: :fail]}, "0.1.0")
     assert name.(config, "0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
   end
@@ -547,6 +547,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
   test "a project in a subdirectory runs its base side in its own directory of the checkout",
        %{repo: repo} do
     project = Path.join(repo, "sub")
+    File.mkdir_p!(Path.join(project, "lib"))
     config(project, led: [tier: :hard])
     # The repository's top level has its own findings, which must not be read.
     stub(repo, %{led: ["lib/top.ex"]})
@@ -616,7 +617,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
       for {rule, status} <- [chard: :fail, cadv: :review] do
         assert %Outcome{status: ^status, error: error, findings: []} = outcome(report, rule)
-        assert error == "#{rule}: compiled ledger sources are not supported in 0.1.0"
+
+        assert error ==
+                 "#{rule}: compiled ledger sources are not supported: a source that needs compiled code has no ledger"
       end
     end
 
@@ -628,7 +631,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     config(repo, led: [])
     two_commits(repo, %{led: ["lib/a.ex"]}, %{led: ["lib/a.ex"]})
 
-    assert %Outcome{notes: ["no base to compare with"]} = outcome(run!(repo, []), :led)
+    assert %Outcome{notes: ["no base to compare with: run with --base REF"]} =
+             outcome(run!(repo, []), :led)
+
     assert stub_roots(:led) == [repo]
     refute File.exists?(worktrees(repo))
   end

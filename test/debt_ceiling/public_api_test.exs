@@ -22,6 +22,7 @@ defmodule DebtCeiling.PublicAPITest do
     Mix.Tasks.Compile.DebtCeiling,
     Mix.Tasks.DebtCeiling,
     Mix.Tasks.DebtCeiling.Explain,
+    Mix.Tasks.DebtCeiling.Install,
     Mix.Tasks.DebtCeiling.Report,
     Mix.Tasks.DebtCeiling.Update
   ]

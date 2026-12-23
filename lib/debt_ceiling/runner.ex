@@ -1,8 +1,10 @@
 defmodule DebtCeiling.Runner do
   @moduledoc """
-  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing itself, but a source may:
-  `:debt_tags` compiles the project, and Mix prints that. The Mix tasks compile before the run, so that a
-  file the compile generates counts for every rule; a caller of `run/2` that needs this does the same.
+  Runs the configured rules and returns a `DebtCeiling.Report`.
+
+  It prints nothing itself, but a source may: `:debt_tags` compiles the project, and Mix prints that. The
+  Mix tasks compile before the run, so that a file the compile generates counts for every rule; a caller
+  of `run/2` that needs this does the same.
 
   Modes:
 
@@ -62,7 +64,7 @@ defmodule DebtCeiling.Runner do
 
   @modes [:local, :check, :update]
   @option_keys [:mode, :base, :rules, :today, :config]
-  @no_config "No .debt_ceiling.exs found. Create one (see the README)."
+  @no_config "No .debt_ceiling.exs found. Run `mix igniter.install debt_ceiling`, or create one (see the README)."
 
   @type opts :: [
           mode: :local | :check | :update,
@@ -219,15 +221,15 @@ defmodule DebtCeiling.Runner do
 
       unknown ->
         {:error,
-         "unknown rule #{Enum.map_join(unknown, ", ", &inspect/1)}; configured rules: " <>
-           if(known == [], do: "(none)", else: Enum.map_join(known, ", ", &inspect/1))}
+         "unknown rule #{Enum.map_join(unknown, ", ", &to_string/1)}; configured rules: " <>
+           if(known == [], do: "(none)", else: Enum.map_join(known, ", ", &to_string/1))}
     end
   end
 
   # The rule's outcome, the `{rule, old, new}` it wrote (or nil) and, for a rule on debt tags, its
   # findings.
   defp run_rule(%Rule{} = rule, run) do
-    if rule.policy == :ledger and LedgerBase.compiled?(rule) do
+    if rule.policy == :ledger and Rule.compiled?(rule) do
       result({source_failed(rule, LedgerBase.compiled_message(rule)), nil})
     else
       case head_findings(rule, run.context) do
@@ -280,22 +282,25 @@ defmodule DebtCeiling.Runner do
   end
 
   # HEAD's findings, and the source's notes on them. A configured path that does not exist there fails
-  # the rule (a typo or a renamed directory must not count as a fall); the base side may lack a path HEAD
-  # added.
+  # the rule, as does a project none of whose default paths exists (a typo or a renamed directory must
+  # not count as a fall); the base side may lack a path HEAD added.
   defp head_findings(rule, %Context{} = context) do
-    case Files.missing_paths(context.config, rule) do
-      [] -> findings(rule, context)
-      [path] -> {:error, "configured path #{path} does not exist"}
-      paths -> {:error, "configured paths #{Enum.join(paths, ", ")} do not exist"}
-    end
+    with :ok <- Files.check_paths(context.config, rule), do: findings(rule, context)
   end
 
   # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
   defp findings(rule, %Context{} = context) do
-    with {:ok, glob} <- file_glob(rule) do
-      context = %{context | rule: rule, files: Files.for_rule(context.config, rule, glob)}
-      call_source(rule.source, context, rule.opts)
+    with {:ok, glob} <- file_glob(rule),
+         {:ok, files} <- rule_files(context.config, rule, glob) do
+      call_source(rule.source, %{context | rule: rule, files: files}, rule.opts)
     end
+  end
+
+  # A directory that cannot be read has files that are not counted: the rule fails.
+  defp rule_files(config, rule, glob) do
+    {:ok, Files.for_rule(config, rule, glob)}
+  rescue
+    e in Files.Error -> {:error, e.message}
   end
 
   @default_glob "**/*.{ex,exs}"
@@ -322,6 +327,7 @@ defmodule DebtCeiling.Runner do
   defp call_source(source, context, opts) do
     source.findings(context, opts) |> check_findings(source)
   rescue
+    e in Files.Error -> {:error, e.message}
     e -> {:error, "#{inspect(source)}.findings/2 raised: #{Exception.message(e)}"}
   catch
     kind, value ->
@@ -377,7 +383,14 @@ defmodule DebtCeiling.Runner do
   defp line?(line), do: is_nil(line) or (is_integer(line) and line >= 0)
 
   defp base_outcome(rule, status, error) do
-    %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
+    %Outcome{
+      rule: rule.name,
+      policy: rule.policy,
+      tier: rule.tier,
+      status: status,
+      error: error,
+      reasons: [:error]
+    }
   end
 
   defp source_failed(rule, message),

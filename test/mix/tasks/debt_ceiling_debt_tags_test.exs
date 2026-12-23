@@ -38,7 +38,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       for args <- [[], ["--check"]] do
         assert {1, output} = debt(dir, args)
         assert output =~ "FAIL debt_calls: 4 (baseline 4)"
-        assert output =~ "rose #{@round}: 2 (baseline 1)"
+        assert output =~ "rose #{@round}: 2 (baseline 1, the tag counts as one): rounds twice."
         assert output =~ "lib/orders.ex Shop.Orders.tax/1 #{@round}: 0 -> 1 (line 3)"
         assert rows(dir) == before
       end
@@ -128,7 +128,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, output} = debt(dir)
       assert rows(dir) == Map.new([@compute_tag, @round_tag, @total, @tax])
-      assert output =~ "#{@compute} is tagged as debt (pricing v1) and has no ceiling yet: 2 call"
+      assert output =~ "new #{@compute}: 3"
+      # The task's report says it; the compiler's own line is not said again.
+      refute output =~ "has no ceiling yet"
 
       File.rm!(Path.join(dir, ".debt_ceiling/debt_calls.txt"))
       config = "[rules: [debt_calls: [source: :debt_tags, count_macro_generated: false]]]"
@@ -136,7 +138,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, output} = debt(dir)
       assert rows(dir) == Map.new([@compute_tag, @round_tag, @total])
-      assert output =~ "#{@compute} is tagged as debt (pricing v1) and has no ceiling yet: 1 call"
+      assert output =~ "new #{@compute}: 2"
     end
 
     test "the JSON report names the reason, the replacement and where a call is written", %{
@@ -159,6 +161,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
         for %{"kind" => "debt_call"} = finding <- rule["findings"],
             do: {finding["file"], finding["line"], finding["message"]}
 
+      assert [%{"file" => "lib/orders.eex", "line" => 4}] =
+               for(%{"kind" => "debt_call", "data" => %{"at" => at}} <- rule["findings"], do: at)
+
       assert Enum.sort(found) == [
                {"lib/orders.ex", 2,
                 "calls #{@compute}, tagged as debt: pricing v1 (use Shop.Pricing.quote/2)"},
@@ -175,6 +180,12 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
                 "#{@compute} is tagged as debt: pricing v1 (use Shop.Pricing.quote/2)"},
                {"lib/pricing.ex", "#{@round} is tagged as debt: rounds twice"}
              ]
+
+      # A tag that is not overdue says so with a null deadline, not with a missing key.
+      for %{"kind" => "debt_tag", "data" => data} <- rule["findings"] do
+        assert %{"overdue" => false, "deadline" => nil} = data
+        assert Map.has_key?(data, "deadline")
+      end
     end
   end
 
@@ -395,16 +406,5 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
     assert %{["test/support/factory.ex", "Shop.Factory.order/0", @round] => 1} = rows(dir)
     assert map_size(rows(dir)) == 5
-  end
-
-  test "a project without docs fails, also without the compiler", %{tmp_dir: dir} do
-    mix_exs = mix_exs(:shop, "", ", docs: false")
-    shop(dir, %{"mix.exs" => mix_exs})
-    assert {1, output} = debt(dir)
-    assert output =~ "docs are disabled for shop; debt tags cannot be read"
-
-    write(dir, %{"mix.exs" => String.replace(mix_exs, "[:debt_ceiling]", "[]")})
-    assert {1, output} = debt(dir)
-    assert output =~ "error: docs are disabled for shop; debt tags cannot be read"
   end
 end

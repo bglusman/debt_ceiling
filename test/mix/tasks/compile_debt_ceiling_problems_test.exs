@@ -19,7 +19,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       assert {0, [^warning], _} = compile(dir, ["--no-deps-check", "--no-start"])
     end
 
-    test "any new call fails it with warnings: :compiler and the elixirc option", %{tmp_dir: dir} do
+    test "any new call fails it with strict: true and the elixirc option", %{tmp_dir: dir} do
       shop(dir, %{
         "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),
         "lib/orders.ex" => with_new_call()
@@ -29,7 +29,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
 
       assert {0, ["debt: Shop.Orders.tax/1 now calls" <> _ | _], _} = compile(dir)
 
-      write(dir, %{".debt_ceiling.exs" => "[warnings: :compiler]"})
+      write(dir, %{".debt_ceiling.exs" => "[strict: true]"})
       assert {1, _, _} = compile(dir)
       assert {0, _, _} = compile(dir, ["--no-warnings-as-errors"])
 
@@ -37,21 +37,175 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       assert {0, [], _} = compile(dir)
     end
 
-    test "docs: false fails it", %{tmp_dir: dir} do
-      shop(dir, %{"mix.exs" => mix_exs(:shop, "", ", docs: false")})
+    test "a tag's own strict: false wins over the config's strict: true", %{tmp_dir: dir} do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),
+        ".debt_ceiling.exs" => "[strict: true]",
+        "lib/pricing.ex" => String.replace(@pricing, "debt: [", "debt: [strict: false, "),
+        "lib/orders.ex" => with_new_call()
+      })
 
-      message = "debt: docs are disabled for shop; debt tags cannot be read"
-      assert {1, [^message], _} = compile(dir)
-      assert {1, [^message], _} = compile(dir)
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      assert {0, ["debt: Shop.Orders.tax/1 now calls" <> _ | _], _} = compile(dir)
+    end
+  end
+
+  describe "a build that lost a beam" do
+    test "is reported, as Mix does not compile the file again", %{tmp_dir: dir} do
+      shop(dir, %{"lib/orders.ex" => with_new_call()})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      assert {0, [_ | _], _} = compile(dir)
+
+      File.rm!(Path.join(dir, "_build/dev/lib/shop/ebin/Elixir.Shop.Pricing.beam"))
+
+      assert {0, [problem | _], output} = compile(dir)
+      assert problem =~ "the calls in 1 file are not counted, as it has no current call record"
+      assert problem =~ "lib/pricing.ex"
+      refute output =~ "Compiling"
+
+      assert {0, lines, _} = compile(dir, ["--force"])
+      refute Enum.any?(lines, &(&1 =~ "no current call record"))
+    end
+  end
+
+  describe "a project none of whose default paths exists" do
+    test "is told so when a rule counts debt tags: lib became src", %{tmp_dir: dir} do
+      write(dir, %{
+        "mix.exs" => mix_exs(:shop, ~s(, elixirc_paths: ["src"])),
+        ".debt_ceiling.exs" => "[rules: [debt_calls: [source: :debt_tags]]]",
+        "src/pricing.ex" => @pricing,
+        "src/orders.ex" => with_new_call()
+      })
+
+      assert {0, lines, _} = compile(dir)
+
+      assert "debt: none of the default paths exists (lib): set paths: in .debt_ceiling.exs" in lines
+
+      write(dir, %{
+        ".debt_ceiling.exs" => ~s([paths: ["src"], rules: [debt_calls: [source: :debt_tags]]])
+      })
+
+      assert {0, lines, _} = compile(dir, ["--force"])
+      refute Enum.any?(lines, &(&1 =~ "default paths"))
+    end
+  end
+
+  describe "what mix debt_ceiling reports itself" do
+    @not_a_source "debt: rule :x: String is not a source"
+
+    test "a config error is printed once by the tasks, and by a plain compile", %{tmp_dir: dir} do
+      shop(dir, %{".debt_ceiling.exs" => "[rules: [x: [source: String]]]"})
+
+      assert {0, lines, _} = compile(dir)
+      assert Enum.count(lines, &(&1 =~ @not_a_source)) == 1
+
+      assert {0, lines, _} = compile(dir, ["--force", "--debt-quiet"])
+      assert Enum.count(lines, &(&1 =~ @not_a_source)) == 0
+
+      assert {output, 1} = mix(dir, ["debt_ceiling"])
+      assert length(Regex.scan(~r/rule :x: String is not a source/, output)) == 1
     end
 
-    test "one module compiled without docs fails it, by name", %{tmp_dir: dir} do
-      shop(dir)
+    test "none of the default paths is printed once by the tasks", %{tmp_dir: dir} do
+      shop(dir, %{
+        ".debt_ceiling.exs" => "[rules: [debt_calls: [source: :debt_tags]]]",
+        "src/pricing.ex" => @pricing
+      })
+
+      File.rm_rf!(Path.join(dir, "lib"))
+      assert {0, lines, _} = compile(dir, ["--debt-quiet"])
+      refute Enum.any?(lines, &(&1 =~ "default paths"))
+    end
+  end
+
+  describe "an unreadable directory" do
+    @tag :unreadable_dir
+    test "is said, and nothing is judged, not even a crash of the compile", %{tmp_dir: dir} do
+      shop(dir, %{"lib/sub/c.ex" => "defmodule Shop.C do\nend\n"})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      assert {0, _, _} = compile(dir)
+      File.chmod!(Path.join(dir, "lib/sub"), 0o000)
+      on_exit(fn -> File.chmod(Path.join(dir, "lib/sub"), 0o755) end)
+
+      write(dir, %{"lib/orders.ex" => with_new_call()})
+      assert {0, [problem], _} = compile(dir)
+      assert problem =~ "cannot read lib/sub: permission denied"
+    end
+  end
+
+  describe "a project compiled without docs" do
+    @no_docs "debt: docs are disabled for shop; debt tags cannot be read. Turn docs on in its " <>
+               "elixirc_options for this environment, or comment out the :debt_tags rule in " <>
+               ".debt_ceiling.exs"
+
+    @config "[rules: [owed: [source: :debt_tags]]]"
+
+    test "is told once per compile when a rule counts debt tags, and does not fail", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", docs: false"),
+        ".debt_ceiling.exs" => @config
+      })
+
+      assert {0, [@no_docs], _} = compile(dir)
+      assert {0, [@no_docs], _} = compile(dir, ["--force", "--warnings-as-errors"])
+    end
+
+    test "is told nothing when no rule does", %{tmp_dir: dir} do
+      shop(dir, %{"mix.exs" => mix_exs(:shop, "", ", docs: false")})
+      assert {0, [], _} = compile(dir)
+      assert {0, [], _} = compile(dir)
+    end
+
+    test "still has the config's tags", %{tmp_dir: dir} do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", docs: false"),
+        ".debt_ceiling.exs" => "[debt_tags: [{{Shop.Pricing, :compute, 2}, reason: \"slow\"}]]"
+      })
+
+      assert {0, ["debt: Shop.Pricing.compute/2 is tagged as debt (slow)" <> _], _} = compile(dir)
+      baseline(dir, [{[".debt_ceiling.exs", "(tag)", "Shop.Pricing.compute/2"], 1}])
+
+      assert {0, [@no_docs, "debt: Shop.Orders.total/1 now calls Shop.Pricing" <> _], _} =
+               compile(dir)
+    end
+
+    # Calls are judged by a committed baseline without a rule too, so a strict one may have been missed.
+    test "is told also when there is only a baseline", %{tmp_dir: dir} do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", docs: false"),
+        "lib/pricing.ex" => strict(@pricing)
+      })
+
+      baseline(dir, [{@tag_row, 1}])
+
+      for config <- ["[]", "[strict: true]"] do
+        write(dir, %{".debt_ceiling.exs" => config})
+        assert {0, [@no_docs], _} = compile(dir, ["--warnings-as-errors"])
+      end
+    end
+
+    test "is told the modules when only some have none", %{tmp_dir: dir} do
+      shop(dir, %{".debt_ceiling.exs" => @config})
       assert {0, _, _} = compile(dir)
       write(dir, %{"lib/pricing.ex" => @pricing <> "\n"})
 
-      assert {1, [line], _} = compile(dir, ["--no-docs"])
+      assert {0, [line], _} = compile(dir, ["--no-docs"])
       assert line =~ "debt: docs are missing for Shop.Pricing in shop; debt tags cannot be read."
+    end
+
+    # `mix debt_ceiling` reads the tags with it: a count without them would be too low.
+    test "is an error for whoever counts the tags", %{tmp_dir: dir} do
+      shop(dir, %{"mix.exs" => mix_exs(:shop, "", ", docs: false")})
+      app = "DebtCeiling.Compiler.App.current()"
+
+      read =
+        "{:error, [message]} = DebtCeiling.Compiler.AppTags.read(#{app}, [], [], []); " <>
+          "IO.puts([to_string(message.severity), \" \", message.text])"
+
+      assert {output, 0} = mix(dir, ["run", "--no-start", "-e", read])
+      assert output =~ "error " <> @no_docs
     end
   end
 
@@ -73,7 +227,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       })
 
       expected = [
-        "debt: the tag of Shop.Pricing.compute/2 (lib/pricing.ex:3) has problems: unknown key :untill",
+        "debt: the tag of Shop.Pricing.compute/2 (lib/pricing.ex:3) has problems: unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline",
         "debt: @doc debt: on the private helper/2 (lib/pricing.ex:5) has no effect: Elixir drops the " <>
           "docs of private functions. Tag a public function or the module."
       ]

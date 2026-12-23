@@ -118,7 +118,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     })
 
     assert {1, output} = run(dir, ["debt_ceiling", "--check"])
-    assert output =~ "rose #{@compute}: 4 (baseline 3)"
+    assert output =~ "rose #{@compute}: 4 (baseline 3, the tag counts as one): v1."
     assert output =~ "apps/back/lib/more.ex Back.More.one/0 #{@compute}: 0 -> 1 (line 2)"
   end
 
@@ -136,10 +136,25 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     edit.(".debt_ceiling.exs", "debt_tags:", "deadlines: [on_due: :fail], debt_tags:")
 
     assert {1, output} = run(dir, ["debt_ceiling"])
-    assert output =~ "debt: Back.Report.sum/1 calls #{@compute}, overdue since 2020-01-31"
-    assert output =~ "debt: Front.Orders.total/1 calls #{@compute}, overdue since 2020-01-31"
-    # The date is still shown.
-    assert output =~ "Old.Client.put/1 is tagged as debt (the dependency's own, due 2020-01-31)"
+    # The report says it once, with both files; the compiler's lines are not said again.
+    assert output =~
+             "#{@compute} was due 2020-01-31 (" <>
+               "#{Date.diff(Date.utc_today(), ~D[2020-01-31])} days ago): v1. 2 call sites in " <>
+               "apps/back/lib/report.ex, apps/front/lib/orders.ex. Fails the run."
+
+    refute output =~ "debt: Back.Report.sum/1 calls"
+
+    # The dependency's date is still shown.
+    assert {0, _} = run(dir, ["debt_ceiling.report", "--format", "json", "--out", "r.json"])
+
+    assert %{"rules" => [%{"findings" => findings}]} =
+             dir |> Path.join("r.json") |> File.read!() |> Jason.decode!()
+
+    assert %{"data" => %{"until" => "2020-01-31"}} =
+             Enum.find(
+               findings,
+               &(&1["key"] == ["vendor/old/lib/client.ex", "(tag)", "Old.Client.put/1"])
+             )
 
     for args <- [[], ["--check"]] do
       assert {1, output} = run(dir, ["debt_ceiling" | args])
@@ -176,7 +191,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
 
     File.rm!(Path.join(dir, ".debt_ceiling.exs"))
     assert {1, output} = run(app, ["debt_ceiling"])
-    assert output =~ "No .debt_ceiling.exs found. Create one"
+    assert output =~ "No .debt_ceiling.exs found. Run `mix igniter.install debt_ceiling`"
   end
 
   test "records gone from one app: every app is compiled once more", %{tmp_dir: dir} do
@@ -268,5 +283,27 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     assert output =~
              "error: 1 file of this rule is not compiled in this environment (dev), so its calls " <>
                "cannot be counted: apps/front/lib/orders.ex."
+  end
+
+  test "docs that cannot be read in one app fail the rule and leave the baseline as it was", %{
+    tmp_dir: dir
+  } do
+    assert {0, _} = run(dir, ["debt_ceiling"])
+    declared = File.read!(Path.join(dir, "apps/front/mix.exs"))
+    undeclared = String.replace(declared, "{:back, in_umbrella: true}, ", "")
+
+    for front <- [declared, undeclared] do
+      write(dir, %{
+        "apps/front/mix.exs" => front,
+        "apps/back/mix.exs" => mix_exs(:back, @shared, ", docs: false")
+      })
+
+      for args <- [["debt_ceiling"], ["debt_ceiling", "--check"], ["debt_ceiling.update"]] do
+        assert {1, output} = run(dir, args)
+        assert output =~ "error: docs are disabled for back; debt tags cannot be read"
+        refute output =~ "gone"
+        assert rows(dir) == @rows
+      end
+    end
   end
 end

@@ -7,7 +7,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # The files, the tags and the records of each app come from the compiler's own modules (`Compiler.App`,
   # `Compiler.AppTags`, `Calls`), so that both count the same calls.
 
-  alias DebtCeiling.{Build, Calls, Context, Files, Join, Words}
+  alias DebtCeiling.{Baseline, Build, Calls, Context, Files, Join, Words}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags}
   alias DebtCeiling.Runner.Once
@@ -16,15 +16,20 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
 
   @type t :: %{
           records: [Calls.t()],
+          outlines: %{String.t() => Calls.outline()},
           tags: Join.tags(),
           own: MapSet.t(module()),
-          missing: [Tag.t()]
+          missing: [Tag.t()],
+          unread: [{module(), String.t()}],
+          other_arities: [{Tag.target(), [Tag.target(), ...], String.t()}]
         }
 
   @doc false
-  # `records` are those of the files that call tagged code, `own` the modules of the project itself, as opposed to its dependencies', and `missing` the
-  # config's tags on functions that are not there. `glob` is for the
-  # files the source reads: the compile may just have generated some.
+  # `records` are those of the files that call tagged code, and `outlines` those of all files. `own` are the
+  # modules of the project itself, as opposed to its dependencies', and `missing` the config's tags on
+  # functions that are not there. `unread` and `other_arities` are of packages without docs
+  # (`AppTags.read/4`, `ConfigTags.other_arities/3`). `glob` is for the files the source reads: the compile
+  # may just have generated some.
   @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()} | Build.failure()
   def read(%Context{} = ctx, glob) do
     with :ok <- check_root(ctx.root),
@@ -40,13 +45,13 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # compile, unless there was one (`forced?`).
   defp calls_and_tags(ctx, apps, forced?) do
     with {:ok, outlines} <- current_outlines(apps, ctx.once),
-         {:ok, read} <- tags(ctx.config, apps, outlines) do
+         {:ok, read} <- tags(ctx, apps, outlines) do
       {records, unreadable} = Join.calling(outlines, read.tags)
       stale = Enum.map(unreadable, &{&1, :missing})
 
       cond do
         stale == [] ->
-          {:ok, Map.put(read, :records, Map.values(records))}
+          {:ok, Map.merge(read, %{records: Map.values(records), outlines: outlines})}
 
         forced? ->
           {:error, stale_message(stale, %{})}
@@ -135,15 +140,15 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     {outlines, stale} =
       for %{app: app, files: files} <- apps, reduce: {%{}, []} do
         {all_outlines, all_stale} ->
-          {outlines, stale} = load_files(app, files, &Calls.outlines/3)
+          {outlines, stale} = load_files(app, files, &Calls.outlines/4, app.ebin)
           {Map.merge(all_outlines, outlines), all_stale ++ stale}
       end
 
     if stale == [], do: {:ok, outlines}, else: {:stale, outlines, stale}
   end
 
-  defp load_files(app, files, load) do
-    load = &load.(app.root, &1, app.calls_dir)
+  defp load_files(app, files, load, ebin \\ nil) do
+    load = &load.(app.root, &1, app.calls_dir, ebin)
     {records, stale} = load.(files)
     {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
     # The compile that has just run may still be writing them.
@@ -170,7 +175,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # then shows that the record it wrote is all there will be of this version of the file. All of the app's
   # files are looked at, for the run's other rules. A record that cannot be written stays incomplete.
   defp accept_rescued(app, since) do
-    {records, stale} = load_files(app, App.files(app), &Calls.load/3)
+    {records, stale} = load_files(app, App.files(app), &Calls.load/4)
 
     for {file, :incomplete} <- stale,
         record = records[file],
@@ -194,18 +199,24 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     end
   end
 
-  defp tags(config, apps, outlines) do
+  # A tag that cannot be read is an error: it would pass for one that was removed, and lower the baseline.
+  defp tags(%{config: config} = ctx, apps, outlines) do
     files = Map.new(apps, &{&1.app.name, &1.files})
+    baseline_tags = ctx.root |> Baseline.read(ctx.rule.name) |> AppTags.baseline_tags()
 
     read =
       EachApp.map(fn ->
         app = App.current()
         called = outlines |> Map.take(files[app.name]) |> Map.values() |> Calls.called_modules()
 
-        case AppTags.read(app, config.debt_tags, called) do
-          {:ok, tags, _late, _messages} ->
+        case AppTags.read(app, config.debt_tags, called, baseline_tags) do
+          {:ok, %{tags: tags, unread: unread}} ->
             own = Enum.map(App.modules(app), &elem(&1, 0))
-            {:ok, %{tags: tags, own: own, missing: ConfigTags.missing(app, config.debt_tags)}}
+            others = ConfigTags.other_arities(app, config.debt_tags, unread)
+            missing = ConfigTags.missing(app, config.debt_tags)
+
+            {:ok,
+             %{tags: tags, own: own, missing: missing, unread: unread, other_arities: others}}
 
           {:error, messages} ->
             {:error, Enum.map_join(messages, "; ", &message/1)}
@@ -220,7 +231,9 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
          tags:
            Enum.reduce(apps, %{}, &Map.merge(&2, &1.tags, fn _, a, b -> whole_function(a, b) end)),
          own: MapSet.new(Enum.flat_map(apps, & &1.own)),
-         missing: apps |> Enum.flat_map(& &1.missing) |> Enum.uniq()
+         missing: apps |> Enum.flat_map(& &1.missing) |> Enum.uniq(),
+         unread: apps |> Enum.flat_map(& &1.unread) |> Enum.uniq(),
+         other_arities: apps |> Enum.flat_map(& &1.other_arities) |> Enum.uniq()
        }}
     end
   end

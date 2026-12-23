@@ -17,7 +17,19 @@ defmodule Mix.Tasks.DebtCeilingTest do
     def explain(opts), do: "Counts #{opts[:flavour]} things."
   end
 
-  @no_config "No .debt_ceiling.exs found. Create one (see the README)."
+  defmodule BadExplained do
+    @moduledoc false
+    @behaviour DebtCeiling.Source
+
+    @impl true
+    def id, do: :bad_explained
+    @impl true
+    def findings(_ctx, _opts), do: {:ok, []}
+    @impl true
+    def explain(_opts), do: raise("boom")
+  end
+
+  @no_config "No .debt_ceiling.exs found. Run `mix igniter.install debt_ceiling`, or create one (see the README)."
 
   setup do
     previous_shell = Mix.shell()
@@ -140,8 +152,23 @@ defmodule Mix.Tasks.DebtCeilingTest do
     test "--rule without a value is an error", %{repo: repo} do
       config(repo)
       assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling", ["--rule"])
-      assert message =~ "invalid switch --rule"
+      assert message =~ "--rule needs a value"
       assert message =~ "valid switches: --check, --base, --rule, --today"
+      refute message =~ "invalid switch"
+    end
+
+    test "a switch that is not one, and one given a value it cannot take, are told apart", %{
+      repo: repo
+    } do
+      config(repo)
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling", ["--base"])
+      assert message =~ "--base needs a value"
+
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling", ["--nope"])
+      assert message =~ "unknown switch --nope; valid switches: --check, --base, --rule, --today"
+
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.report", ["--format"])
+      assert message =~ "--format needs a value"
     end
 
     test "--rule with no config prints the no-config message", %{repo: _repo} do
@@ -162,7 +189,7 @@ defmodule Mix.Tasks.DebtCeilingTest do
       config(repo)
       assert {{:exit, 1}, lines} = run("debt_ceiling", ["--rule", "nope"])
       assert [{:error, message}] = lines
-      assert message =~ "unknown rule :nope"
+      assert message =~ "unknown rule nope; configured rules: "
     end
 
     test "--check writes nothing and passes when baselines match", %{repo: repo} do
@@ -257,14 +284,14 @@ defmodule Mix.Tasks.DebtCeilingTest do
     test "--rule without a value is an error", %{repo: repo} do
       config(repo)
       assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.update", ["--rule"])
-      assert message =~ "invalid switch --rule"
+      assert message =~ "--rule needs a value"
     end
 
     test "an unknown rule is an error", %{repo: repo} do
       config(repo)
       assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.update", ["--rule", "nope"])
-      assert message =~ "unknown rule :nope"
-      assert message =~ "configured rules: :config_reads, :todo"
+      assert message =~ "unknown rule nope"
+      assert message =~ "configured rules: config_reads, todo"
     end
 
     test "without a config exits 1", %{repo: _repo} do
@@ -286,6 +313,33 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert {:ok, lines} = run("debt_ceiling.report", ["--format", "terminal"])
       assert text(lines) =~ "config_reads"
       refute File.exists?(Path.join(repo, ".debt_ceiling"))
+    end
+
+    test "--rule limits the rules, and --today is the date it takes for today", %{repo: repo} do
+      config(repo)
+      source(repo, 2, 1)
+
+      assert {:ok, lines} = run("debt_ceiling.report", ["--rule", "todo"])
+      assert text(lines) =~ "todo"
+      refute text(lines) =~ "config_reads"
+
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.report", ["--rule", "nope"])
+      assert message =~ "unknown rule nope"
+
+      assert {:ok, _} =
+               run("debt_ceiling.report", [
+                 "--today",
+                 "2099-01-01",
+                 "--format",
+                 "json",
+                 "--out",
+                 "r.json"
+               ])
+
+      assert %{"today" => "2099-01-01"} = Jason.decode!(File.read!(Path.join(repo, "r.json")))
+
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.report", ["--today", "soon"])
+      assert message =~ "--today must be a date"
     end
 
     test "defaults to terminal", %{repo: repo} do
@@ -409,10 +463,21 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert text(lines) =~ "Counts mild things."
     end
 
+    test "a source whose explain/1 raises is an error naming it, not a crash", %{repo: repo} do
+      GitRepo.write(
+        repo,
+        ".debt_ceiling.exs",
+        inspect(rules: [x: [source: Mix.Tasks.DebtCeilingTest.BadExplained, policy: :signal]])
+      )
+
+      assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.explain", ["x"])
+      assert message =~ "Mix.Tasks.DebtCeilingTest.BadExplained.explain/1 raised: boom"
+    end
+
     test "an unknown rule lists the configured ones", %{repo: repo} do
       config(repo)
       assert {{:exit, 1}, [{:error, message}]} = run("debt_ceiling.explain", ["nope"])
-      assert message =~ "unknown rule \"nope\""
+      assert message =~ "unknown rule nope; configured rules: "
       assert message =~ "config_reads"
     end
 

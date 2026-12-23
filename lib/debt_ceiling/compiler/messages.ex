@@ -17,15 +17,20 @@ defmodule DebtCeiling.Compiler.Messages do
   @spec new_call(NewCalls.new(), rule(), boolean()) :: Message.t()
   def new_call(%{tag: tag, sites: [site | _] = sites} = new, rule, fails?) do
     text =
-      "debt: #{Join.caller_name(site.caller)} now calls #{Join.callee_name(tag.target)} " <>
+      "debt: #{Join.caller_name(site.caller)} now calls #{Join.callee_name(tag.target)}#{written_at(site)} " <>
         "(#{why(tag)}).\n  #{instead(tag)}#{effect(new, rule)}"
 
     %Message{
       text: text,
       severity: if(fails?, do: :error, else: :warning),
-      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
+
+  # A call a template or other generated code makes is written in a file that is not the caller's.
+  defp written_at(%{at: {file, line}}), do: " at #{file}:#{line}"
+  defp written_at(_site), do: ""
 
   defp why(tag), do: reason(tag) <> if(tag.until, do: ", due #{tag.until}", else: "")
 
@@ -38,10 +43,10 @@ defmodule DebtCeiling.Compiler.Messages do
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
       {:rises, total} ->
-        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} (the tag counts as one)#{refused(rule)}#{assumed(new)}"
 
       {:rises_at_least, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} or more (the tag counts as one)#{refused(rule)}#{assumed(new)}"
 
       :holds ->
         "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}." <>
@@ -85,7 +90,8 @@ defmodule DebtCeiling.Compiler.Messages do
       text:
         "debt: #{Join.callee_name(tag.target)} is tagged as debt (#{why(tag)}) and has no ceiling " <>
           "yet: #{count(sites, "call site")} in #{app}.\n  #{how}",
-      places: Enum.map(Enum.take(sites, 1), &(&1.at || {&1.file, &1.line}))
+      places: Enum.map(Enum.take(sites, 1), &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
 
@@ -102,7 +108,7 @@ defmodule DebtCeiling.Compiler.Messages do
           "#{length(sites)} calls of #{callee} in #{file}"
 
         match?([_], sites) ->
-          "#{Join.caller_name(caller)} calls #{callee}"
+          "#{Join.caller_name(caller)} calls #{callee}#{written_at(hd(sites))}"
 
         true ->
           "#{Join.caller_name(caller)} calls #{callee} (#{length(sites)} times)"
@@ -111,8 +117,9 @@ defmodule DebtCeiling.Compiler.Messages do
     %Message{
       text:
         "debt: #{calls}, overdue since #{tag.until} (#{count(days, "day")}): " <>
-          Words.reason(tag.reason),
-      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+          Words.reason(tag.reason) <> Words.use_instead(tag.instead),
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
 
@@ -133,7 +140,7 @@ defmodule DebtCeiling.Compiler.Messages do
     {verb, whose} = if count == 1, do: {"fails", "its tag is"}, else: {"fail", "their tags are"}
 
     "debt: #{count(count, "new call")} of tagged code #{verb} this compile: warnings are errors, " <>
-      "and #{whose} strict or .debt_ceiling.exs sets warnings: :compiler" <>
+      "and #{whose} strict (its own strict: true, or strict: true in .debt_ceiling.exs)" <>
       if(umbrella?,
         do:
           "\n  If an app compiled later has just lost calls, run mix compile --no-warnings-as-errors once.",
@@ -214,12 +221,43 @@ defmodule DebtCeiling.Compiler.Messages do
   # module of the app has docs.
   @spec no_docs(atom() | String.t(), [module(), ...] | :all) :: Message.t()
   def no_docs(app, :all),
-    do: problem("docs are disabled for #{app}; debt tags cannot be read", :error)
+    do:
+      problem(
+        "docs are disabled for #{app}; debt tags cannot be read. Turn docs on in its elixirc_options " <>
+          "for this environment, or comment out the :debt_tags rule in .debt_ceiling.exs",
+        :error
+      )
 
   def no_docs(app, modules) do
     problem(
       "docs are missing for #{some(Enum.map(modules, &inspect/1))} in #{app}; debt tags cannot be " <>
-        "read. Compile #{app} with docs (mix compile --force)",
+        "read. Compile #{app} with docs: remove docs: false from its elixirc_options if it is " <>
+        "there, then run mix compile --force",
+      :error
+    )
+  end
+
+  @doc false
+  # The same for a dependency with tags in the baseline.
+  @spec no_package_docs(String.t(), [module(), ...]) :: Message.t()
+  def no_package_docs(package, modules) do
+    problem(
+      "docs are missing for #{some(Enum.map(modules, &inspect/1))} in #{package}; debt tags cannot be " <>
+        "read, and the baseline has some of #{package}'s. With docs: false in its own mix.exs, tag the " <>
+        "code in debt_tags: in .debt_ceiling.exs, a function with default arguments at each arity. " <>
+        "Without that, run mix deps.compile #{package} --force",
+      :error
+    )
+  end
+
+  @doc false
+  # A module that is called, and has tags in the baseline, with no `.beam` to read them from.
+  @spec no_beams([module(), ...]) :: Message.t()
+  def no_beams(modules) do
+    problem(
+      "the .beam of #{some(Enum.map(modules, &inspect/1))} is missing, so its debt tags cannot be read, " <>
+        "and the baseline has tags of #{if match?([_], modules), do: "it", else: "them"} that are still " <>
+        "called. Compile it again: mix clean, or mix deps.compile <package> --force for a dependency",
       :error
     )
   end
@@ -228,4 +266,10 @@ defmodule DebtCeiling.Compiler.Messages do
   @spec problem(String.t(), :warning | :error) :: Message.t()
   def problem(text, severity \\ :warning),
     do: %Message{text: "debt: " <> text, severity: severity}
+
+  @doc false
+  # A problem that `mix debt_ceiling` reports itself, as the error of the rule or of the config: the
+  # compile it makes does not print it a second time.
+  @spec reported_problem(String.t()) :: Message.t()
+  def reported_problem(text), do: %{problem(text) | reported?: true}
 end

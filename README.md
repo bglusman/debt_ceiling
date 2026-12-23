@@ -2,48 +2,20 @@ Looking for the Ruby gem? See the [master branch](https://github.com/bglusman/de
 
 # DebtCeiling
 
-`debt_ceiling` keeps technical debt in an Elixir project from growing, and makes it shrink on purpose. Its
-core is a ratchet: for each rule, the amount of debt may fall but never rise. Today it counts patterns in
-your code and calls of functions you tag as debt; Credo checks, structure analysis and git history are
-planned as further sources (see [Status](#status)).
+[![CI](https://github.com/bglusman/debt_ceiling/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bglusman/debt_ceiling/actions/workflows/ci.yml)
+[![Hex.pm](https://img.shields.io/hexpm/v/debt_ceiling.svg)](https://hex.pm/packages/debt_ceiling)
+[![Docs](https://img.shields.io/badge/hex-docs-blue.svg)](https://hexdocs.pm/debt_ceiling)
 
-## Status
-
-Version 0.1 is the engine: the ratchet, pattern and regex rules, [debt tags](#debt-tags), the `ceiling`,
-`ledger` and `signal` policies, `--base` comparison for CI, and terminal and JSON reports.
-
-Planned, not in 0.1 yet:
-
-- the Credo adapter (Credo checks as a rule's source);
-- the structure pack (runtime cycles, fixed-shape maps) and hotspots (files by size and fix commits);
-- packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
-- the Markdown report and the sticky PR comment;
-- the installer, `mix igniter.install debt_ceiling`, which will write `.debt_ceiling.exs`, seed the
-  baselines and write the CI workflow. Until then, write the config by hand (below).
-
-## Installation
+`debt_ceiling` is a ratchet for technical debt. You name a kind of debt. It counts what the project has
+today into a small file that you commit. From then on CI fails when the count goes up. Nobody has to fix
+the old cases first, and when someone fixes one, the lower count becomes the new ceiling.
 
 ```elixir
-def deps do
-  [
-    {:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false}
-  ]
-end
-```
-
-It needs Elixir 1.17 or later and has no runtime dependencies. CI tests Elixir 1.17, 1.18, 1.19 and 1.20.
-
-## Configuration: `.debt_ceiling.exs`
-
-The config lives in `.debt_ceiling.exs` at the project root (the umbrella root in an umbrella). It is
-evaluated as Elixir and returns a keyword list. Without it every task stops with an error. A
-minimal config:
-
-```elixir
+# .debt_ceiling.exs
 [
   rules: [
     config_reads: [
-      pattern: {:call, Application, [:get_env, :fetch_env, :fetch_env!]},
+      pattern: {:call, Application, [:get_env, :fetch_env!]},
       allowed_in: ["lib/my_app/settings.ex"],
       message: "Read config through MyApp.Settings."
     ]
@@ -51,245 +23,58 @@ minimal config:
 ]
 ```
 
-Run `mix debt_ceiling`: it counts the calls, writes `.debt_ceiling/config_reads.txt` and prints
-`Updated .debt_ceiling/config_reads.txt (none -> 14). Commit this change.` Commit the file. From then on
-the count may fall, never rise.
+```
+$ mix debt_ceiling --check
+FAIL config_reads: 2 (baseline 1)
+  lib/my_app/billing.ex: 0 -> 1 (line 2)
+  note: rose from 1 to 2 against the committed baseline
+  Read config through MyApp.Settings.
 
-### Top-level keys
-
-| Key                        | Default                                         | Meaning                                                                                                                                  |
-| -------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `paths:`                   | `["lib"]`, or every `apps/*/lib` in an umbrella | Directories (searched recursively) and single files the rules read.                                                                      |
-| `exclude:`                 | `[]`                                            | Entries without glob characters (`*?[{`) are directory prefixes; anything else is a glob matched against the path from the project root. |
-| `rules:`                   | `[]`                                            | The rules, by name.                                                                                                                      |
-| `packs:`                   | `[]`                                            | Planned: no pack ships in 0.1.                                                                                                           |
-| `warnings:`                | `:diagnostics`                                  | `:compiler` lets new calls of tagged code fail a compile (see [Debt tags](#debt-tags)).                                      |
-| `debt_tags:`               | `[]`                                            | Tags for code the project cannot edit (see [Debt tags](#debt-tags)).                                                         |
-| `deadlines:`               | `[on_due: :warn]`                               | `[on_due: :fail]` fails the run for overdue debt tags (see [Deadlines](#deadlines)).                                                     |
-
-Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
-same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories
-are skipped when a directory is walked. An unknown key, in the config or in a rule, is an error naming
-the known ones, and so is a key given twice.
-
-A path you name in `paths:` (top-level or a rule's) that does not exist is an error of the rule (see
-[Tiers](#tiers)), `configured path <path> does not exist`, so a typo or a renamed directory is never
-counted as a fall to zero. The default paths may be missing.
-
-### Rules
-
-A rule is a name and a keyword list. The name becomes the baseline file's name, so it is made of ASCII
-letters, digits, `_`, `.` and `-`, does not start with `.` or `-`, and appears once in `rules:`. Two
-names may not differ only in case (`alpha` and `Alpha` would share a file on macOS and Windows).
-
-Keys every rule takes:
-
-- `source:` - `:pattern`, `:regex`, `:debt_tags`, or a module implementing `DebtCeiling.Source`. A rule with
-  `pattern:` and no `source:` is a pattern rule.
-- `policy:` - `:ceiling` (the default for the built-in sources), `:ledger` or `:signal`. See
-  [Policies](#policies).
-- `tier:` - what a violation does. See [Tiers](#tiers).
-- `paths:` - replaces the top-level `paths:` for this rule (`paths: []` selects nothing).
-- `exclude:` - added to the top-level `exclude:`.
-- `message:` - what to do about a violation; printed under a rule that rose (or, for a ledger, has new
-  findings).
-
-Ledger rules also take `scope:` and `count_changed:` (see [Policies](#policies)); other policies refuse
-them.
-
-### Pattern rules
-
-A pattern rule counts occurrences of a pattern in `.ex` and `.exs` files, on the AST only: nothing is
-compiled, and aliases and imports are resolved.
-
-```elixir
-[
-  rules: [
-    # Remote calls (also piped calls, with or without parentheses, and captures). Give one function
-    # name, a list, or :any, and optionally an arity.
-    config_reads: [pattern: {:call, Application, [:get_env, :fetch_env]}],
-    sleeps: [pattern: {:call, Process, :sleep, 1}, tier: :reviewed],
-    # Each reference to a module, aliases expanded (not the alias line itself). An Elixir module
-    # written as an atom counts; an Erlang module (:ets) counts only in calls and captures. A module
-    # held in a variable cannot be seen.
-    legacy_client: [pattern: {:module, MyApp.LegacyClient}],
-    # %Module{} construction, match or update.
-    raw_uris: [pattern: {:struct, URI}],
-    # Each @name, set or read.
-    compile_env: [pattern: {:attribute, :compile_env}],
-    # A structural match: `_` and variables match anything, metadata is ignored, aliases in the
-    # pattern are taken as full names, and pipes are read as calls (`:k |> Process.put(:v)` matches).
-    process_dictionary: [
-      pattern: {:match, quote(do: Process.put(_, _))},
-      exempt_marker: "debt_ceiling:ok",
-      message: "Keep state in a process, not the process dictionary."
-    ]
-  ]
-]
+Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it.
 ```
 
-Options:
+It counts patterns in the code, regular expressions, and calls of functions you tag as debt with
+`@doc debt: [reason: "...", instead: "..."]`.
 
-- `pattern:` (required) - one of the forms above.
-- `allowed_in:` - files (exact paths or globs) where nothing is counted, such as the one module allowed
-  to read config.
-- `exempt_marker:` - a comment text. A comment containing it after code exempts that line; a comment
-  line containing it exempts the next line.
+## Why not...
 
-Calls and structs inside typespecs do not count. An unqualified call counts when its module is
-imported and the import's `only:`/`except:` allow it (with `:any`, only when `only:` names it).
+- **a Credo check, or grep in CI?** Those are all or nothing: you fix or silence every old case before you
+  can turn the rule on. Here the old cases are counted, and only one more fails.
+- **`mix credo diff`?** It shows the issues that are new since a git ref. It keeps no count, so nothing
+  records the progress, and it sees only what Credo checks.
+- **`@deprecated`?** It warns at every existing call at once, which breaks `--warnings-as-errors` the day
+  you add it. A debt tag warns about new calls only.
+- **`mix xref graph --fail-above N`, or a Dialyzer ignore file?** You keep the number or the list by hand.
+  Here a fall lowers the ceiling by itself, and CI refuses a rise even if the branch edits the baseline.
 
-### Regex rules
-
-A regex rule counts matches of a regular expression in any text file, one finding per match.
-
-```elixir
-[
-  rules: [
-    todos: [source: :regex, regex: ~r/\bTODO\b/, glob: "**/*.{ex,exs}"],
-    sql_strings: [
-      source: :regex,
-      regex: "SELECT .* FROM",
-      paths: ["lib", "priv/repo"],
-      allowed_in: ["lib/my_app/reports/**"],
-      exempt_marker: "sql:ok"
-    ]
-  ]
-]
-```
-
-Options:
-
-- `regex:` (required) - a `Regex` (its flags are kept) or a string, compiled with `[:unicode]`. A string
-  that does not compile, or an empty regex or string, is a config error.
-- `glob:` - which files to read under the rule's paths (default `"**/*"`).
-- `allowed_in:` - files (exact paths or globs) where nothing is counted.
-- `exempt_marker:` - as in pattern rules: the text on a line where a match starts exempts that line
-  only; on a line with no match it exempts the next line.
-
-A file with a NUL byte in its first 8 KB is skipped as binary. A file that is not valid UTF-8 fails a
-unicode regex's rule (a string regex, or one with the `u` flag) rather than counting as zero; a regex
-without `u` reads it as bytes. Narrow `glob:` to leave such files out.
-
-### Custom sources
-
-A source is a module implementing `DebtCeiling.Source`: `id/0` and `findings/2`, which returns
-`{:ok, findings}` for the files in `ctx.files`. Those are the rule's files (its paths, minus the
-excludes) that match the source's `file_glob/1`, Elixir source (`"**/*.{ex,exs}"`) without one. With
-`{:ok, findings, notes}` it also gives lines to print under the rule, such as what it left out. A
-finding's key is a non-empty list of strings (`[file]` by default), and a finding without a
-fingerprint is given one. A rule names it with `source:`, as in
-`slow_queries: [source: MyApp.Debt.SlowQueries, policy: :ledger]`.
-
-When a rule's source is a module of your own, the Mix tasks compile the project before they run, so a
-source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. They do so too
-when a rule they run is on `:debt_tags`, or on another source whose `needs/0` is `:compiled`. With only
-pattern and regex rules nothing is compiled, so when your build generates source files, compile before the
-check. Warnings are never errors in that compile, so a [strict tag](#debt-tags) cannot stop
-`mix debt_ceiling.update`. When the project does not compile, the task stops with exit status 1 before any
-rule runs, and writes nothing.
-
-### Policies
-
-- **ceiling** - findings are counted per key (the file), and the gate is the rule's total: a total above
-  the baseline's total is a violation, and the report names the files whose rows rose. Moving occurrences
-  between files passes; adding one does not. Ceiling rules have a [baseline file](#baseline-files).
-- **ledger** - findings are compared one by one, by fingerprint (rule, file, enclosing function and
-  message, not the line), between the base side and HEAD; new findings are violations. Findings that
-  share all of those (any two matches in a file, for a regex rule) are told apart by their order only: the
-  last one is listed as new, and replacing one with another goes unnoticed. It needs `--base`: without
-  one, every finding is reported and none is a violation. The base side runs on a temporary
-  `git worktree` of the base commit with HEAD's config, cached under `_build/debt_ceiling/cache/ledger`.
-  No baseline file. Options:
-  - `scope:` - `:all` (default) or `:changed`: only findings in the files the branch changed count, on
-    both sides.
-  - `count_changed:` - `true` also counts a finding whose data changed as new (default `false`).
-- **signal** - for sources that judge each finding themselves (a threshold, a date); a finding with
-  `data[:violation] == true` is a violation. No built-in source produces signals in 0.1 (hotspots are
-  planned).
-
-```elixir
-[
-  rules: [
-    new_process_dictionary: [
-      pattern: {:match, quote(do: Process.put(_, _))},
-      policy: :ledger,
-      scope: :changed,
-      tier: :reviewed
-    ]
-  ]
-]
-```
-
-### Tiers
-
-- `:hard` - a violation fails the run (exit 1). The default for ceiling rules.
-- `:reviewed` - a violation passes but is listed as `REVIEW` for the reviewer.
-- `:advisory` - a violation is reported only. The default for ledger and signal rules.
-
-A source that fails (an unreadable file, a missing configured path) is an error, never a count of zero: a
-failure of a hard rule, and `REVIEW` for any other, advisory ones too. A project that does not compile
-fails the run whatever the tier. A baseline with merge conflict markers, or one that does not parse, fails
-its rule whatever the tier, and so does an overdue debt tag with [`on_due: :fail`](#deadlines).
-
-## Commands
-
-### `mix debt_ceiling`
+## Install
 
 ```
-mix debt_ceiling [--check] [--base REF] [--rule NAME]... [--today YYYY-MM-DD]
+mix igniter.install debt_ceiling
 ```
 
-The local run counts every rule and prints the report. It rewrites a ceiling rule's baseline when the
-rows differ from the counts and the total did not rise, against the committed baseline or, with
-`--base`, the base side (so a fall is kept and rows follow moved code), and prints each file it wrote:
-`Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.` It never raises a total,
-does not seed a missing baseline above the base side's total, and writes nothing for a rule whose
-source or base-side baseline could not be read.
+This needs [Igniter](https://hexdocs.pm/igniter) (`mix archive.install hex igniter_new` if you do not
+have it). It shows what it will change and asks before it writes: the dependency, a starter
+`.debt_ceiling.exs`, the compiler and tracer for debt tags, a GitHub Actions workflow, and the first
+baselines. Commit all of it. By hand, or for what it does in detail, see
+[Installation](guides/configuration.md#installation).
 
-- `--check` - CI mode: writes nothing. Also fails a rule whose committed total is above its count (a fall
-  nobody committed) and a ceiling rule with no committed baseline, whatever the tier. Stale rows with an
-  unchanged total pass.
-- `--base REF` - also compare with the base side of `REF` (see [CI](#ci-and---base)).
-- `--rule NAME` - run only this rule; repeat for more.
-- `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC), for
-  [deadlines](#deadlines). The report goes by it; what the compiler prints does not.
+It needs Elixir 1.17 or later and has no runtime dependencies. CI tests Elixir 1.17 to 1.20.
 
-Exit status: 1 when any rule fails (a hard violation, a hard rule whose source failed, a baseline in
-conflict or unreadable, an overdue debt tag with `on_due: :fail`, or a `--check` failure), when the project had to compile and did not, or on a
-usage error; otherwise 0, whatever the reviewed and advisory rules found.
+## Your first rule
 
-### `mix debt_ceiling.update`
+1. Write the config above to `.debt_ceiling.exs` in the project root.
+2. Run `mix debt_ceiling`. It counts the calls and writes `.debt_ceiling/config_reads.txt`:
+   `Updated .debt_ceiling/config_reads.txt (none -> 1). Commit this change.`
+3. Commit that file. From now on the count may fall, never rise.
+4. In CI run `mix debt_ceiling --check --base "origin/$BASE"` on pull requests. The installer writes the
+   workflow; see [Continuous integration](guides/ci.md#continuous-integration).
 
-```
-mix debt_ceiling.update [--rule NAME]... [--base REF]
-```
+When someone removes a call, the next local `mix debt_ceiling` writes the lower count. Commit it with
+the change. A rule is a pattern, a regular expression or a [source of your own](guides/custom-sources.md);
+see [Configuration](guides/configuration.md) for all of them.
 
-Rewrites the baselines to the current counts, rises included: for a reviewed rule, or a hard one whose
-owner agreed to raise it. It also replaces a baseline that holds merge conflict markers, which is how a
-conflict in a baseline file is resolved. With `--base`, a rise it wrote is still reported against the base
-side (and fails a hard rule). An overdue debt tag never fails an update.
-
-### `mix debt_ceiling.report`
-
-```
-mix debt_ceiling.report [--format terminal|json] [--base REF] [--out PATH]
-```
-
-Renders the report without writing any baseline, and exits 0 whatever it finds (gate with
-`mix debt_ceiling --check`). JSON (`"schema": 1`, every finding with its fingerprint) is written only to
-`--out`, so compiler output on stdout cannot corrupt it.
-
-### `mix debt_ceiling.explain`
-
-```
-mix debt_ceiling.explain RULE
-```
-
-Prints the rule's message, source, policy, tier, paths and excludes, and what it counts: the pattern or
-regex, where it is allowed and what exempts a line.
-
-## Debt tags
+## Your first debt tag
 
 Tag the code that is debt, where it is:
 
@@ -298,309 +83,48 @@ Tag the code that is debt, where it is:
 def compute(product, market), do: ...
 ```
 
-`@moduledoc debt: [...]` tags a module, and `debt_tags:` in `.debt_ceiling.exs` tags code the project
-cannot edit, such as `debt_tags: [{HTTPoison, reason: "use Req"}]`. When both tag the same function or
-module, the config's tag is used. A function with default arguments is one function with one ceiling:
-with `def compute(a, b \\ 1)`, calls of `compute/1` and `compute/2` both count for `compute/2`, and a
-config tag may name either.
-
-### Setup
-
-A tracer records the calls while the project compiles, and a compiler warns about new ones. Both go in
-`mix.exs`, only in the environments the dependency is installed in: without the condition,
-`MIX_ENV=prod mix compile` fails. Extend the list for environments of your own.
-
-In an umbrella, the dependency, the compiler and the tracer go in each app's `mix.exs`; `def cli` goes in
-the root's, and `.debt_ceiling.exs` next to that. Run the tasks from the root.
-
-```elixir
-def project do
-  [
-    # ...
-    compilers: Mix.compilers() ++ if(Mix.env() in [:dev, :test], do: [:debt_ceiling], else: []),
-    elixirc_options: [
-      tracers: if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])
-    ]
-  ]
-end
-
-# The tasks read the environment they run in: use the one CI uses.
-def cli do
-  [
-    preferred_envs: [
-      debt_ceiling: :test,
-      "debt_ceiling.update": :test,
-      "debt_ceiling.report": :test,
-      "debt_ceiling.explain": :test
-    ]
-  ]
-end
-```
-
-In `.debt_ceiling.exs`, one rule counts the calls:
-
-```elixir
-[
-  rules: [debt_calls: [source: :debt_tags]],
-  debt_tags: [
-    {{Jason, :decode!, 1}, reason: "raises on bad input", instead: "MyApp.JSON.decode/1"}
-  ]
-]
-```
-
-Run `mix debt_ceiling` and commit `.debt_ceiling/debt_calls.txt`.
-
-### What the rule counts
-
-Each tagged function or module has a ceiling of its own: moving a call from one to another is a rise.
-The baseline has a row for each file, caller and tagged function, and a `(tag)` row for the tag itself,
-so a total is the calls plus one:
+Add `debt_calls: [source: :debt_tags]` to `rules:` and run `mix debt_ceiling`. Each tagged function now
+has a ceiling on its callers. When someone adds a call, the compiler says so at once:
 
 ```
-lib/my_app/orders.ex	MyApp.Orders.total/1	MyApp.Pricing.compute/2	1
-lib/my_app/pricing.ex	(tag)	MyApp.Pricing.compute/2	1
+debt: MyApp.Cart.price/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
+  Use MyApp.Pricing.quote/2. This raises its ceiling 2 -> 3 (the tag counts as one); CI refuses the rise.
 ```
 
-When a tag is removed or renamed, its calls are no longer counted, though they may still be there. The
-report says so, also under `--base`, and does not fail for it:
+The installer sets up the compiler and tracer that this needs. By hand, and for the limits (what is not
+counted, deadlines, umbrellas, the cost of compiling), see the [debt tags guide](guides/debt-tags.md).
 
-```
-note: gone MyApp.Pricing.compute/2 (base 3): its tag was removed or renamed (or is a dependency's, no longer called)
-```
+## Tiers
 
-Because of the `(tag)` row, the first new call of a function nobody calls is a rise too. A new tag starts
-with the calls it has, and the report lists it. The policy is always `:ceiling`. The one option is
-`count_macro_generated: false`, which leaves out calls a macro generates with `generated: true` or
-`location: :keep`.
+A rule's `tier:` says what a violation does: `:hard` fails the run (the default for ceiling rules),
+`:reviewed` passes but is listed as `REVIEW` for the reviewer, `:advisory` is only reported. A count that
+could not be made (an unreadable file, a missing path) is an error, never a zero.
 
-A dependency may have tags of its own; one of those counts from your first call on. To refuse that call
-too, tag the function in `debt_tags:`.
+## Guides
 
-Not counted:
+- [Configuration](guides/configuration.md): install, config keys, pattern and regex rules, policies,
+  tiers and baseline files.
+- [Debt tags](guides/debt-tags.md): setup, what is counted and what is not, warnings, deadlines, cost.
+- [Custom sources](guides/custom-sources.md): write your own `DebtCeiling.Source`.
+- [Continuous integration](guides/ci.md): commands, `--base`, the workflow, JSON, git and platforms.
 
-- calls from inside a tagged module itself;
-- dynamic calls (`apply/3`, a module in a variable, `struct/2`);
-- a struct in module-body code (e.g. `@default %S{}`);
-- calls in a module created in a process spawned during compilation (`Module.create/3` in `Task.async/1`);
-- calls in code compiled during compilation with no file name (`Code.compile_string/1`);
-- calls from Erlang modules (`src/*.erl`), as the tracer sees only what the Elixir compiler compiles;
-- calls to `Kernel`, `Kernel.SpecialForms` and `Module` (a config tag on one is an error);
-- code in dependencies, and files outside the rule's paths;
-- `.exs` files: Mix does not compile scripts and tests, so their calls are not recorded. The report notes
-  how many it left out; one named in the rule's own `paths:` fails the rule.
+## Status
 
-A tag in `debt_tags:` on a function that its module does not have (a typo, or a function that is gone)
-counts nothing either. The report and the compiler say so.
+This is an alpha. Until 0.1.0 anything may change: config keys, the baseline format, the JSON report, and
+the modules, `DebtCeiling.Source` included. The [changelog](CHANGELOG.md) says what did.
 
-A `.ex` file in the rule's paths that the current environment does not compile (`test/support` in `:dev`)
-fails the rule, as its calls are unknown: run the task in the environment that compiles it, or leave the
-file out with `paths:` or `exclude:`.
+Version 0.1 is the engine: the ratchet, pattern and regex rules, debt tags, the `ceiling`, `ledger` and
+`signal` policies, `--base` comparison for CI, and terminal and JSON reports. Planned, not in 0.1 yet: a
+Credo adapter, a structure pack (runtime cycles, fixed-shape maps) and hotspots (files by size and fix
+commits), the Markdown report and the sticky PR comment. `packs:` is read, but no pack ships yet, so any
+pack name is an error.
 
-The project is compiled first, and the rule needs a record of each file as it is now. When one is missing
-or out of date, as with a `_build` from a CI cache, it compiles once more with `--force`. If that does not
-help, or if an app with counted files has no tracer, the rule fails: it never counts such a file as zero.
+## Contributing
 
-### Warnings
-
-The compiler warns when code starts to call tagged code:
-
-```
-debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-  Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.
-```
-
-These are warnings; a compile still succeeds. With `mix compile --warnings-as-errors`, or
-`warnings_as_errors: true` in `elixirc_options`, a new call that raises the ceiling fails it if its tag
-has `strict: true`, or whatever its tag if the config sets `warnings: :compiler`.
-`mix test --warnings-as-errors` does not pass the switch to the compiler, so set the option for the test
-environment if you want that. A project compiled with `docs: false` always fails, as its tags cannot be
-read.
-
-In an umbrella a ceiling is one total over all apps, so a new call may stay undecided, and fail nothing,
-until a later app is compiled: compile from the umbrella's root to have every call decided. From an app's
-directory, Mix compiles its dependencies with `--no-warnings-as-errors`, so a new call in one of them is
-reported but does not fail that compile. Declare the apps an app calls (`in_umbrella: true`): the first
-compile can miss the tags of one that is not declared, as Mix may compile it later. The next compile
-finds them.
-
-### Deadlines
-
-A tag's `until:` is a date to be rid of the calls by. The day after, the tag is overdue. By default that
-fails nothing, but it is hard to miss: the report starts with it, and names three files at most (the JSON
-report has them all, in `"overdue"`).
-
-```
-Overdue debt
-  MyApp.Pricing.compute/2 was due 2027-06-30 (12 days ago): pricing v1. 14 call sites in lib/my_app/cart.ex, lib/my_app/orders.ex, lib/my_app/quotes.ex and 2 more.
-```
-
-The compiler prints the calls of it in the files just compiled, old calls too, before the new calls. A file
-with more than one caller gets one line, and after ten lines there is only a number:
-
-```
-debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 (12 days): pricing v1.
-debt: 10 calls of MyApp.Pricing.compute/2 in lib/my_app/cart.ex, overdue since 2027-06-30 (12 days): pricing v1.
-```
-
-Deadlines are for the tags you write. A dependency's own `until:` is shown when you start to call its code,
-and never makes a tag overdue. To hold yourself to a date, tag the function in `debt_tags:` with an `until:`
-of your own.
-
-To fail on the date, say so in the tag, or for every tag in `.debt_ceiling.exs`. The tag's own setting wins,
-so `on_due: :warn` in a tag leaves it out of the project's rule:
-
-```elixir
-@doc debt: [reason: "pricing v1", until: ~D[2027-06-30], on_due: :fail]
-```
-
-```elixir
-[
-  rules: [debt_calls: [source: :debt_tags]],
-  deadlines: [on_due: :fail]
-]
-```
-
-From the day after, `mix debt_ceiling` and `--check` then fail while the tag has a call left, whatever the
-rule's tier. **That is on every pull request, on the merge queue, and on a rerun of an old commit, though none
-of them touched the code**, until the calls are gone or someone moves the date in a reviewed commit.
-`mix debt_ceiling --today 2027-07-01` shows what will be overdue by then.
-
-| Command, with such a tag   | Baseline                                                | Exit status |
-| -------------------------- | ------------------------------------------------------- | ----------- |
-| `mix debt_ceiling`         | Written as without it: a call you removed stays removed | 1           |
-| `mix debt_ceiling --check` | Not written, as always                                  | 1           |
-| `mix debt_ceiling.update`  | Written; the rule is shown as `REVIEW`                  | 0           |
-| `mix debt_ceiling.report`  | Not written, as always                                  | 0           |
-| `mix compile`              | Not written, as always                                  | 0           |
-
-An update can fail for its own reasons, such as a rise under `--base`. A compile never fails for a date, with
-`--warnings-as-errors` and `strict: true` neither.
-
-- Today is the date in UTC, so CI and every laptop agree. West of Greenwich a tag is thus overdue some hours
-  before the day ends.
-- A tag without calls is never overdue.
-- A mistyped deadline is not taken for no deadline. The report names a tag with a bad `until:`
-  (`"2027-06-30"`), a bad `on_due:`, an `on_due:` without `until:`, or an unknown key (`untill:`), and while
-  it has calls the rule is `REVIEW`, or fails if `on_due: :fail` applies. In `debt_tags:` each is a config
-  error.
-- `on_due:` works through the rule on `:debt_tags`. Without that rule, only the compiler looks at dates.
-
-### What it costs
-
-The tracer and the compiler make compiling slower. In seconds, fastest run / median of 7 to 9 runs:
-
-| `mix compile`      | A Phoenix app, about 1,200 files: without | with        | A generated project, 2,000 files: without | with        |
-| ------------------ | ----------------------------------------- | ----------- | ----------------------------------------- | ----------- |
-| Everything         | 11.3 / 13.5                               | 11.2 / 13.0 | 7.3 / 8.6                                 | 7.9 / 9.5   |
-| One file changed   | 1.95 / 2.69                               | 2.15 / 2.66 | 0.57 / 0.66                               | 0.88 / 1.05 |
-| Nothing to compile | 1.02 / 1.21                               | 1.14 / 1.57 | 0.46 / 0.50                               | 0.74 / 0.85 |
-
-Measured on 2026-12-23 with Elixir 1.20.5 and OTP 29.2 on an Apple M5 Max (18 cores) that was busy with other
-work, so differences of a few percent are noise.
-
-- A full compile takes 5 to 9% more CPU time. On 18 cores that did not show in the Phoenix app's time; the
-  generated project, which is little but calls, took about 10% longer, and 11% longer with 4 schedulers, as
-  on a CI runner (20.9 to 23.2 seconds). The aim is under 5%, and this is not there yet.
-- Every other `mix compile` takes 0.1 to 0.4 seconds more, by the number of files, and about 1 second more
-  CPU time. It checks all calls each time, also when nothing was compiled, so that a changed baseline, config
-  or tag is never missed.
-- `mix debt_ceiling --check` took 1.0 / 1.3 seconds in the generated project when nothing was left to compile.
-- After an upgrade of this package, run `mix compile --force` once: Mix does not compile the project again by
-  itself, and the calls that another version recorded are not counted. Until then each compile says so.
-  `mix debt_ceiling` does it by itself, for the environment it runs in.
-- Production pays nothing: neither is there.
-
-`mix help compile.debt_ceiling` has the setup and every message.
-
-## Baseline files
-
-Each ceiling rule has `.debt_ceiling/<rule>.txt`, committed with the code:
-
-```
-# rule: config_reads
-# version: 1
-lib/my_app/billing.ex	3
-lib/my_app/mailer.ex	1
-```
-
-Two header lines, then one sorted line per file: the path, a tab, the count. The total is the sum of the
-rows, so there is no total line for two branches to conflict on. A rule at zero keeps a header-only file:
-zero debt is not the same as no baseline. Rows changed by two branches merge like any text; if they
-conflict, run `mix debt_ceiling.update` and commit the result (`--base` in CI still guards it).
-
-A local run writes the baselines; commit them with the change that moved the count. Under `--check`, a
-fall that was not committed and a missing baseline both fail, so a branch cannot delete a baseline and
-let the next branch seed a higher one.
-
-## CI and `--base`
-
-Run the check on pull requests against the base branch:
-
-```yaml
-on:
-  pull_request:
-
-jobs:
-  debt:
-    runs-on: ubuntu-24.04
-    env:
-      MIX_ENV: test
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: erlef/setup-beam@v1
-        with:
-          elixir-version: "1.18"
-          otp-version: "27"
-      - run: mix deps.get
-      - run: mix debt_ceiling --check --base origin/${{ github.base_ref }}
-```
-
-A rule on [debt tags](#debt-tags) or a [source of your own](#custom-sources) compiles the project first.
-
-This repository checks itself the same way: see its
-[`.debt_ceiling.exs`](https://github.com/bglusman/debt_ceiling/blob/main/.debt_ceiling.exs) and
-[CI workflow](https://github.com/bglusman/debt_ceiling/blob/main/.github/workflows/ci.yml).
-
-`--check` alone compares the counts with the committed baselines, which the branch itself can raise.
-`--base` also compares them with the baselines committed on the base side, so a raised baseline cannot
-hide a rise, and lists the rules that are new, removed, changed, or configured on the base side without a
-baseline there.
-
-The base side is chosen like this:
-
-- On a pull request, `actions/checkout` checks out GitHub's merge ref (the PR merged into the current
-  base). When HEAD's first parent is `REF`'s commit, that commit is the base side.
-- Otherwise (locally, or when the base branch moved after the merge ref was built) the base side is the
-  merge base of `REF` and HEAD, and the report notes when the branch is behind `REF`.
-
-The base commit must be in the clone: use `fetch-depth: 0` (or enough history for the merge base).
-Without it the run stops with "Cannot find the merge base of REF and HEAD; fetch more history
-(fetch-depth: 0) or check the ref."
-
-`scope: :changed` uses the files the branch changed: the PR's commits on a merge ref, and locally also
-uncommitted and untracked files.
-
-## Git and platforms
-
-`--base` and ledger rules run git. If `git` is not on the `PATH`, set the executable (a name or a path) in
-`config/config.exs`:
-
-```elixir
-config :debt_ceiling, git_executable: "/opt/bin/git"
-```
-
-Git commands whose output is parsed as data (reading a base side's files, listing changed and
-untracked files) run git through a POSIX `sh`, to discard its stderr; worktree paths are resolved
-with `sh` too. Every other git call runs `git` directly. So Windows is not supported in 0.1.
-
-The package writes under `.debt_ceiling/` (baselines), `_build/debt_ceiling/` (the ledger cache, pruned
-of files older than 30 days, and temporary worktrees), `_build/<env>/debt_ceiling/` (the debt tag
-compiler's records and caches) and, where you ask with `--out PATH`, that path. While a ledger base side
-is computed, git itself registers the temporary worktree under `.git/worktrees/`; it is removed
-afterwards. The package makes no network calls.
+`mix test`, `mix format` and `mix debt_ceiling --check` must pass. Open an issue before a large change.
+The design notes are in [docs/design.md](https://github.com/bglusman/debt_ceiling/blob/main/docs/design.md); this README and the guides are the authority
+where they differ.
 
 ## License
 
-MIT; see `LICENSE`.
+MIT; see [LICENSE](https://github.com/bglusman/debt_ceiling/blob/main/LICENSE).

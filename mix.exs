@@ -1,7 +1,7 @@
 defmodule DebtCeiling.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.1.0-alpha.1"
   @source_url "https://github.com/bglusman/debt_ceiling"
 
   def project do
@@ -13,7 +13,9 @@ defmodule DebtCeiling.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       test_ignore_filters: [~r"^test/fixtures/"],
       deps: deps(),
-      description: "A ratchet for technical debt: debt may fall but never rise.",
+      description:
+        "A ratchet for technical debt: count it today, and CI fails when it grows. " <>
+          "Patterns, regexes, and calls of code tagged with @doc debt:.",
       package: package(),
       docs: docs(),
       source_url: @source_url
@@ -30,24 +32,36 @@ defmodule DebtCeiling.MixProject do
   defp deps do
     [
       {:stream_data, "~> 1.1", only: :test},
-      # Reads the JSON report in tests: Elixir's own JSON is new in 1.18.
-      {:jason, "~> 1.4", only: :test},
-      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
+      # Only for `mix debt_ceiling.install`: everything else works without it. The tests also use the
+      # Jason it brings, to read the JSON report (Elixir's own JSON is new in 1.18).
+      {:igniter, "~> 0.6 and >= 0.6.11", optional: true}
     ]
   end
 
   defp package do
     [
       licenses: ["MIT"],
-      links: %{"GitHub" => @source_url},
-      files: ~w(lib mix.exs README.md LICENSE)
+      links: %{
+        "GitHub" => @source_url,
+        "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md"
+      },
+      files: ~w(lib priv guides mix.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 
   defp docs do
     [
       main: "readme",
-      extras: ["README.md"],
+      extras: [
+        "README.md",
+        "guides/configuration.md",
+        "guides/debt-tags.md",
+        "guides/custom-sources.md",
+        "guides/ci.md",
+        "CHANGELOG.md"
+      ],
+      groups_for_extras: [Guides: ~r{^guides/}],
       source_ref: "elixir-v#{@version}",
       # ExDoc lists the Mix tasks on their own.
       groups_for_modules: [

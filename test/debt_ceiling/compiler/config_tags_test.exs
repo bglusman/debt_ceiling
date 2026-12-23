@@ -36,6 +36,25 @@ defmodule DebtCeiling.Compiler.ConfigTagsTest do
     assert missing([{Not.Here, :f, 1}, {:erlang, :nope, 1}, Not.Here]) == []
   end
 
+  test "finds the other arities of functions and macros in modules without docs" do
+    other = fn targets, unread ->
+      {:ok, tags} = Tags.from_config(Enum.map(targets, &{&1, reason: "r"}))
+      ConfigTags.other_arities(App.current(), tags, unread)
+    end
+
+    jason = [{Jason, "jason"}]
+    decode = {Jason, :decode, 1}
+
+    assert other.([decode], jason) == [{decode, [{Jason, :decode, 2}], "jason"}]
+    assert other.([decode, {Jason, :decode, 2}], jason) == []
+    assert other.([{Jason, :decode, 7}], jason) == []
+    assert other.([decode, Jason], jason) == []
+    assert other.([decode], []) == []
+
+    sigil = {Jason.Helpers, :json_map, 1}
+    assert other.([sigil], [{Jason.Helpers, "jason"}]) == []
+  end
+
   test "leaves out the apps it is told to" do
     assert missing([{Jason, :nope, 1}]) == [{Jason, :nope, 1}]
     assert missing([{Jason, :nope, 1}], ["jason"]) == []

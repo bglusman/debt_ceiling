@@ -26,9 +26,8 @@ defmodule DebtCeiling.Rule do
   @doc """
   Builds a rule and computes its digest.
 
-  `:digest_opts` (not a field of the rule) replaces `opts` in the digest. Config passes the options as
-  the user wrote them, because a source may normalise `opts` into terms that differ between loads
-  (a compiled `Regex` holds a reference on newer OTP versions).
+  An internal field `:digest_opts` (not a field of the rule) replaces `opts` in the digest, because a
+  source may normalise `opts` into terms that differ between loads.
   """
   @spec new(keyword()) :: t()
   def new(fields) do
@@ -37,7 +36,8 @@ defmodule DebtCeiling.Rule do
     %{rule | digest: digest(%{rule | opts: digest_opts || rule.opts})}
   end
 
-  @doc "The digest of the rule's definition, independent of option key order."
+  # The digest of the rule's definition, independent of option key order.
+  @doc false
   @spec digest(t()) :: String.t()
   def digest(%__MODULE__{} = r) do
     term = {r.source, r.policy, r.tier, r.paths, r.exclude, normalize(Enum.sort(r.opts))}

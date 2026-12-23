@@ -13,7 +13,8 @@ defmodule DebtCeiling.Sources.Regex do
     * `allowed_in:` - files (exact paths or globs) where nothing is counted.
     * `exempt_marker:` - a text, read as in pattern rules: on a line where a match starts it exempts
       that line only; on a line with no match it exempts the next line.
-    * `message:` - the finding message (default: `match of regex ~r/.../`).
+    * `message:` - the rule's message (see `DebtCeiling.Config`), which is also each finding's
+      message (default: `match of regex ~r/.../`).
 
   A finding's `line` is the 1-based line where the match starts (so a match spanning lines is one
   finding), its `kind` is `:regex`, its `scope` is `nil` and its `key` is `[file]`. Two matches on a
@@ -41,6 +42,10 @@ defmodule DebtCeiling.Sources.Regex do
 
   @impl true
   def option_keys, do: [:regex, :glob, :allowed_in, :exempt_marker]
+
+  # Every match is debt, never a verdict on its own, so there is no signal policy.
+  @impl true
+  def policies, do: [:ceiling, :ledger]
 
   @impl true
   def file_glob(opts), do: Keyword.get(opts, :glob, @default_glob)
@@ -148,7 +153,7 @@ defmodule DebtCeiling.Sources.Regex do
         cond do
           binary?(content) -> {:ok, []}
           run.unicode? and not String.valid?(content) -> {:error, "#{file}: not valid UTF-8"}
-          true -> {:ok, matches(content, file, run)}
+          true -> matches(content, file, run)
         end
 
       {:error, reason} ->
@@ -162,24 +167,46 @@ defmodule DebtCeiling.Sources.Regex do
   end
 
   defp matches(content, file, run) do
-    starts =
-      for [{offset, _length} | _] <- Regex.scan(run.regex, content, return: :index), do: offset
+    with {:ok, starts} <- starts(run.regex, content, file) do
+      lines = lines_of(starts, content)
+      exempt = exempt_lines(content, run.marker, MapSet.new(lines))
 
-    lines = lines_of(starts, content)
-    exempt = exempt_lines(content, run.marker, MapSet.new(lines))
-
-    lines
-    |> Enum.reject(&(&1 in exempt))
-    |> Enum.map(fn line ->
-      Finding.new(
-        rule: run.rule,
-        kind: :regex,
-        file: file,
-        line: line,
-        message: run.message
-      )
-    end)
+      {:ok,
+       lines
+       |> Enum.reject(&(&1 in exempt))
+       |> Enum.map(fn line ->
+         Finding.new(
+           rule: run.rule,
+           kind: :regex,
+           file: file,
+           line: line,
+           message: run.message
+         )
+       end)}
+    end
   end
+
+  # The offset of every match. Not `Regex.scan/3`, which takes the limit PCRE gives up at for no match
+  # and keeps quiet, so a file would count as having none, and every later match in it with it.
+  defp starts(%Regex{re_pattern: pattern}, content, file) do
+    case :re.run(content, pattern, [:global, :report_errors, {:capture, :first, :index}]) do
+      {:match, matches} ->
+        {:ok, for([{offset, _length}] <- matches, do: offset)}
+
+      :nomatch ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error,
+         "#{file}: the regex gave up on this file (#{limit(reason)}), so its matches cannot be " <>
+           "counted; simplify the regex (nested or lazy quantifiers backtrack a lot) or exclude " <>
+           "the file"}
+    end
+  end
+
+  defp limit(:match_limit), do: "PCRE's match limit"
+  defp limit(:match_limit_recursion), do: "PCRE's recursion limit"
+  defp limit(other), do: inspect(other)
 
   # The 1-based line of each (ascending) byte offset, counting newlines between offsets once.
   defp lines_of(offsets, content) do

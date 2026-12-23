@@ -58,7 +58,8 @@ defmodule DebtCeiling.Format.TerminalTest do
         baseline_total: 3,
         base_total: 2,
         rose: [{["lib/a.ex"], 1, 3}],
-        violation: true
+        violation: true,
+        reasons: [:rise]
       }
     ]
 
@@ -74,7 +75,8 @@ defmodule DebtCeiling.Format.TerminalTest do
             new_rules: [:fresh],
             removed_rules: [:old],
             changed_rules: [:chg],
-            missing_base_baselines: [:lost]
+            missing_base_baselines: [:lost],
+            changed_settings: [:deadlines, :strict]
           }
         ],
         extra
@@ -96,6 +98,7 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "Removed rules: old\n"
     assert out =~ "Changed rules: chg\n"
     assert out =~ "Rules with no baseline on the base branch: lost\n"
+    assert out =~ "Changed settings (they apply to the rules on debt tags): deadlines, strict\n"
   end
 
   test "a lifecycle without missing base baselines renders without that line" do
@@ -109,6 +112,22 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "debt: 5 (baseline 3, base 2)"
     assert out =~ "lib/a.ex: 1 -> 3"
     assert out =~ "Do not add debt."
+  end
+
+  test "a failed rise says what to do, once, at the end" do
+    out = text(report())
+
+    footer =
+      "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it.\n"
+
+    assert String.ends_with?(out, footer)
+    assert length(String.split(out, "mix help debt_ceiling.update")) == 2
+
+    # Not for a rise that passes (an advisory rule), a fall that was not committed or an update.
+    [debt] = Enum.filter(report().outcomes, &(&1.rule == :debt))
+    refute text(report(outcomes: [%{debt | status: :pass}])) =~ "mix help"
+    refute text(report(outcomes: [%{debt | reasons: [:uncommitted_fall]}])) =~ "mix help"
+    refute text(report(mode: :update)) =~ "mix help"
   end
 
   test "baseline without base omits the base clause" do
@@ -208,6 +227,34 @@ defmodule DebtCeiling.Format.TerminalTest do
     refute out =~ "Updated"
   end
 
+  test "a report note with a newline or escape stays on one line" do
+    out = text(report(notes: ["a\nb\e[31m"]))
+    refute out =~ "\e"
+    assert out =~ "Note: a\\nb\\x1B[31m"
+  end
+
+  test "counts say 1 finding, and a signal rule says how many are over the limit" do
+    ledger = %Outcome{rule: :rev, policy: :ledger, tier: :reviewed, status: :pass, total: 1}
+
+    signal = %Outcome{
+      rule: :zzz_pass,
+      policy: :signal,
+      tier: :advisory,
+      status: :fail,
+      total: 3,
+      findings: [
+        finding(:zzz_pass, "a.ex", "m", violation: true),
+        finding(:zzz_pass, "b.ex", "m"),
+        finding(:zzz_pass, "c.ex", "m")
+      ]
+    }
+
+    out = text(report(outcomes: [ledger, signal]))
+    assert out =~ "1 finding (0 new, 0 resolved)"
+    refute out =~ "1 findings"
+    assert out =~ "3 findings, 1 over the limit"
+  end
+
   test "newlines and control characters in finding text stay on one line" do
     o = %Outcome{
       rule: :rev,
@@ -271,6 +318,30 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "a\\nb\\x1B[31m: 0 -> 1"
     assert out =~ "note: n\\nm\\x1B[0m"
     assert out =~ "error: e\\nf\\x1B[1m"
+  end
+
+  test "a risen call written in a template names the file and line it is written in" do
+    f =
+      finding(:debt, "lib/orders.ex", "calls X",
+        line: nil,
+        key: ["lib/orders.ex", "Shop.Pricing.round/1"],
+        data: %{at: %{file: "lib/orders.eex", line: 4}}
+      )
+
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      total: 1,
+      baseline_total: 0,
+      rose: [{["lib/orders.ex", "Shop.Pricing.round/1"], 0, 1}],
+      findings: [f],
+      violation: true
+    }
+
+    assert text(report(outcomes: [o])) =~
+             "lib/orders.ex Shop.Pricing.round/1: 0 -> 1 (at lib/orders.eex:4)"
   end
 
   test "a risen file names the lines counted in it, at most ten" do
@@ -354,6 +425,7 @@ defmodule DebtCeiling.Format.TerminalTest do
           until: ~D[2027-06-30],
           days: 12,
           reason: "pricing v1",
+          instead: nil,
           call_sites: 3,
           files: ["lib/a.ex", "lib/b.ex"],
           on_due: :warn,
@@ -381,6 +453,21 @@ defmodule DebtCeiling.Format.TerminalTest do
              """)
 
       assert out =~ "Note: a note"
+    end
+
+    test "ends with what to use instead, after the failing mark" do
+      entries = [
+        overdue(instead: "MyApp.Pricing.quote/2"),
+        overdue(on_due: :fail, days: 1, instead: "MyApp.Pricing.quote/2\n")
+      ]
+
+      out = text(report(overdue: entries, mode: :check))
+
+      assert out =~
+               "(12 days ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex. Use MyApp.Pricing.quote/2.\n"
+
+      assert out =~
+               "(1 day ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex. Fails the run. Use MyApp.Pricing.quote/2.\n"
     end
 
     test "is not there without an overdue tag" do
@@ -433,18 +520,82 @@ defmodule DebtCeiling.Format.TerminalTest do
       groups: [
         %{group: "A", total: 1, baseline_total: 2, base_total: 2, status: :pass},
         %{group: "B", total: 2, baseline_total: 1, base_total: 1, status: :rose},
-        %{group: "C", total: 6, baseline_total: 4, base_total: :missing, status: :new},
+        %{group: "C", total: 6, baseline_total: 4, base_total: nil, base: :missing, status: :new},
         %{group: "D", total: 0, baseline_total: nil, base_total: 3, status: :pass}
       ]
     }
 
-    out = text(report(outcomes: [%{o | notes: ["new C: 6", "new rule: 9"]}]))
+    notes = ["new C: 6", "new rule: 9", "B rose from 1 to 2 against the base branch"]
+
+    o = %{
+      o
+      | notes: notes,
+        group_notes: ["new C: 6", "B rose from 1 to 2 against the base branch"]
+    }
+
+    out = text(report(outcomes: [o]))
     assert out =~ "\n  rose B: 2 (baseline 1, base 1)\n"
     # The group line says it; the note stays in the JSON.
     refute out =~ "note: new C: 6"
+    refute out =~ "note: B rose"
     assert out =~ "note: new rule: 9"
     assert out =~ "\n  new C: 6 (baseline 4)\n"
     refute out =~ " A: "
     refute out =~ " D: "
+  end
+
+  test "a debt tag's group says why it is debt and what to use" do
+    tag = fn instead ->
+      finding(:debt, "lib/pricing.ex", "tagged",
+        kind: :debt_tag,
+        key: ["lib/pricing.ex", "(tag)", "MyApp.Pricing.compute/2"],
+        data: %{reason: "pricing v1\n", instead: instead, until: nil, overdue: false}
+      )
+    end
+
+    o = fn instead ->
+      %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        total: 4,
+        baseline_total: 2,
+        violation: true,
+        findings: [tag.(instead)],
+        groups: [
+          %{
+            group: "MyApp.Pricing.compute/2",
+            total: 4,
+            baseline_total: 2,
+            base_total: nil,
+            base: :unknown,
+            status: :rose
+          },
+          %{
+            group: "Other.f/0",
+            total: 1,
+            baseline_total: 0,
+            base_total: nil,
+            base: :unknown,
+            status: :rose
+          }
+        ],
+        notes: ["MyApp.Pricing.compute/2 rose from 2 to 4 against the committed baseline"],
+        group_notes: ["MyApp.Pricing.compute/2 rose from 2 to 4 against the committed baseline"]
+      }
+    end
+
+    out = text(report(outcomes: [o.("MyApp.Pricing.quote/2")]))
+
+    assert out =~
+             "\n  rose MyApp.Pricing.compute/2: 4 (baseline 2, the tag counts as one): pricing v1. Use MyApp.Pricing.quote/2.\n"
+
+    refute out =~ "note: MyApp.Pricing.compute/2 rose"
+    # A group that is no tag's has nothing to add.
+    assert out =~ "\n  rose Other.f/0: 1 (baseline 0)\n"
+
+    assert text(report(outcomes: [o.(nil)])) =~
+             "(baseline 2, the tag counts as one): pricing v1.\n"
   end
 end

@@ -8,9 +8,10 @@ defmodule DebtCeiling.Compiler.Manifest do
   #   * `undecided`: the baseline keys of its new calls that apps compiled later decide, each with
   #     whether warnings were errors for the app and the tag, as a later app may not declare the callee
   #     (nil when the tag may be gone, see `DebtCeiling.Compiler.Check`);
+  #   * `no_docs`: the apps whose missing docs its check told of;
   #   * `source_paths`: where the app's source is in this environment, relative to the root;
-  #   * `vm`: which Erlang VM wrote it, as the undecided calls and the source paths are only for the
-  #     apps that the same `mix` command compiles next;
+  #   * `vm`: which Erlang VM wrote it, as the undecided calls, the source paths and `no_docs` are
+  #     only for the apps that the same `mix` command compiles next;
   #   * `diagnostics`: those of the last run, for editors.
   #
   # It is a cache: one that is missing, corrupt, of another shape or written by another package version
@@ -19,13 +20,20 @@ defmodule DebtCeiling.Compiler.Manifest do
   alias DebtCeiling.{AtomicFile, Calls}
   alias DebtCeiling.Tags.Tag
 
-  defstruct files: %{}, missing: %{}, undecided: %{}, source_paths: nil, vm: nil, diagnostics: []
+  defstruct files: %{},
+            missing: %{},
+            undecided: %{},
+            no_docs: [],
+            source_paths: nil,
+            vm: nil,
+            diagnostics: []
 
   @type file :: %{compiled_at: integer(), private_tags: [{pos_integer(), String.t()}]}
   @type t :: %__MODULE__{
           files: %{String.t() => file()},
           missing: %{String.t() => integer() | nil},
           undecided: %{[String.t()] => {boolean(), Tag.t() | nil}},
+          no_docs: [String.t()],
           source_paths: [String.t()] | nil,
           vm: integer() | nil,
           diagnostics: [Mix.Task.Compiler.Diagnostic.t()]
@@ -58,7 +66,7 @@ defmodule DebtCeiling.Compiler.Manifest do
   defp manifest?(manifest) do
     Enum.sort(Map.keys(manifest)) == Enum.sort(Map.keys(%__MODULE__{})) and
       is_map(manifest.files) and Enum.all?(Map.values(manifest.files), &file?/1) and
-      is_map(manifest.missing) and is_list(manifest.diagnostics) and
+      is_map(manifest.missing) and is_list(manifest.diagnostics) and is_list(manifest.no_docs) and
       (manifest.source_paths == nil or is_list(manifest.source_paths)) and
       is_map(manifest.undecided) and Enum.all?(manifest.undecided, &undecided?/1)
   end

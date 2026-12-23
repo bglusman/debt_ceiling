@@ -1,0 +1,57 @@
+# The debt this project has today is counted in .debt_ceiling/: it may fall, never rise.
+#
+<%= for {command, does} <- [
+  {"debt_ceiling", "counts, and lowers the ceilings of what fell"},
+  {"debt_ceiling.update", "accepts a rise, where a rule is `tier: :reviewed`"},
+  {"debt_ceiling.explain RULE", "says what a rule counts"}
+] do %>#     <%= @mix %> <%= String.pad_trailing(command, 28) %><%= does %>
+<% end %>#
+# Change, add or delete rules: https://hexdocs.pm/debt_ceiling lists every option. The rules read lib/
+# (every app's lib/ in an umbrella) unless `paths:` says otherwise. A rise fails the run, and CI with it,
+# except in a rule with `tier: :reviewed`, where it is only listed for the reviewer.
+[
+  # Tags for code that is not yours to edit, such as a dependency's. For your own, see `debt_calls`.
+  # debt_tags: [{{Jason, :decode!, 1}, reason: "raises on bad input"}],
+  rules: [
+    # Calls of code tagged as debt. To tag a function, put this above it, next to its `@doc "..."`:
+    #
+    #     @doc debt: [reason: "rounds twice"]
+<%= if @no_tags == [] do %>    debt_calls: [source: :debt_tags],<% else %>    #
+    # It <%= @no_tags_fails %>. Take the `#` off <%= @no_tags_until %>:
+    #
+<%= for reason <- @no_tags do %>    #   * <%= reason %>
+<% end %>    #
+    # debt_calls: [source: :debt_tags],<% end %>
+    # List the files meant to read the application's config in `allowed_in:`, and they do not count.
+    config_reads: [
+      tier: :reviewed,
+      pattern: {:call, Application, [:get_env, :fetch_env, :fetch_env!]},
+<%= if @applications == [] do %>      # allowed_in: ["lib/my_app/application.ex"],<% else %>      allowed_in: <%= inspect(@applications, limit: :infinity) %>,<% end %>
+      message: "Read config in one place and pass the value on."
+    ],
+    sleeps: [
+      tier: :reviewed,
+      pattern: {:call, Process, :sleep},
+      message: "Wait for a message, a monitor or a timer instead of a fixed time."
+    ],
+    runtime_atoms: [
+      pattern: {:call, String, :to_atom},
+      message: "Atoms are never freed. Match the known strings, or use String.to_existing_atom/1."
+    ],
+    io_inspects: [
+      pattern: {:call, IO, :inspect},
+      message: "Remove the debug output, or use Logger."
+    ],
+    dbg_calls: [
+      pattern: {:call, Kernel, :dbg},
+      message: "Remove the debug output."
+    ],
+    todos: [
+      tier: :reviewed,
+      source: :regex,
+      regex: ~r/(#|<!--|<%%!--)\s*(TODO|FIXME)\b/,
+      glob: "**/*.{ex,exs,heex}",
+      message: "Do it now, or open an issue."
+    ]
+  ]
+]

@@ -57,15 +57,19 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   A file's record must be of the file's content now. When one is not (`_build` came from a CI cache,
   say), the project is compiled once more with `--force`, at most once in a run. The rule fails if that
-  does not help, or if an app with counted files does not have the tracer. If the project does not
-  compile, the run fails whatever the rule's tier.
+  does not help, or if an app with counted files does not have the tracer. It fails too if tags cannot be
+  read because code was compiled without docs: the project's own, or that of a dependency of which the
+  baseline has a tag. Other calls of a dependency without docs only get a note, as whether it has tags is
+  not known. Nor are its default arguments: a tag in `debt_tags:` is then of the arity it names alone. A
+  note names the function's other arities, and the rule fails if a ceiling would fall while calls of those
+  are not counted. If the project does not compile, the run fails whatever the rule's tier.
   """
 
   @behaviour DebtCeiling.Source
 
   alias DebtCeiling.{Context, Deadlines, Files, Finding, Join, Words}
   alias DebtCeiling.Compiler.ConfigTags
-  alias DebtCeiling.Sources.DebtTags.Project
+  alias DebtCeiling.Sources.DebtTags.{Project, Unread}
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Tags.Tag
 
@@ -136,9 +140,10 @@ defmodule DebtCeiling.Sources.DebtTags do
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts),
          :ok <- check_scripts(ctx),
-         {:ok, %{records: records, tags: tags, own: own, missing: missing}} <-
-           Project.read(ctx, file_glob(opts)) do
-      sites = Join.call_sites(records, tags, opts)
+         {:ok, %{records: records, tags: tags, own: own, missing: missing} = read} <-
+           Project.read(ctx, file_glob(opts)),
+         sites = Join.call_sites(records, tags, opts),
+         {:ok, unread} <- Unread.check(ctx, read, sites, opts) do
       called = MapSet.new(sites, & &1.callee_tag.target)
 
       declared =
@@ -153,7 +158,7 @@ defmodule DebtCeiling.Sources.DebtTags do
           |> Enum.map(&tag(&1, &1.target in called, ctx))
           |> Enum.sort_by(& &1.key)),
        Enum.map(missing, &ConfigTags.text/1) ++
-         problem_notes(declared, called, ctx) ++ skipped_scripts(ctx)}
+         problem_notes(declared, called, ctx) ++ unread ++ skipped_scripts(ctx)}
     end
   end
 
@@ -214,9 +219,13 @@ defmodule DebtCeiling.Sources.DebtTags do
       key: Join.site_key(site),
       scope: site.caller,
       message: "calls #{Join.callee_name(tag.target)}#{place}, tagged as debt: #{why(tag)}",
-      data: Deadlines.call_data(tag, ctx.today)
+      data: Map.merge(Deadlines.call_data(tag, ctx.today), at_data(at))
     )
   end
+
+  # Where a template's call is written, for reports to show.
+  defp at_data({file, line}), do: %{at: %{file: file, line: line}}
+  defp at_data(nil), do: %{}
 
   defp tag(tag, called?, ctx) do
     [file | _] = key = Join.tag_key(tag, ctx.root)
@@ -234,7 +243,14 @@ defmodule DebtCeiling.Sources.DebtTags do
       line: tag.line,
       key: key,
       message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}",
-      data: if(called?, do: Deadlines.tag_data(tag, ctx.config, ctx.today), else: %{})
+      data:
+        Map.merge(
+          %{reason: tag.reason, instead: tag.instead, until: tag.until},
+          if(called?,
+            do: Deadlines.tag_data(tag, ctx.config, ctx.today),
+            else: %{overdue: false, deadline: nil}
+          )
+        )
     )
   end
 

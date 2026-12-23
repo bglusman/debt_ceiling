@@ -22,14 +22,10 @@ defmodule DebtCeiling.Runner.LedgerBase do
   @type result :: {:ok, [Finding.t()]} | {:error, String.t()}
 
   @doc false
-  # True for a rule whose source needs compiled code, which a base checkout does not have.
-  @spec compiled?(Rule.t()) :: boolean()
-  def compiled?(%Rule{} = rule), do: Rule.compiled?(rule)
-
-  @doc false
   @spec compiled_message(Rule.t()) :: String.t()
   def compiled_message(%Rule{name: name}),
-    do: "#{name}: compiled ledger sources are not supported in 0.1.0"
+    do:
+      "#{name}: compiled ledger sources are not supported: a source that needs compiled code has no ledger"
 
   @doc false
   # The base findings of each ledger rule that can run (by name), and notes for the report. `context`
@@ -39,7 +35,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
   def findings(nil, _rules, _context, _find), do: {%{}, []}
 
   def findings(%RunnerBase{} = base, rules, %Context{} = context, find) do
-    case Enum.filter(rules, &(&1.policy == :ledger and not compiled?(&1))) do
+    case Enum.filter(rules, &(&1.policy == :ledger and not Rule.compiled?(&1))) do
       [] -> {%{}, []}
       rules -> ledger_findings(base, rules, context, find)
     end

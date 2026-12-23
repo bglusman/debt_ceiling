@@ -15,9 +15,9 @@ defmodule DebtCeiling.TracerTest do
 
   defmodule Probe do
     @moduledoc false
-    # A second tracer that reports each file's `:start` and `:stop` (and the process it ran in) to
-    # the test, which shows the order the parallel compiler ran the files in and when all are done.
-    def trace(event, env) when event in [:start, :stop] do
+    # A second tracer that reports each file's `:start`, `:defmodule` and `:stop` (and the process it ran
+    # in) to the test, which shows the order the parallel compiler ran the files in and when all are done.
+    def trace(event, env) when event in [:start, :defmodule, :stop] do
       send(
         :persistent_term.get({__MODULE__, :test}),
         {:probe, event, Path.basename(env.file), self()}
@@ -37,6 +37,9 @@ defmodule DebtCeiling.TracerTest do
     put_env(:calls_dir, calls)
     %{project: project, calls: calls}
   end
+
+  # The files without a current record, with the reason.
+  defp stale(ctx, files), do: ctx.project |> Calls.load(files, ctx.calls) |> elem(1)
 
   defp put_env(key, value) do
     previous = Application.fetch_env(:debt_ceiling, key)
@@ -190,6 +193,15 @@ defmodule DebtCeiling.TracerTest do
       assert record.errors == []
     end
 
+    test "records the modules the file defined, nested ones included", ctx do
+      compile!(ctx, ["lib/target.ex", "lib/caller.ex"])
+      %{"lib/caller.ex" => record} = Calls.read_all(ctx.calls)
+
+      assert Caller in record.modules and Second.Nested in record.modules
+      assert record.modules == Enum.sort(Enum.uniq(record.modules))
+      assert Enum.all?(record.modules, &File.regular?(Path.join(ctx.tmp_dir, "ebin/#{&1}.beam")))
+    end
+
     test "ignores @behaviour's behaviour_info/1 and structs named in typespecs", ctx do
       compile!(ctx, ["lib/target.ex", "lib/caller.ex"])
       %{"lib/caller.ex" => record} = Calls.read_all(ctx.calls)
@@ -215,7 +227,7 @@ defmodule DebtCeiling.TracerTest do
         assert File.exists?(Calls.record_path(ctx.calls, rel))
       end
 
-      assert Calls.stale(ctx.project, ["lib/caller.ex", "lib/target.ex"], ctx.calls) == []
+      assert stale(ctx, ["lib/caller.ex", "lib/target.ex"]) == []
     end
 
     test "a file suspended by the parallel compiler keeps the calls from before the wait", ctx do
@@ -223,14 +235,15 @@ defmodule DebtCeiling.TracerTest do
 
       events = Process.get(:events)
 
-      # waiting.ex ran in one process and was suspended: slow.ex, which it needs, finished between
-      # its start and its stop. (Which file starts first is up to the scheduler.)
+      # waiting.ex ran in one process and was suspended: the module of slow.ex, which it needs, was not
+      # begun when it started, and it could not stop before that module was there. (Which file starts
+      # first is up to the scheduler, as is which stops first.)
       assert [waiting_pid] = for({:start, "waiting.ex", pid} <- events, do: pid)
       started = Enum.find_index(events, &(&1 == {:start, "waiting.ex", waiting_pid}))
       stopped = Enum.find_index(events, &(&1 == {:stop, "waiting.ex", waiting_pid}))
-      slow_stopped = Enum.find_index(events, &match?({:stop, "slow.ex", _}, &1))
-      assert started < slow_stopped
-      assert slow_stopped < stopped
+      slow_defined = Enum.find_index(events, &match?({:defmodule, "slow.ex", _}, &1))
+      assert started < slow_defined
+      assert slow_defined < stopped
 
       %{"suspend/waiting.ex" => record} = Calls.read_all(ctx.calls)
       line = &line_of(ctx, "suspend/waiting.ex", &1)
@@ -320,7 +333,7 @@ defmodule DebtCeiling.TracerTest do
         File.write!(file, source.("def b, do: :ok"))
         capture_io(:stderr, fn -> compile!(ctx, ["lib/failing.ex"]) end)
         assert %{"lib/failing.ex" => %{complete: true}} = Calls.read_all(ctx.calls)
-        assert Calls.stale(ctx.project, ["lib/failing.ex"], ctx.calls) == []
+        assert stale(ctx, ["lib/failing.ex"]) == []
 
         File.write!(file, source.(rest))
 
@@ -328,7 +341,7 @@ defmodule DebtCeiling.TracerTest do
           assert {:error, _errors, _warnings} = compile(ctx, ["lib/failing.ex"])
         end)
 
-        assert Calls.stale(ctx.project, ["lib/failing.ex"], ctx.calls) ==
+        assert stale(ctx, ["lib/failing.ex"]) ==
                  [{"lib/failing.ex", :incomplete}],
                rest
       end
@@ -351,7 +364,7 @@ defmodule DebtCeiling.TracerTest do
 
       compile!(ctx, ["lib/rescued.ex"])
 
-      assert Calls.stale(ctx.project, ["lib/rescued.ex"], ctx.calls) ==
+      assert stale(ctx, ["lib/rescued.ex"]) ==
                [{"lib/rescued.ex", :incomplete}]
 
       assert [%{callee: {String, :upcase, 1}}] =
@@ -396,13 +409,13 @@ defmodule DebtCeiling.TracerTest do
           assert message =~ "boom"
         end)
 
-        assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) ==
+        assert stale(ctx, ["lib/nesting.ex"]) ==
                  [{"lib/nesting.ex", :incomplete}]
 
         # A good compile replaces the incomplete record, with the calls of both.
         File.write!(file, source.(""))
         capture_io(:stderr, fn -> compile!(ctx, ["lib/nesting.ex"]) end)
-        assert Calls.stale(ctx.project, ["lib/nesting.ex"], ctx.calls) == []
+        assert stale(ctx, ["lib/nesting.ex"]) == []
 
         callees =
           for call <- calls_into(Calls.read_all(ctx.calls)["lib/nesting.ex"], [String]) do
@@ -425,7 +438,7 @@ defmodule DebtCeiling.TracerTest do
       assert again["lib/target.ex"] == before["lib/target.ex"]
       assert again["lib/caller.ex"].sha256 == sha256(caller)
       assert again["lib/caller.ex"].calls != before["lib/caller.ex"].calls
-      assert Calls.stale(ctx.project, ["lib/caller.ex", "lib/target.ex"], ctx.calls) == []
+      assert stale(ctx, ["lib/caller.ex", "lib/target.ex"]) == []
     end
 
     test "skips files outside the root", ctx do
@@ -565,6 +578,105 @@ defmodule DebtCeiling.TracerTest do
       Tracer.trace(:stop, env)
 
       assert Calls.read_all(ctx.calls) == %{}
+    end
+  end
+
+  describe "compile_kind/2, which tells a whole compile from a direct one" do
+    setup do
+      %{run: self(), starter: spawn(fn -> :ok end)}
+    end
+
+    # `Process.info/2` for the two processes, with the stacks given (a missing one cannot be read).
+    defp info(%{run: run, starter: starter}, stacks) do
+      fn
+        ^run, :parent -> {:parent, starter}
+        pid, :backtrace -> if stack = stacks[pid], do: {:backtrace, stack}
+        _pid, _key -> nil
+      end
+    end
+
+    test "the starter's stack names the task of a whole compile", ctx do
+      stacks = %{
+        ctx.run => "Mix.Compilers.Elixir.compile",
+        ctx.starter => "Mix.Tasks.Compile.All.run"
+      }
+
+      assert Tracer.compile_kind(ctx.run, info(ctx, stacks)) == :whole
+    end
+
+    test "two stacks read that do not name it are a direct run", ctx do
+      stacks = %{
+        ctx.run => "Kernel.ParallelCompiler",
+        ctx.starter => "Mix.Tasks.Compile.Elixir.run"
+      }
+
+      assert Tracer.compile_kind(ctx.run, info(ctx, stacks)) == :direct
+    end
+
+    # What cannot be seen is not a direct run: it is enrolled, which costs a recompile at worst,
+    # while a whole compile left out would keep the records of a compile that failed.
+    test "a stack that cannot be read is unknown, never direct", ctx do
+      assert Tracer.compile_kind(ctx.run, info(ctx, %{ctx.run => "x"})) == :unknown
+      assert Tracer.compile_kind(ctx.run, info(ctx, %{ctx.starter => "x"})) == :unknown
+      assert Tracer.compile_kind(ctx.run, info(ctx, %{})) == :unknown
+      assert Tracer.compile_kind(ctx.run, fn _pid, _key -> raise ArgumentError end) == :unknown
+      assert Tracer.compile_kind(ctx.run, fn _pid, _key -> :undefined end) == :unknown
+    end
+
+    test "a starter that cannot be named (before OTP 25) is unknown", ctx do
+      no_parent = fn
+        _pid, :parent -> raise ArgumentError
+        _pid, :backtrace -> {:backtrace, "Kernel.ParallelCompiler"}
+      end
+
+      assert Tracer.compile_kind(ctx.run, no_parent) == :unknown
+    end
+  end
+
+  describe "forget_dead/2, the rows of runs that are over" do
+    setup do
+      table = :ets.new(:rows, [:public, :set])
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, _, _, _}
+      %{table: table, dead: dead}
+    end
+
+    defp rows(table, run), do: :ets.match_object(table, {{:file, run, :_}, :_, :_, :_, :_})
+
+    test "a direct run's rows go at once", %{table: table, dead: dead} do
+      :ets.insert(table, [{{:run, dead}, false, 0}, {{:file, dead, "lib/a.ex"}, self(), 1, 2, 3}])
+      Tracer.forget_dead(table, 1)
+      assert rows(table, dead) == []
+      assert :ets.lookup(table, {:run, dead}) == []
+    end
+
+    # The callback runs after the compile's process has ended, however long the compile took, so a
+    # compile that started a minute ago keeps its rows for the callback.
+    test "a whole run that is over keeps its rows for a minute, whatever its age", ctx do
+      %{table: table, dead: dead} = ctx
+      :ets.insert(table, [{{:run, dead}, true, 0}, {{:file, dead, "lib/a.ex"}, self(), 1, 2, 3}])
+
+      Tracer.forget_dead(table, 500)
+      assert [_] = rows(table, dead)
+
+      Tracer.forget_dead(table, 560)
+      assert [_] = rows(table, dead)
+
+      Tracer.forget_dead(table, 561)
+      assert rows(table, dead) == []
+      assert :ets.lookup(table, {:run, dead}) == []
+      assert :ets.lookup(table, {:ended, dead}) == []
+    end
+
+    test "a run that is alive keeps its rows", %{table: table} do
+      :ets.insert(table, [
+        {{:run, self()}, true, 0},
+        {{:file, self(), "lib/a.ex"}, self(), 1, 2, 3}
+      ])
+
+      Tracer.forget_dead(table, 10_000)
+      assert [_] = rows(table, self())
     end
   end
 end

@@ -190,8 +190,11 @@ defmodule DebtCeiling.Baseline do
     case File.read(Path.join(root, rel)) do
       {:ok, text} ->
         case parse(text, rule) do
-          {:error, message} when is_binary(message) -> {:error, "#{rel}: #{message}"}
-          other -> other
+          {:error, message} when is_binary(message) ->
+            {:error, "#{rel}: #{message}; run mix debt_ceiling.update to write it again"}
+
+          other ->
+            other
         end
 
       {:error, :enoent} ->
