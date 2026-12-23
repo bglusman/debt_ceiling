@@ -24,4 +24,24 @@ defmodule DebtCeiling.Runner.OnceTest do
     assert Once.run(nil, :a, call.(4)) == 4
     assert Once.run(nil, :a, call.(5)) == 5
   end
+
+  test "drops what a root's work left, and nothing else" do
+    Once.scope(fn once ->
+      for key <- [{:read, "/a", "x"}, {:parse, "/a", "x", []}, {:listing, "/a", "lib"}] do
+        Once.run(once, key, fn -> 1 end)
+      end
+
+      Once.run(once, {:read, "/b", "x"}, fn -> 2 end)
+      Once.run(once, :other, fn -> 3 end)
+      assert Once.drop_root(once, "/a") == :ok
+
+      assert Once.run(once, {:read, "/a", "x"}, fn -> :again end) == :again
+      assert Once.run(once, {:parse, "/a", "x", []}, fn -> :again end) == :again
+      assert Once.run(once, {:listing, "/a", "lib"}, fn -> :again end) == :again
+      assert Once.run(once, {:read, "/b", "x"}, fn -> :again end) == 2
+      assert Once.run(once, :other, fn -> :again end) == 3
+    end)
+
+    assert Once.drop_root(nil, "/a") == :ok
+  end
 end

@@ -7,6 +7,12 @@
   `__MODULE__` and an alias that expands to the enclosing module; `__ENV__`, `__DIR__`, `__CALLER__` and
   `__STACKTRACE__` match themselves only, and `__MODULE__.Sub` in a pattern matches the module's child.
   Counts of a rule that has one of these in its pattern can fall: run `mix debt_ceiling.update`.
+- Speed: the rules of a run share the directory listing, the text of each file and its AST (`Context.parse_file/3`
+  keeps one parse for each file and options), and the pattern source works on its files in several processes.
+  On a project of 1,200 files with 25 rules that read them, a run took 6.7 s instead of 23 s (a busy machine),
+  and the counts of every rule were the same. The price is memory: the run keeps the ASTs it parsed until it
+  ends, about 120 MB more at its peak there (peak resident size 148 MB to 272 MB). The base side of a ledger
+  rule, another checkout, shares nothing with HEAD and lets go of what it read when its checkout is removed.
 - `allowed_in:` and `exempt_marker:` are keys of every rule on a source that reads files (not debt tags):
   the runner takes the allowed files out of `ctx.files` and drops the findings on exempt lines, so a custom
   source does nothing for them. A source that lists the keys in `option_keys/0` (the pattern and regex

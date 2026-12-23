@@ -332,4 +332,55 @@ defmodule DebtCeiling.FilesTest do
       assert Files.check_paths(config, rule(paths: [])) == :ok
     end
   end
+
+  describe "listed/4" do
+    alias DebtCeiling.Runner.Once
+
+    test "is what list/3 gives, listed once for the rules of a run", %{tmp_dir: dir} do
+      for f <- ["lib/a.ex", "lib/sub/b.exs", "lib/c.sql", "lib/.hidden/d.ex"], do: touch(dir, f)
+      cfg = config(dir, paths: ["lib"])
+      r = rule([])
+
+      Once.scope(fn once ->
+        for glob <- ["**/*.{ex,exs}", "**/*.ex", "**/*", "**/*.sql", "sub/*.exs"] do
+          listed = Files.listed(cfg, r, glob, once)
+          assert listed == %{"lib" => Files.list(dir, "lib", glob)}, glob
+        end
+
+        # What the first listing saw is what the run uses.
+        touch(dir, "lib/late.ex")
+
+        assert Files.for_rule(cfg, r, "**/*.ex", Files.listed(cfg, r, "**/*.ex", once)) ==
+                 ["lib/a.ex"]
+
+        assert Files.list(dir, "lib", "**/*.ex") |> Enum.sort() == ["lib/a.ex", "lib/late.ex"]
+      end)
+    end
+
+    test "a file named as a path and a glob that is not deep are listed as they are", %{
+      tmp_dir: dir
+    } do
+      for f <- ["lib/a.ex", "lib/sub/b.ex", "mix.exs"], do: touch(dir, f)
+      cfg = config(dir, paths: ["mix.exs", "lib"])
+
+      Once.scope(fn once ->
+        assert Files.listed(cfg, rule([]), "*.ex", once) ==
+                 %{"mix.exs" => [], "lib" => ["lib/a.ex"]}
+
+        assert Files.listed(cfg, rule([]), "**/*.exs", once)["mix.exs"] == ["mix.exs"]
+      end)
+    end
+
+    test "is not shared between roots", %{tmp_dir: dir} do
+      touch(dir, "one/lib/a.ex")
+      touch(dir, "two/lib/b.ex")
+
+      Once.scope(fn once ->
+        a = Files.listed(config(Path.join(dir, "one"), paths: ["lib"]), rule([]), "**/*.ex", once)
+        b = Files.listed(config(Path.join(dir, "two"), paths: ["lib"]), rule([]), "**/*.ex", once)
+        assert a == %{"lib" => ["lib/a.ex"]}
+        assert b == %{"lib" => ["lib/b.ex"]}
+      end)
+    end
+  end
 end

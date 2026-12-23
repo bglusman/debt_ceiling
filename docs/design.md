@@ -295,6 +295,15 @@ nothing for them (the built-in pattern and regex sources take the keys themselve
 its own way, and debt tags refuse them). `Context.read_file/2` and `Context.parse_file/3` read and parse a
 file with the errors the pattern source gives, and share the work between the rules of a run.
 
+What the rules of a run share is kept in one table of the run (`Runner.Once`), keyed by the checkout's root,
+so HEAD and the base side never mix: the listing of each directory (once for every glob that reaches below
+its top), the text of each file and its AST for each set of parser options. The pattern source then prepares
+and walks each file on its own, in several processes (`ManyFiles.map`). The ASTs are what the memory goes
+on: about 50 MB of terms for 1,200 files, and the table copies them, so a run's peak resident size is
+roughly the project's ASTs on top of what it was. A prepared tree (pipes read as calls) was also tried as a
+shared result, and was no faster than preparing it again in the pattern source's several processes, at the
+cost of more memory.
+
 ### 6.5 Debt tags
 
 Declared on the code that is the debt:

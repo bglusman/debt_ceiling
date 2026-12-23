@@ -291,7 +291,7 @@ defmodule DebtCeiling.Runner do
   # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
   defp findings(rule, %Context{} = context) do
     with {:ok, glob} <- file_glob(rule),
-         {:ok, files} <- rule_files(context.config, rule, glob),
+         {:ok, files} <- rule_files(context, rule, glob),
          files = FileKeys.allowed_out(files, rule),
          {:ok, findings, notes} <-
            call_source(rule.source, %{context | rule: rule, files: files}, rule.opts) do
@@ -300,8 +300,8 @@ defmodule DebtCeiling.Runner do
   end
 
   # A directory that cannot be read has files that are not counted: the rule fails.
-  defp rule_files(config, rule, glob) do
-    {:ok, Files.for_rule(config, rule, glob)}
+  defp rule_files(%Context{config: config, once: once}, rule, glob) do
+    {:ok, Files.for_rule(config, rule, glob, Files.listed(config, rule, glob, once))}
   rescue
     e in Files.Error -> {:error, e.message}
   end

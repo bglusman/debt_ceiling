@@ -56,7 +56,7 @@ defmodule DebtCeiling.Sources.Pattern do
 
   @behaviour DebtCeiling.Source
 
-  alias DebtCeiling.{Context, Files, Finding}
+  alias DebtCeiling.{Context, Files, Finding, ManyFiles}
   alias DebtCeiling.AST.Scope
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Sources.Pattern.Options
@@ -131,19 +131,27 @@ defmodule DebtCeiling.Sources.Pattern do
 
       ctx.files
       |> Enum.filter(&(Path.extname(&1) in [".ex", ".exs"] and not allowed?.(&1)))
-      |> Enum.reduce_while({:ok, []}, fn file, {:ok, acc} ->
-        case file_findings(ctx, file, run) do
-          {:ok, found} -> {:cont, {:ok, [found | acc]}}
-          {:error, _} = error -> {:halt, error}
-        end
-      end)
-      |> case do
-        {:ok, per_file} ->
-          {:ok, per_file |> Enum.reverse() |> Enum.concat()}
+      |> ManyFiles.map(&file_result(ctx, &1, run))
+      |> first_error_or_findings()
+    end
+  end
 
-        error ->
-          error
-      end
+  # The work on a file runs in several processes at once, so what it raises is carried back.
+  defp file_result(ctx, file, run) do
+    file_findings(ctx, file, run)
+  rescue
+    exception -> {:raised, exception, __STACKTRACE__}
+  catch
+    kind, reason -> {:thrown, kind, reason, __STACKTRACE__}
+  end
+
+  # The error of the first file that has one, as when the files were read in turn.
+  defp first_error_or_findings(results) do
+    case Enum.find(results, &(not match?({:ok, _}, &1))) do
+      nil -> {:ok, Enum.flat_map(results, fn {:ok, found} -> found end)}
+      {:error, _} = error -> error
+      {:raised, exception, stacktrace} -> reraise exception, stacktrace
+      {:thrown, kind, reason, stacktrace} -> :erlang.raise(kind, reason, stacktrace)
     end
   end
 

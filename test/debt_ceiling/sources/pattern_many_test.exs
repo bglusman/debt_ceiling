@@ -268,4 +268,58 @@ defmodule DebtCeiling.Sources.PatternManyTest do
       assert Pattern.option_keys() == [:pattern, :except, :allowed_in, :exempt_marker]
     end
   end
+
+  describe "many files" do
+    defp many(dir, count, bad \\ %{}) do
+      File.mkdir_p!(Path.join(dir, "lib"))
+
+      for n <- 1..count do
+        path = Path.join(dir, "lib/f#{String.pad_leading("#{n}", 3, "0")}.ex")
+
+        File.write!(
+          path,
+          Map.get(bad, n, "defmodule F#{n} do\n  def a, do: Process.put(:k, #{n})\nend\n")
+        )
+
+        "lib/f#{String.pad_leading("#{n}", 3, "0")}.ex"
+      end
+    end
+
+    defp run_files(dir, files, opts) do
+      rule = Rule.new(name: :many, source: Pattern, policy: :ceiling, tier: :hard, opts: opts)
+
+      ctx = %Context{
+        root: dir,
+        config: %Config{root: dir},
+        rule: rule,
+        cache_dir: Path.join(dir, "_build/debt_ceiling"),
+        today: ~D[2026-12-23],
+        files: files
+      }
+
+      Pattern.findings(ctx, opts)
+    end
+
+    test "findings come in the order of the files, however they were worked on", %{tmp_dir: dir} do
+      files = many(dir, 100)
+      assert {:ok, found} = run_files(dir, files, pattern: {:call, Process, :put})
+      assert Enum.map(found, & &1.file) == files
+      assert Enum.all?(found, &(&1.line == 2))
+    end
+
+    test "the error is that of the first file that has one", %{tmp_dir: dir} do
+      bad = %{70 => "defmodule (", 20 => "x = (1 +\n", 90 => <<255>>}
+      files = many(dir, 100, bad)
+
+      assert {:error, "lib/f020.ex:" <> _} =
+               run_files(dir, files, pattern: {:call, Process, :put})
+    end
+
+    test "an unreadable file in many is an error naming it", %{tmp_dir: dir} do
+      files = many(dir, 60)
+      File.rm!(Path.join(dir, "lib/f050.ex"))
+      assert {:error, message} = run_files(dir, files, pattern: {:call, Process, :put})
+      assert message =~ "lib/f050.ex: cannot be read"
+    end
+  end
 end

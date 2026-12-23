@@ -75,4 +75,79 @@ defmodule DebtCeiling.ContextTest do
                {:error, "gone.ex: cannot be read: no such file or directory"}
     end
   end
+
+  describe "in a run" do
+    alias DebtCeiling.Runner.Once
+
+    test "a file read or parsed is the same for the rules of the run", %{tmp_dir: dir} do
+      path = Path.join(dir, "a.ex")
+      File.write!(path, "f(1)\n")
+
+      Once.scope(fn once ->
+        ctx = %{context(dir) | once: once}
+        assert {:ok, "f(1)\n"} = Context.read_file(ctx, "a.ex")
+        assert {:ok, {:f, _, [1]}, []} = Context.parse_file(ctx, "a.ex")
+
+        File.write!(path, "g(2)\n")
+        assert {:ok, "f(1)\n"} = Context.read_file(ctx, "a.ex")
+        assert {:ok, {:f, _, [1]}, []} = Context.parse_file(ctx, "a.ex")
+
+        # Other options are another parse of the text read; another root is another file.
+        assert {:ok, {:f, [line: 1, column: 1], [1]}, []} =
+                 Context.parse_file(ctx, "a.ex", columns: true)
+
+        other = Path.join(dir, "other")
+        File.mkdir_p!(other)
+        File.write!(Path.join(other, "a.ex"), "h(3)\n")
+        assert {:ok, {:h, _, [3]}, []} = Context.parse_file(%{ctx | root: other}, "a.ex")
+      end)
+
+      # Without a run nothing is kept.
+      ctx = context(dir)
+      assert {:ok, "g(2)\n"} = Context.read_file(ctx, "a.ex")
+    end
+
+    test "an error is the same each time", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "bad.ex"), "defmodule (")
+
+      Once.scope(fn once ->
+        ctx = %{context(dir) | once: once}
+        first = Context.parse_file(ctx, "bad.ex")
+        assert {:error, "bad.ex:" <> _} = first
+        assert Context.parse_file(ctx, "bad.ex") == first
+      end)
+    end
+
+    def encode(literal, meta), do: {:ok, {:__block__, meta, [literal]}}
+
+    test "a function option that captures nothing is the same parse; one that captures is not",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "a.ex")
+      File.write!(path, "f(1)\n")
+
+      Once.scope(fn once ->
+        ctx = %{context(dir) | once: once}
+        local = fn literal, meta -> {:ok, {:__block__, meta, [literal]}} end
+        {:ok, first, []} = Context.parse_file(ctx, "a.ex", literal_encoder: local)
+        assert {:f, _, [{:__block__, _, [1]}]} = first
+
+        # The text is the run's, so rewrite what the parse is kept from.
+        File.write!(path, "g(2)\n")
+        {:ok, again, []} = Context.parse_file(ctx, "a.ex", literal_encoder: local)
+        assert again == first
+
+        external = &__MODULE__.encode/2
+        {:ok, one, []} = Context.parse_file(ctx, "a.ex", literal_encoder: external)
+        {:ok, two, []} = Context.parse_file(ctx, "a.ex", literal_encoder: external)
+        assert one == two
+
+        size = :ets.info(once, :size)
+        token = System.unique_integer()
+        capturing = fn literal, meta -> {:ok, {:__block__, [token: token] ++ meta, [literal]}} end
+        {:ok, kept, []} = Context.parse_file(ctx, "a.ex", literal_encoder: capturing)
+        assert {:f, _, [{:__block__, [{:token, ^token} | _], [1]}]} = kept
+        assert :ets.info(once, :size) == size
+      end)
+    end
+  end
 end

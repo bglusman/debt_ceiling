@@ -18,6 +18,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
 
   alias DebtCeiling.{AtomicFile, Config, Context, Finding, Git, Rule, Worktree}
   alias DebtCeiling.Runner.Base, as: RunnerBase
+  alias DebtCeiling.Runner.Once
 
   @type result :: {:ok, [Finding.t()]} | {:error, String.t()}
 
@@ -85,6 +86,8 @@ defmodule DebtCeiling.Runner.LedgerBase do
               {rule.name, on_base_side(find.(rule, base_context), short)}
             end)
 
+          # The checkout goes away: what the rules read and parsed of it is not kept.
+          Once.drop_root(context.once, root)
           {:ok, by_rule, Worktree.unchanged?(context.root, root, commit)}
         end,
         on_cleanup_error: &send(parent, {ref, &1})
