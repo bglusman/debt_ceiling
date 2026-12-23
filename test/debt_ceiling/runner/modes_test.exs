@@ -191,7 +191,10 @@ defmodule DebtCeiling.Runner.ModesTest do
 
       assert report.written == []
       assert baseline_text(repo, :debt) == before
-      assert %Outcome{status: :fail, notes: notes} = outcome(report, :debt)
+
+      assert %Outcome{status: :fail, notes: notes, reasons: [:uncommitted_fall]} =
+               outcome(report, :debt)
+
       assert @fall in notes
       assert Report.exit_status(report) == 1
     end
@@ -227,7 +230,10 @@ defmodule DebtCeiling.Runner.ModesTest do
 
         assert report.written == []
         refute File.exists?(Path.join(repo, ".debt_ceiling/debt.txt"))
-        assert %Outcome{status: :fail, violation: false, notes: notes} = outcome(report, :debt)
+
+        assert %Outcome{status: :fail, violation: false, notes: notes, reasons: [:no_baseline]} =
+                 outcome(report, :debt)
+
         assert @no_baseline in notes
         assert Report.exit_status(report) == 1
       end
@@ -248,8 +254,12 @@ defmodule DebtCeiling.Runner.ModesTest do
 
         report = run!(repo, mode: :check)
 
-        assert %Outcome{status: :fail, error: "lib/a.ex:3: syntax error", notes: notes} =
-                 outcome(report, :debt)
+        assert %Outcome{
+                 status: :fail,
+                 error: "lib/a.ex:3: syntax error",
+                 notes: notes,
+                 reasons: [:no_baseline, :error]
+               } = outcome(report, :debt)
 
         assert @no_baseline in notes
         assert Report.exit_status(report) == 1
@@ -267,7 +277,8 @@ defmodule DebtCeiling.Runner.ModesTest do
 
       assert error =~ ~s(baseline for rule debt: key ["lib/has\\ttab.ex"] contains a tab)
 
-      assert %Outcome{status: :fail, error: ^error} = outcome(run!(repo, mode: :local), :debt)
+      assert %Outcome{status: :fail, error: ^error, reasons: [:error]} =
+               outcome(run!(repo, mode: :local), :debt)
     end
 
     test "a rise fails", %{repo: repo} do

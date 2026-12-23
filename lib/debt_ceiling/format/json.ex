@@ -27,6 +27,10 @@ defmodule DebtCeiling.Format.JSON do
   `"warn"`). `invalid_deadline` is `{"problems", "on_due"}` when the tag has problems that may hide a
   deadline.
 
+  Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_fall"`,
+  `"no_baseline"`, `"overdue"`, `"error"` and `"violation"` (see `DebtCeiling.Outcome`); it is empty for a
+  rule that passes. Each finding has `"violation"`, true where a signal source judged it over its limit.
+
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "base", "status"}`: `baseline_total` is null when the
   committed baseline lacks the group, `base_total` is a number or null, never a word, and `base` says why
@@ -109,6 +113,7 @@ defmodule DebtCeiling.Format.JSON do
       "violation" => o.violation,
       "error" => text(o.error),
       "notes" => Enum.map(o.notes, &text/1),
+      "reasons" => Enum.map(o.reasons, &to_string/1),
       "findings" => findings(o)
     }
   end
@@ -155,6 +160,7 @@ defmodule DebtCeiling.Format.JSON do
       "scope" => scope(f.scope),
       "message" => text(f.message),
       "fingerprint" => f.fingerprint,
+      "violation" => f.violation,
       "data" => json_value(f.data),
       "state" => state
     }
@@ -168,7 +174,8 @@ defmodule DebtCeiling.Format.JSON do
 
   defp scope(nil), do: nil
   defp scope({module, :body}), do: "#{inspect(module)} (body)"
-  defp scope({module, fun, arity}), do: "#{inspect(module)}.#{fun}/#{arity}"
+  defp scope({module, fun, arity}), do: Exception.format_mfa(module, fun, arity)
+  defp scope({module, fun}), do: "#{inspect(module)}.#{fun}"
 
   defp json_value(nil), do: nil
   defp json_value(value) when is_boolean(value) or is_number(value), do: value

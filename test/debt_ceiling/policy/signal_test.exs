@@ -30,6 +30,7 @@ defmodule DebtCeiling.Policy.SignalTest do
     assert out.findings == findings
     assert out.policy == :signal
     assert out.tier == :hard
+    assert out.reasons == [:violation]
   end
 
   test "tier decides the status of a violation" do
@@ -41,6 +42,7 @@ defmodule DebtCeiling.Policy.SignalTest do
     out = Signal.evaluate(rule(:hard), [finding(false)])
     assert out.status == :pass
     assert out.total == 0
+    assert out.reasons == []
   end
 
   test "no findings passes" do

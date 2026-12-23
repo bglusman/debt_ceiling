@@ -377,7 +377,14 @@ defmodule DebtCeiling.Runner do
   defp line?(line), do: is_nil(line) or (is_integer(line) and line >= 0)
 
   defp base_outcome(rule, status, error) do
-    %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
+    %Outcome{
+      rule: rule.name,
+      policy: rule.policy,
+      tier: rule.tier,
+      status: status,
+      error: error,
+      reasons: [:error]
+    }
   end
 
   defp source_failed(rule, message),

@@ -67,6 +67,7 @@ defmodule DebtCeiling.Policy.Ledger do
       outcome
       | status: Tier.status(rule.tier, new != []),
         violation: new != [],
+        reasons: if(new != [], do: [:violation], else: []),
         new: new,
         changed: changed,
         resolved: resolved,

@@ -98,6 +98,7 @@ defmodule DebtCeiling.Policy.Ceiling do
       base_total: base_total,
       rose: if(base_violation? and base_rose != nil, do: base_rose, else: committed_rose),
       violation: committed_violation? or base_violation?,
+      reasons: if(committed_violation? or base_violation?, do: [:rise], else: []),
       findings: findings,
       notes: committed_notes ++ base_notes
     }
@@ -212,6 +213,7 @@ defmodule DebtCeiling.Policy.Ceiling do
       base_total: base_total,
       rose: judged |> Enum.flat_map(&elem(&1, 1)) |> Enum.sort(),
       violation: violation?,
+      reasons: if(violation?, do: [:rise], else: []),
       findings: findings,
       groups: Enum.map(judged, &elem(&1, 0)),
       notes: committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes

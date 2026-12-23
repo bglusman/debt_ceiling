@@ -41,7 +41,10 @@ defmodule DebtCeiling.Runner.Ceiling do
 
         # Under --check no committed baseline fails whatever the tier; the source error is kept.
         {:check, :missing, {:error, message}} ->
-          {%{failure(rule, :fail, message) | notes: [no_baseline_message(rule.name)]}, nil}
+          {%{
+             Outcome.add_reason(failure(rule, :fail, message), :no_baseline)
+             | notes: [no_baseline_message(rule.name)]
+           }, nil}
 
         {_mode, _committed, {:error, message}} ->
           {failure(rule, Tier.error_status(rule.tier), message), nil}
@@ -75,7 +78,7 @@ defmodule DebtCeiling.Runner.Ceiling do
 
     if outcome.error,
       do: %{outcome | status: status, notes: outcome.notes ++ [message]},
-      else: %{outcome | status: status, error: message}
+      else: Outcome.add_reason(%{outcome | status: status, error: message}, :error)
   end
 
   defp committed_problem(rule, {:error, :conflict}), do: conflict_message(rule.name)
@@ -113,8 +116,11 @@ defmodule DebtCeiling.Runner.Ceiling do
     # Counts a local run could not write fail here too, so they cannot pass CI and then break every
     # later local run.
     case {Baseline.validate(Baseline.from_findings(rule.name, findings)), committed} do
-      {{:error, message}, _committed} -> %{outcome | status: :fail, error: message}
-      {:ok, committed} -> check_committed(rule, outcome, committed)
+      {{:error, message}, _committed} ->
+        Outcome.add_reason(%{outcome | status: :fail, error: message}, :error)
+
+      {:ok, committed} ->
+        check_committed(rule, outcome, committed)
     end
   end
 
@@ -122,16 +128,20 @@ defmodule DebtCeiling.Runner.Ceiling do
     case committed do
       %Baseline{} = old ->
         case committed_problems(rule, outcome, old) do
-          [] -> outcome
-          notes -> %{outcome | status: :fail, notes: outcome.notes ++ notes}
+          [] ->
+            outcome
+
+          problems ->
+            Enum.reduce(problems, %{outcome | status: :fail}, fn {reason, note}, outcome ->
+              outcome |> Outcome.add_reason(reason) |> Map.update!(:notes, &(&1 ++ [note]))
+            end)
         end
 
       :missing ->
         # "no baseline yet" is the local-mode note; here the failure note says it.
-        check_failure(
-          %{outcome | notes: List.delete(outcome.notes, "no baseline yet")},
-          no_baseline_message(rule.name)
-        )
+        outcome
+        |> Map.update!(:notes, &List.delete(&1, "no baseline yet"))
+        |> check_failure(:no_baseline, no_baseline_message(rule.name))
     end
   end
 
@@ -141,27 +151,37 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp committed_problems(rule, outcome, old) do
     case Keyword.get(rule.opts, :group_by) do
       nil ->
-        if Baseline.total(old) > outcome.total, do: [fall_message(rule.name)], else: []
+        if Baseline.total(old) > outcome.total,
+          do: [{:uncommitted_fall, fall_message(rule.name)}],
+          else: []
 
       column ->
-        short = if CeilingPolicy.short_rows?(old, column), do: [fall_message(rule.name)], else: []
-        short ++ for g <- outcome.groups, note = group_problem(rule.name, g), do: note
+        short =
+          if CeilingPolicy.short_rows?(old, column),
+            do: [{:uncommitted_fall, fall_message(rule.name)}],
+            else: []
+
+        short ++ for g <- outcome.groups, problem = group_problem(rule.name, g), do: problem
     end
   end
 
   defp group_problem(name, %{baseline_total: nil, total: total} = g) when total > 0,
-    do: "no committed baseline for #{g.group}: run mix debt_ceiling and commit #{path(name)}"
+    do:
+      {:no_baseline,
+       "no committed baseline for #{g.group}: run mix debt_ceiling and commit #{path(name)}"}
 
   defp group_problem(name, %{baseline_total: before, total: total} = g)
        when is_integer(before) and before > total,
-       do: "uncommitted fall in #{g.group}: run mix debt_ceiling and commit #{path(name)}"
+       do:
+         {:uncommitted_fall,
+          "uncommitted fall in #{g.group}: run mix debt_ceiling and commit #{path(name)}"}
 
   defp group_problem(_name, _group), do: nil
 
   defp path(name), do: Baseline.relative_path(name)
 
-  defp check_failure(outcome, note),
-    do: %{outcome | status: :fail, notes: outcome.notes ++ [note]}
+  defp check_failure(outcome, reason, note),
+    do: Outcome.add_reason(%{outcome | status: :fail, notes: outcome.notes ++ [note]}, reason)
 
   # The counts become the committed baseline, so only the base side can still see a rise.
   defp update(rule, findings, committed, base_total, root) do
@@ -184,12 +204,19 @@ defmodule DebtCeiling.Runner.Ceiling do
         {outcome, {counted.rule, old_total, Baseline.total(counted)}}
 
       {:error, message} ->
-        {%{outcome | status: :fail, error: message}, nil}
+        {Outcome.add_reason(%{outcome | status: :fail, error: message}, :error), nil}
     end
   end
 
   defp failure(rule, status, error) do
-    %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
+    %Outcome{
+      rule: rule.name,
+      policy: rule.policy,
+      tier: rule.tier,
+      status: status,
+      error: error,
+      reasons: [:error]
+    }
   end
 
   defp conflict_message(name),

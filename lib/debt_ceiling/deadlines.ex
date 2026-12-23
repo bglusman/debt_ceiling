@@ -141,7 +141,14 @@ defmodule DebtCeiling.Deadlines do
       end
 
     notes = late |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&late_note/1)
-    %{outcome | status: Tier.worst(outcome.status, status), notes: outcome.notes ++ notes}
+
+    judged = %{
+      outcome
+      | status: Tier.worst(outcome.status, status),
+        notes: outcome.notes ++ notes
+    }
+
+    if late != [] or invalid != [], do: Outcome.add_reason(judged, :overdue), else: judged
   end
 
   defp late_note({name, {tag, overdue}}) do

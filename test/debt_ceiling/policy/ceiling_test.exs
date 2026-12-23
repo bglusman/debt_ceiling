@@ -77,11 +77,13 @@ defmodule DebtCeiling.Policy.CeilingTest do
     assert out.status == :fail
     assert out.base_total == 3
     assert out.notes == ["rose from 3 to 5 against the base branch"]
+    assert out.reasons == [:rise]
   end
 
   test "a count equal to the base total passes" do
     out = Ceiling.evaluate(rule(), findings(%{"a" => 3}), baseline(%{"a" => 3}), 3)
     assert out.status == :pass
+    assert out.reasons == []
     assert out.notes == []
   end
 

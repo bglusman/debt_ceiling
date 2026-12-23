@@ -14,6 +14,14 @@ defmodule DebtCeiling.Outcome do
   count exceeds its row before: the base branch's row when the total rose against the base branch,
   otherwise the committed row.
 
+  `reasons` says why the rule is not simply passing, for a reader that must not parse `notes`. Any of, in
+  this order: `:rise` (a ceiling's count is above the committed baseline or the base branch's),
+  `:uncommitted_fall` and `:no_baseline` (a `--check` failure about the committed file: it must be
+  written again, or does not exist), `:overdue` (a debt tag's date is missed, or cannot be read, and the run
+  fails or is reviewed for it), `:error` (`error` is set) and `:violation` (a ledger rule has new findings,
+  or a signal rule a violating one). It is empty for a rule that passes, and it explains an advisory
+  rule's violation too.
+
   A ceiling rule with `group_by:` gates each group (each value of that key column) on its own total,
   and `groups` lists every group counted or in either baseline, sorted by name (empty for any other
   rule): `baseline_total` is nil when the committed baseline lacks the group. `base` says what is known of
@@ -31,7 +39,7 @@ defmodule DebtCeiling.Outcome do
   when the rule sets `count_changed: true`).
   """
 
-  alias DebtCeiling.Finding
+  alias DebtCeiling.{Finding, Rule}
 
   @enforce_keys [:rule, :policy, :tier, :status]
   defstruct [
@@ -50,8 +58,13 @@ defmodule DebtCeiling.Outcome do
     changed: [],
     resolved: [],
     groups: [],
-    notes: []
+    notes: [],
+    reasons: []
   ]
+
+  @type reason :: :rise | :uncommitted_fall | :no_baseline | :overdue | :error | :violation
+
+  @reasons [:rise, :uncommitted_fall, :no_baseline, :overdue, :error, :violation]
 
   @type group :: %{
           group: String.t(),
@@ -64,8 +77,8 @@ defmodule DebtCeiling.Outcome do
 
   @type t :: %__MODULE__{
           rule: atom(),
-          policy: atom(),
-          tier: atom(),
+          policy: Rule.policy(),
+          tier: Rule.tier(),
           status: :pass | :review | :fail,
           total: non_neg_integer() | nil,
           baseline_total: non_neg_integer() | nil,
@@ -78,6 +91,14 @@ defmodule DebtCeiling.Outcome do
           groups: [group()],
           notes: [String.t()],
           error: String.t() | nil,
-          violation: boolean()
+          violation: boolean(),
+          reasons: [reason()]
         }
+
+  @doc false
+  # Adds `reason` to the outcome's `reasons`, once, in the order of the `t:reason/0` type.
+  @spec add_reason(t(), reason()) :: t()
+  def add_reason(%__MODULE__{reasons: reasons} = outcome, reason) when reason in @reasons do
+    %{outcome | reasons: Enum.filter(@reasons, &(&1 == reason or &1 in reasons))}
+  end
 end

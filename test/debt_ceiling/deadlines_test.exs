@@ -158,6 +158,7 @@ defmodule DebtCeiling.DeadlinesTest do
         judged = Deadlines.judge(outcome(tier), findings, mode)
         assert judged.status == :fail
         assert judged.notes == ["first", @note]
+        assert judged.reasons == [:overdue]
         # It is no rise: the rule's message is not about it.
         refute judged.violation
       end

@@ -213,6 +213,7 @@ defmodule DebtCeiling.Runner.CeilingTest do
 
       assert %Outcome{status: :fail, violation: false, total: 3, baseline_total: 3} = out
       assert out.notes == [fall("A"), no_group_baseline("C")]
+      assert out.reasons == [:uncommitted_fall, :no_baseline]
     end
 
     test "an uncommitted fall to zero names the group", %{repo: repo} do
