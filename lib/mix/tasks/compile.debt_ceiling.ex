@@ -30,6 +30,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       debt: 12 known call sites of tagged code in files just compiled
 
+  A counted file that no app compiles in this environment (`test/support` in `:dev`, say) counts with its
+  rows in the baseline, and the message says how many of the calls are counted so.
+
   It also reports a tag with unknown keys or bad values, `@doc debt:` on a private function (Elixir drops
   the docs of private functions), files whose calls were not recorded, and a config or baseline it
   cannot read.
@@ -50,12 +53,16 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   The compiler runs for each app right after it is compiled, but a ceiling is one total over all apps. A
   new call is judged when the total is above the ceiling by the calls recorded so far, or when every
   counted file of every app has been compiled. Until then it is undecided: the message names the files
-  it waits for, nothing fails, and the first later app that can decide it does.
+  it waits for, nothing fails, and the first later app that can decide it does. The files of an app
+  without this compiler and the tracer are waited for on every compile, so add both to each app.
 
     * Compile from the umbrella's root to have every new call decided. From an app's directory, Mix
       compiles only that app and its dependencies, and those with `--no-warnings-as-errors`: a new strict
       call in a dependency is reported there, but fails only a compile from the root, or from the
       dependency's own directory.
+    * A strict call can fail an app though a later app has just lost as many calls, when that is because
+      of a macro and not of an edit to its own files: only compiling the later app shows it, and the
+      failure comes first. Run `mix compile --no-warnings-as-errors` once.
     * Declare the apps an app calls (`in_umbrella: true`). One that is not declared may be compiled later,
       so the first compile can miss its tags: the calls of them are found by the next compile. For the
       same reason a tag in such an app is undecided while its file has changed, and its missing docs are
@@ -114,12 +121,13 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
     # A manifest that cannot be written costs the next run only: every file counts as just compiled.
     kept = Map.take(result, @kept)
-    _ = Manifest.write(app.manifest, struct!(%Manifest{diagnostics: diagnostics}, kept))
+    manifest = %Manifest{diagnostics: diagnostics, source_paths: app.source_paths}
+    _ = Manifest.write(app.manifest, struct!(manifest, kept))
 
     # Mix prints nothing for a custom compiler's diagnostics.
     shell = Mix.shell()
     Enum.each(result.messages, &shell.error(&1.text))
-    if result.failed > 0, do: shell.error(Messages.failed(result.failed))
+    if result.failed > 0, do: shell.error(Messages.failed(result.failed, App.siblings(app) != []))
     if result.known > 0, do: shell.info(Messages.known(result.known))
 
     status =

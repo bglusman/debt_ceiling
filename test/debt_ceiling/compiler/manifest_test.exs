@@ -11,6 +11,7 @@ defmodule DebtCeiling.Compiler.ManifestTest do
       files: %{"lib/a.ex" => %{compiled_at: 7, private_tags: [{3, "one/1"}]}},
       missing: %{"lib/b.ex" => 8, "lib/c.ex" => nil},
       undecided: %{["lib/a.ex", "A.run/0", "Old"] => true},
+      source_paths: ["lib"],
       diagnostics: [
         %Diagnostic{
           compiler_name: "debt_ceiling",
@@ -50,6 +51,7 @@ defmodule DebtCeiling.Compiler.ManifestTest do
           shaped.(%{manifest() | files: []}),
           shaped.(%{manifest() | files: %{"lib/a.ex" => %{compiled_at: 7}}}),
           shaped.(%{manifest() | missing: nil}),
+          shaped.(%{manifest() | source_paths: "lib"}),
           shaped.(%{manifest() | undecided: [["lib/a.ex", "A.run/0", "Old"]]}),
           shaped.(%{manifest() | undecided: %{["lib/a.ex"] => nil}}),
           shaped.(%{manifest() | diagnostics: %{}})

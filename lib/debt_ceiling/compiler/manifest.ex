@@ -7,7 +7,9 @@ defmodule DebtCeiling.Compiler.Manifest do
   #   * `missing`: the files that had no call record, with their mtimes;
   #   * `undecided`: the baseline keys of its new calls that apps compiled later decide, each with
   #     whether warnings were errors for the app (see `DebtCeiling.Compiler.Check`);
-  #   * `vm`: which Erlang VM wrote it, as only the same `mix` command takes up the undecided calls;
+  #   * `source_paths`: where the app's source is in this environment, relative to the root;
+  #   * `vm`: which Erlang VM wrote it, as the undecided calls and the source paths are only for the
+  #     apps that the same `mix` command compiles next;
   #   * `diagnostics`: those of the last run, for editors.
   #
   # It is a cache: one that is missing, corrupt, of another shape or written by another package version
@@ -15,13 +17,14 @@ defmodule DebtCeiling.Compiler.Manifest do
 
   alias DebtCeiling.{AtomicFile, Calls}
 
-  defstruct files: %{}, missing: %{}, undecided: %{}, vm: nil, diagnostics: []
+  defstruct files: %{}, missing: %{}, undecided: %{}, source_paths: nil, vm: nil, diagnostics: []
 
   @type file :: %{compiled_at: integer(), private_tags: [{pos_integer(), String.t()}]}
   @type t :: %__MODULE__{
           files: %{String.t() => file()},
           missing: %{String.t() => integer() | nil},
           undecided: %{[String.t()] => boolean()},
+          source_paths: [String.t()] | nil,
           vm: integer() | nil,
           diagnostics: [Mix.Task.Compiler.Diagnostic.t()]
         }
@@ -54,6 +57,7 @@ defmodule DebtCeiling.Compiler.Manifest do
     Enum.sort(Map.keys(manifest)) == Enum.sort(Map.keys(%__MODULE__{})) and
       is_map(manifest.files) and Enum.all?(Map.values(manifest.files), &file?/1) and
       is_map(manifest.missing) and is_list(manifest.diagnostics) and
+      (manifest.source_paths == nil or is_list(manifest.source_paths)) and
       is_map(manifest.undecided) and Enum.all?(manifest.undecided, &undecided?/1)
   end
 

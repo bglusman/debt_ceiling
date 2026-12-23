@@ -49,10 +49,10 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
     write(dir, Map.merge(defaults, files))
   end
 
-  defp debt(dir, args \\ [], env \\ []), do: run(dir, ["debt_ceiling" | args], env)
+  defp debt(dir, args \\ [], mix_env \\ nil), do: run(dir, ["debt_ceiling" | args], mix_env)
 
-  defp run(dir, args, env \\ []) do
-    {output, status} = mix(dir, args, env)
+  defp run(dir, args, mix_env \\ nil) do
+    {output, status} = mix(dir, args, mix_env)
     {status, output}
   end
 
@@ -411,7 +411,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
     refute output =~ "DebtCeiling.Tracer"
 
-    assert {0, _} = debt(dir, [], [{"MIX_ENV", "test"}])
+    assert {0, _} = debt(dir, [], "test")
 
     assert %{["test/support/factory.ex", "Shop.Factory.order/0", @round] => 1} = rows(dir)
     assert map_size(rows(dir)) == 5

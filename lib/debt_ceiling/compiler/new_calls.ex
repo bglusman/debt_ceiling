@@ -7,13 +7,15 @@ defmodule DebtCeiling.Compiler.NewCalls do
   alias DebtCeiling.Tags.Tag
 
   @typedoc """
-  Calls above their baseline row: `sites` are the ones too many, all with one key, and `ceiling` is the
-  callee's committed total.
+  Calls above their baseline row: `sites` are the ones too many, all with one key, `ceiling` is the
+  callee's committed total, and `assumed` is how many calls of the total its verdict is about are
+  baseline rows of files that no app compiles in this environment.
   """
   @type new :: %{
           tag: Tag.t(),
           sites: [Join.site(), ...],
           ceiling: pos_integer(),
+          assumed: non_neg_integer(),
           verdict: verdict()
         }
 
@@ -34,12 +36,14 @@ defmodule DebtCeiling.Compiler.NewCalls do
 
   @typedoc """
   What is known of the whole project's calls: the call `sites` in the files with a current record, the
-  files still `waiting` to be compiled, the compiled files with calls that were not recorded (`unsure`),
-  and the callees whose tag may be gone, each with what has to compile first (`late`).
+  files still `waiting` to be compiled, those without one that no app compiles in this environment
+  (`uncompiled`), the compiled files with calls that were not recorded (`unsure`), and the callees whose
+  tag may be gone, each with what has to compile first (`late`).
   """
   @type project :: %{
           sites: [Join.site()],
           waiting: [String.t()],
+          uncompiled: [String.t()],
           unsure: [String.t()],
           late: %{String.t() => String.t()}
         }
@@ -68,21 +72,30 @@ defmodule DebtCeiling.Compiler.NewCalls do
       |> Enum.unzip()
 
     new = new |> Enum.reject(&(&1 == [])) |> Enum.sort_by(&{hd(&1).file, hd(&1).line})
-    new = if new == [], do: [], else: verdicts(new, ceilings, project)
+    new = if new == [], do: [], else: verdicts(new, rows, ceilings, project)
     %{new: new, known: Enum.concat(known), unset: unset}
   end
 
-  defp verdicts(new, ceilings, project) do
+  defp verdicts(new, rows, ceilings, project) do
     project = project.(new |> Enum.map(&hd(&1).callee_tag) |> Enum.uniq())
     counted = Enum.frequencies_by(project.sites, &callee/1)
+    uncompiled = MapSet.new(project.uncompiled)
 
     for [%{callee_tag: tag} = site | _] = sites <- new do
       callee = callee(site)
       ceiling = Map.fetch!(ceilings, callee)
+
+      assumed =
+        Enum.sum(
+          for {[file, _caller, ^callee] = key, count} <- rows,
+              file in uncompiled and not Join.tag_key?(key),
+              do: count
+        )
+
       # The tag's own row counts too.
-      total = 1 + Map.get(counted, callee, 0)
+      total = 1 + Map.get(counted, callee, 0) + assumed
       verdict = verdict(ceiling, total, project.late[callee], project)
-      %{tag: tag, sites: sites, ceiling: ceiling, verdict: verdict}
+      %{tag: tag, sites: sites, ceiling: ceiling, assumed: assumed, verdict: verdict}
     end
   end
 

@@ -402,6 +402,207 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     end
   end
 
+  # The dependency `legacy` is in the umbrella's `_build`, but only some apps declare it.
+  describe "a strict call of a dependency that not every app declares" do
+    @legacy_dep "{:legacy, path: \"../../legacy\"}"
+
+    defp legacy(dir, apps, config, source, call) do
+      files =
+        for {app, deps, calls?} <- apps,
+            {file, content} <- app_files(app, deps, calls? && call),
+            into: %{} do
+          {"apps/#{app}/#{file}", content}
+        end
+
+      umbrella(
+        dir,
+        Map.merge(files, %{
+          ".debt_ceiling.exs" => config,
+          "legacy/mix.exs" => """
+          defmodule Legacy.MixProject do
+            use Mix.Project
+            def project, do: [app: :legacy, version: "0.1.0", prune_code_paths: false]
+          end
+          """,
+          "legacy/lib/legacy.ex" => source
+        })
+      )
+
+      for app <- ["back", "front"], do: File.rm_rf!(Path.join([dir, "apps", app]))
+    end
+
+    defp app_files(app, deps, call) do
+      deps =
+        Enum.map(deps, &if(&1 == :legacy, do: @legacy_dep, else: "{:#{&1}, in_umbrella: true}"))
+
+      module = Macro.camelize(to_string(app))
+
+      %{
+        "mix.exs" => mix_exs(app, @shared <> ", deps: [#{Enum.join(deps, ", ")}]"),
+        "lib/#{app}.ex" =>
+          "defmodule #{module} do\n  @compile {:no_warn_undefined, Legacy}\n  def run, do: #{call || ":ok"}\nend\n"
+      }
+    end
+
+    @doc_tagged """
+    defmodule Legacy do
+      @doc debt: [strict: true, reason: "old"]
+      def get(url, headers \\\\ [], opts \\\\ []), do: {url, headers, opts}
+    end
+    """
+    @config_tag ~s([debt_tags: [{{Legacy, :get, 2}, strict: true, reason: "old"}]])
+
+    for {name, config, source, tag_file} <- [
+          {"a doc tag", "[]", @doc_tagged, "legacy/lib/legacy.ex"},
+          {"a config tag, with default arguments", @config_tag,
+           String.replace(@doc_tagged, ~r/  @doc.*\n/, ""), ".debt_ceiling.exs"}
+        ] do
+      @case {config, source, tag_file}
+
+      test "is decided past an app that does not: #{name}", %{tmp_dir: dir} do
+        {config, source, tag_file} = @case
+        apps = [{:one, [:legacy], true}, {:two, [:one], false}, {:three, [:legacy, :two], true}]
+        # Two has the dependency through one; four has it in no way.
+        legacy(dir, apps ++ [{:four, [], false}], config, source, "Legacy.get(1, [])")
+        three = ["apps/three/lib/three.ex", "Three.run/0", "Legacy.get/3"]
+        baseline(dir, [{[tag_file, "(tag)", "Legacy.get/3"], 1}, {three, 1}])
+        assert_decided(dir, "One.run/0", "This raises its ceiling 2 -> 3")
+      end
+
+      # Mix compiles `other` before `mid`, and after it when it depends on `xx`.
+      for {order, more} <- [before: [], after: [:xx]] do
+        @apps [{:mid, [:legacy], true}, {:other, more, true}] ++ Enum.map(more, &{&1, [], false})
+
+        test "is decided when the other callers do not and come #{order}: #{name}", %{
+          tmp_dir: dir
+        } do
+          {config, source, tag_file} = @case
+          legacy(dir, @apps, config, source, "Legacy.get(1, [])")
+          tag = {[tag_file, "(tag)", "Legacy.get/3"], 1}
+          other = {["apps/other/lib/other.ex", "Other.run/0", "Legacy.get/3"], 1}
+
+          baseline(dir, [tag, other])
+          output = assert_decided(dir, "Mid.run/0", "This raises its ceiling 2 -> 3")
+          order = ~r/==> (mid|other)$/m |> Regex.scan(output) |> Enum.map(&List.last/1)
+
+          assert order ==
+                   if(unquote(order) == :after, do: ["mid", "other"], else: ["other", "mid"])
+
+          baseline(dir, [tag, other, {["apps/mid/lib/gone.ex", "Gone.run/0", "Legacy.get/3"], 1}])
+          File.rm_rf!(Path.join(dir, "_build"))
+          moved = "debt: Mid.run/0 now calls Legacy.get/3 (old).\n  "
+
+          for _run <- 1..2 do
+            assert {0, lines, _} = compile(dir, ["--warnings-as-errors"])
+
+            assert Enum.count(lines, &String.starts_with?(&1, moved <> "Its ceiling of 3 holds")) ==
+                     1
+          end
+        end
+      end
+    end
+
+    # From nothing, and again; returns the first compile's output.
+    defp assert_decided(dir, caller, effect) do
+      line = "debt: #{caller} now calls Legacy.get/3 (old).\n  #{effect}"
+
+      [first, _again] =
+        for _run <- 1..2 do
+          assert {1, lines, output} = compile(dir, ["--warnings-as-errors"])
+          assert Enum.count(lines, &String.starts_with?(&1, line)) == 1
+          output
+        end
+
+      first
+    end
+  end
+
+  describe "counted files that an app does not compile in this environment" do
+    @orders_moved %{
+      "apps/back/lib/report.ex" => @report,
+      "apps/front/lib/orders.ex" => "defmodule Front.Orders do\nend\n"
+    }
+
+    setup %{tmp_dir: dir} do
+      umbrella(
+        dir,
+        Map.merge(@orders_moved, %{
+          ".debt_ceiling.exs" => ~s([paths: ["apps"]]),
+          "apps/back/lib/pricing.ex" => @strict
+        })
+      )
+
+      baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    end
+
+    test "are waited for only until that app was checked", %{tmp_dir: dir} do
+      write(dir, %{"apps/front/test/support/case.ex" => "defmodule Front.Case do\nend\n"})
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+
+      back = Path.join(dir, "apps/back")
+      assert {0, [undecided], _} = compile(back, ["--warnings-as-errors"])
+      assert undecided =~ "is not decided until apps/front/test/support/case.ex compiles."
+    end
+
+    test "are not waited for in the app of the call", %{tmp_dir: dir} do
+      write(dir, %{"apps/back/test/support/case.ex" => "defmodule Back.Case do\nend\n"})
+      assert {0, [@undecided, @holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@holds], _} = compile(Path.join(dir, "apps/back"), ["--warnings-as-errors"])
+    end
+
+    test "outside every app are waited for until all apps were checked", %{tmp_dir: dir} do
+      write(dir, %{
+        ".debt_ceiling.exs" => ~s([paths: ["apps", "shared"]]),
+        "shared/case.ex" => "defmodule Shared.Case do\nend\n"
+      })
+
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+      assert {0, [@new <> "Whether" <> _, @holds], _} = compile(dir, ["--warnings-as-errors"])
+    end
+  end
+
+  # The known limit of judging by the current records: a file's content does not tell that a macro it
+  # uses has changed.
+  test "a strict call added while a macro of its app stops making a later app's call has a way out",
+       %{
+         tmp_dir: dir
+       } do
+    macro = fn body ->
+      "defmodule Back.Macros do\n  defmacro price(x), do: quote(do: #{body})\nend\n"
+    end
+
+    umbrella(dir, %{
+      "apps/back/lib/pricing.ex" => @strict,
+      "apps/back/lib/macros.ex" => macro.("Back.Pricing.compute(unquote(x), 2)"),
+      "apps/front/lib/orders.ex" => """
+      defmodule Front.Orders do
+        require Back.Macros
+        def total(x), do: Back.Macros.price(x)
+      end
+      """
+    })
+
+    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    assert {0, _, _} = compile(dir, ["--warnings-as-errors"])
+
+    write(dir, %{
+      "apps/back/lib/report.ex" => @report,
+      "apps/back/lib/macros.ex" => macro.("unquote(x)")
+    })
+
+    for args <- [[], ["--force"]] do
+      assert {1, [@raised, failed], _} = compile(dir, ["--warnings-as-errors" | args])
+
+      assert failed =~
+               "\n  If an app compiled later has just lost calls, run mix compile --no-warnings-as-errors once."
+    end
+
+    assert {0, [@raised], _} = compile(dir, ["--no-warnings-as-errors"])
+    assert {0, [@holds], _} = compile(dir, ["--warnings-as-errors"])
+  end
+
   test "missing docs of an app that is not declared fail that app only", %{tmp_dir: dir} do
     files = fn options ->
       %{

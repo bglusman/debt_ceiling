@@ -104,17 +104,26 @@ defmodule DebtCeiling.Compiler.App do
   def modules(%__MODULE__{}), do: beams(Mix.Project.compile_path(), fn _name -> true end)
 
   @doc false
-  # Those of `modules` that belong to the app's dependencies or to another app of the umbrella, declared
-  # as a dependency or not, each with its `.beam` file and that app's name, the declared ones first.
-  # Elixir's and Erlang's own modules are in none.
+  # Those of `modules` that belong to the app's dependencies, or in an umbrella to any other app or
+  # dependency of it, each with its `.beam` file and that app's name, the declared ones first: an app
+  # may have to judge a call of code that only another app declares. Elixir's and Erlang's own modules
+  # are in none.
   @spec dep_modules(t(), [module()]) :: [{module(), Path.t(), String.t()}]
   def dep_modules(%__MODULE__{} = app, modules) do
     wanted = MapSet.new(modules, &Atom.to_string/1)
     lib = Path.join(Mix.Project.build_path(), "lib")
 
-    for dep <- declared() ++ undeclared(app),
+    for dep <- Enum.uniq(declared() ++ undeclared(app) ++ others(app, lib)),
         {module, beam} <- beams(Path.join([lib, dep, "ebin"]), &(&1 in wanted)),
         do: {module, beam, dep}
+  end
+
+  defp others(app, lib) do
+    with [_ | _] <- siblings(app), {:ok, names} <- File.ls(lib) do
+      Enum.sort(names) -- [to_string(app.name)]
+    else
+      _ -> []
+    end
   end
 
   defp declared,
@@ -161,6 +170,33 @@ defmodule DebtCeiling.Compiler.App do
       {:error, _} ->
         []
     end
+  end
+
+  @doc false
+  # Those of `files` that no app compiles in this environment (its `elixirc_paths` leave out
+  # `test/support`, say). None of them is in the app's own source paths; `checked` has those of the
+  # other apps that this run of Mix is done with. Until then an app may compile what is in its
+  # directory, and any app what is in none.
+  @spec uncompiled(t(), [String.t()], %{String.t() => [String.t()]}) :: [String.t()]
+  def uncompiled(%__MODULE__{} = app, files, checked) do
+    siblings = siblings(app)
+    apps = Path.split(Path.relative_to(Path.dirname(app.dir), app.root))
+    sources = checked |> Map.values() |> Enum.concat()
+
+    Enum.filter(files, fn file ->
+      directory = file |> Path.split() |> Enum.drop(length(apps)) |> List.first("")
+      name = if List.starts_with?(Path.split(file), apps), do: String.downcase(directory)
+
+      may_compile =
+        cond do
+          name == String.downcase(Path.basename(app.dir)) -> []
+          name in siblings -> [name]
+          true -> siblings
+        end
+
+      Enum.all?(may_compile, &is_map_key(checked, &1)) and
+        not Enum.any?(sources, &inside?(file, &1))
+    end)
   end
 
   @doc false
