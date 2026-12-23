@@ -281,7 +281,14 @@ defmodule DebtCeiling.Runner.CeilingTest do
       assert out.notes == ["new C: 4"]
 
       assert Enum.find(out.groups, &(&1.group == "C")) ==
-               %{group: "C", total: 4, baseline_total: 4, base_total: :missing, status: :new}
+               %{
+                 group: "C",
+                 total: 4,
+                 baseline_total: 4,
+                 base_total: nil,
+                 base: :missing,
+                 status: :new
+               }
 
       assert Report.exit_status(report) == 0
     end
@@ -314,7 +321,14 @@ defmodule DebtCeiling.Runner.CeilingTest do
       assert %Outcome{status: :pass, notes: ["gone B (base 1): nothing" <> _]} = out
 
       assert Enum.find(out.groups, &(&1.group == "B")) ==
-               %{group: "B", total: 0, baseline_total: nil, base_total: 1, status: :gone}
+               %{
+                 group: "B",
+                 total: 0,
+                 baseline_total: nil,
+                 base_total: 1,
+                 base: :known,
+                 status: :gone
+               }
     end
 
     test "a tag with no call sites on the base gains one and is refused (Review Focus 5)", %{

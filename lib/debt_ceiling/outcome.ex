@@ -16,9 +16,10 @@ defmodule DebtCeiling.Outcome do
 
   A ceiling rule with `group_by:` gates each group (each value of that key column) on its own total,
   and `groups` lists every group counted or in either baseline, sorted by name (empty for any other
-  rule): `baseline_total` is nil when the committed baseline lacks the group; `base_total` is nil when
-  the base side's groups are unknown (no base, or base rows without the group column, which are then
-  compared on the rule's total) and `:missing` when the base side lacks the group (or the rule). A
+  rule): `baseline_total` is nil when the committed baseline lacks the group. `base` says what is known of
+  the base side: `:known` (`base_total` is the group's total there), `:missing` (the base side lacks the
+  group, or the rule) or `:unknown` (no base, or base rows without the group column, which are then
+  compared on the rule's total); `base_total` is nil unless `base` is `:known`. A
   group's `status` is `:rose` when it rose against either side, `:new` when it has findings and the
   base side (or, without base rows, the committed baseline) lacks it, `:gone` when it has no
   findings left and that same side has it (a note says so; it is no violation), and `:pass` otherwise.
@@ -56,7 +57,8 @@ defmodule DebtCeiling.Outcome do
           group: String.t(),
           total: non_neg_integer(),
           baseline_total: non_neg_integer() | nil,
-          base_total: non_neg_integer() | nil | :missing,
+          base_total: non_neg_integer() | nil,
+          base: :known | :missing | :unknown,
           status: :pass | :rose | :new | :gone
         }
 

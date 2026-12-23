@@ -301,7 +301,7 @@ defmodule DebtCeiling.Format.JSONTest do
     assert rule["violation"] == true
   end
 
-  test "a grouped ceiling's groups, with a group the base lacks as \"missing\"" do
+  test "a grouped ceiling's groups, with a group the base lacks as base: \"missing\"" do
     o = %Outcome{
       rule: :debt,
       policy: :ceiling,
@@ -309,9 +309,23 @@ defmodule DebtCeiling.Format.JSONTest do
       status: :pass,
       total: 3,
       groups: [
-        %{group: "A", total: 1, baseline_total: 1, base_total: 1, status: :pass},
-        %{group: "B", total: 2, baseline_total: nil, base_total: :missing, status: :new},
-        %{group: "C", total: 0, baseline_total: 2, base_total: nil, status: :gone}
+        %{group: "A", total: 1, baseline_total: 1, base_total: 1, base: :known, status: :pass},
+        %{
+          group: "B",
+          total: 2,
+          baseline_total: nil,
+          base_total: nil,
+          base: :missing,
+          status: :new
+        },
+        %{
+          group: "C",
+          total: 0,
+          baseline_total: 2,
+          base_total: nil,
+          base: :unknown,
+          status: :gone
+        }
       ]
     }
 
@@ -323,13 +337,15 @@ defmodule DebtCeiling.Format.JSONTest do
                "total" => 1,
                "baseline_total" => 1,
                "base_total" => 1,
+               "base" => "known",
                "status" => "pass"
              },
              %{
                "group" => "B",
                "total" => 2,
                "baseline_total" => nil,
-               "base_total" => "missing",
+               "base_total" => nil,
+               "base" => "missing",
                "status" => "new"
              },
              %{
@@ -337,6 +353,7 @@ defmodule DebtCeiling.Format.JSONTest do
                "total" => 0,
                "baseline_total" => 2,
                "base_total" => nil,
+               "base" => "unknown",
                "status" => "gone"
              }
            ]

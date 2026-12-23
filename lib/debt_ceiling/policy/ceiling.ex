@@ -266,11 +266,19 @@ defmodule DebtCeiling.Policy.Ceiling do
         true -> []
       end
 
+    {base_total, base} =
+      case base_total do
+        total when is_integer(total) -> {total, :known}
+        :missing -> {nil, :missing}
+        nil -> {nil, :unknown}
+      end
+
     group = %{
       group: name,
       total: total,
       baseline_total: baseline_total,
       base_total: base_total,
+      base: base,
       status: status
     }
 
@@ -281,7 +289,7 @@ defmodule DebtCeiling.Policy.Ceiling do
     do: "#{g.group} rose from #{g.base_total} to #{g.total} against the base branch"
 
   # A group the base rows lack; a rule the base side lacks has its own note.
-  defp group_base_note(%{base_total: :missing, total: total} = g, false, true) when total > 0,
+  defp group_base_note(%{base: :missing, total: total} = g, false, true) when total > 0,
     do: "new #{g.group}: #{total}"
 
   defp group_base_note(_g, false, _base_rows?), do: nil
@@ -295,8 +303,9 @@ defmodule DebtCeiling.Policy.Ceiling do
   # A group that vanished may be debt paid off or debt that is no longer looked for. A debt tag's own row
   # keeps its group as long as the tag is there, so for that source it is the latter, unless the tag is
   # in a dependency's code: that one has a row only while it is called.
-  defp gone_note(%{group: name, base_total: base} = g, source) do
-    side = if base == nil, do: "baseline #{g.baseline_total}", else: "base #{base}"
+  defp gone_note(%{group: name} = g, source) do
+    side =
+      if g.base == :known, do: "base #{g.base_total}", else: "baseline #{g.baseline_total}"
 
     why =
       if source == DebtCeiling.Sources.DebtTags,

@@ -433,7 +433,7 @@ defmodule DebtCeiling.Format.TerminalTest do
       groups: [
         %{group: "A", total: 1, baseline_total: 2, base_total: 2, status: :pass},
         %{group: "B", total: 2, baseline_total: 1, base_total: 1, status: :rose},
-        %{group: "C", total: 6, baseline_total: 4, base_total: :missing, status: :new},
+        %{group: "C", total: 6, baseline_total: 4, base_total: nil, base: :missing, status: :new},
         %{group: "D", total: 0, baseline_total: nil, base_total: 3, status: :pass}
       ]
     }

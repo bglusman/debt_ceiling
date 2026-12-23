@@ -27,9 +27,10 @@ defmodule DebtCeiling.Format.JSON do
   tag has problems that may hide a deadline.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
-  `{"group", "total", "baseline_total", "base_total", "status"}`: `baseline_total` is null when the
-  committed baseline lacks the group, `base_total` is null when the base side's groups are unknown and
-  `"missing"` when the base side lacks the group, and `status` is `"pass"`, `"rose"`, `"new"` or
+  `{"group", "total", "baseline_total", "base_total", "base", "status"}`: `baseline_total` is null when the
+  committed baseline lacks the group, `base_total` is a number or null, never a word, and `base` says why
+  it is null: `"known"` (it is a number), `"missing"` (the base side lacks the group) or `"unknown"` (no base,
+  or one whose groups are unknown), and `status` is `"pass"`, `"rose"`, `"new"` or
   `"gone"` (it has no findings left; the rule's `notes` say what that means).
   """
 
@@ -115,7 +116,8 @@ defmodule DebtCeiling.Format.JSON do
       "group" => text(g.group),
       "total" => g.total,
       "baseline_total" => g.baseline_total,
-      "base_total" => if(g.base_total == :missing, do: "missing", else: g.base_total),
+      "base_total" => g.base_total,
+      "base" => to_string(g.base),
       "status" => to_string(g.status)
     }
   end
