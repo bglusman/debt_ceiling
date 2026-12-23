@@ -752,6 +752,13 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
     assert {0, _, _} = compile(dir, ["--warnings-as-errors"])
 
+    # Mix compiles front again only if back was compiled in a later second than front: on a fast machine
+    # both can happen in the same one.
+    [manifest] =
+      Path.wildcard(Path.join(dir, "_build/*/lib/front/.mix/compile.elixir"), match_dot: true)
+
+    File.touch!(manifest, System.os_time(:second) - 60)
+
     write(dir, %{
       "apps/back/lib/report.ex" => @report,
       "apps/back/lib/macros.ex" => macro.("unquote(x)")
