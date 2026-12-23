@@ -7,6 +7,10 @@ defmodule DebtCeiling.Source do
   excludes. A source for other files (templates, SQL, JavaScript) returns its glob from
   `file_glob/1`, given the rule's options.
 
+  `findings/2` returns `{:ok, findings}`, or `{:ok, findings, notes}` with lines for the report to print
+  under the rule: something the reader should know that is no finding, such as files left out. Notes
+  fail nothing. For the base side of a ledger rule they are dropped. `{:error, message}` fails the rule.
+
   `option_keys/0` lists the rule keys the source accepts beyond the common ones; a source without it
   accepts none. `validate_opts/1` is called once per rule when the config loads and may normalise the
   options; the options it returns replace the rule's options.
@@ -28,7 +32,9 @@ defmodule DebtCeiling.Source do
 
   @callback id() :: atom()
   @callback findings(DebtCeiling.Context.t(), opts :: keyword()) ::
-              {:ok, [DebtCeiling.Finding.t()]} | {:error, term()}
+              {:ok, [DebtCeiling.Finding.t()]}
+              | {:ok, [DebtCeiling.Finding.t()], notes :: [String.t()]}
+              | {:error, term()}
   @callback default_policy() :: :ceiling | :ledger | :signal
   @callback policies() :: [:ceiling | :ledger | :signal]
   @callback version() :: pos_integer()

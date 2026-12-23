@@ -614,11 +614,35 @@ defmodule DebtCeiling.RunnerTest do
               ]},
              "DebtCeiling.Test.StubSource.findings/2 returned a finding whose line is not a number: {1, 2}"},
             {{:error, :enoent}, ":enoent"},
+            {{:ok, [], [:note]},
+             "DebtCeiling.Test.StubSource.findings/2 returned notes that are not a list of strings: [:note]"},
+            {{:ok, [], ["a" | "b"]},
+             "DebtCeiling.Test.StubSource.findings/2 returned notes that are not a list of strings: [\"a\" | \"b\"]"},
             {:nonsense,
-             "DebtCeiling.Test.StubSource.findings/2 returned :nonsense; expected {:ok, findings} or {:error, message}"}
+             "DebtCeiling.Test.StubSource.findings/2 returned :nonsense; expected {:ok, findings}, {:ok, findings, notes} or {:error, message}"}
           ] do
         GitRepo.write(repo, "stub_findings.exs", inspect(%{debt: {:raw, raw}}))
         assert %Outcome{status: :fail, error: ^error} = outcome(run!(repo, []), :debt)
+      end
+    end
+
+    test "a source's notes are the outcome's last, whatever the policy, HEAD's only", %{
+      repo: repo
+    } do
+      config(repo, debt: [], led: [policy: :ledger], sig: [policy: :signal])
+      raw = {:raw, {:ok, [], ["at the base"]}}
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{debt: raw, led: raw, sig: raw}))
+      base = GitRepo.commit(repo, "base")
+      raw = {:raw, {:ok, [], ["one", "two"]}}
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{debt: raw, led: raw, sig: raw}))
+
+      report = run!(repo, base: base)
+
+      for rule <- [:debt, :led, :sig] do
+        assert %Outcome{status: status, notes: notes} = outcome(report, rule)
+        assert status == :pass
+        assert Enum.take(notes, -2) == ["one", "two"]
+        refute "at the base" in notes
       end
     end
   end

@@ -91,49 +91,55 @@ defmodule DebtCeiling.Runner do
          :ok <- check_config_root(config, root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
          {:ok, base} <- Base.prepare(root, opts[:base]) do
-      base_totals = Base.ceiling_totals(base, root, rules)
-      today = opts[:today] || Date.utc_today()
-
-      # HEAD's context, without a rule.
-      context = %Context{
-        root: root,
-        config: config,
-        rule: nil,
-        changed_files: base && base.changed_files,
-        cache_dir: Path.join(root, "_build/debt_ceiling/cache"),
-        today: today
-      }
-
-      {ledger_base, ledger_notes} = LedgerBase.findings(base, rules, context, &findings/2)
-
-      run = %{
-        root: root,
-        context: context,
-        mode: Keyword.get(opts, :mode, :local),
-        base: base,
-        base_totals: base_totals,
-        ledger_base: ledger_base,
-        today: today
-      }
-
-      {outcomes, written} =
-        rules
-        |> Enum.map(&run_rule(&1, run))
-        |> Enum.unzip()
-
-      {:ok,
-       %Report{
-         root: root,
-         mode: run.mode,
-         base: Base.info(base),
-         outcomes: outcomes,
-         rules: Map.new(rules, &{&1.name, &1}),
-         lifecycle: Base.lifecycle(base, config, rules, base_totals),
-         written: Enum.reject(written, &is_nil/1),
-         notes: if(base, do: base.notes ++ ledger_notes, else: []),
-         today: run.today
-       }}
+      {:ok, report(root, config, rules, base, opts)}
     end
+  end
+
+  defp report(root, config, rules, base, opts) do
+    base_totals = Base.ceiling_totals(base, root, rules)
+    today = opts[:today] || Date.utc_today()
+
+    # HEAD's context, without a rule.
+    context = %Context{
+      root: root,
+      config: config,
+      rule: nil,
+      changed_files: base && base.changed_files,
+      cache_dir: Path.join(root, "_build/debt_ceiling/cache"),
+      today: today
+    }
+
+    {ledger_base, ledger_notes} =
+      LedgerBase.findings(base, rules, context, fn rule, context ->
+        with {:ok, findings, _notes} <- findings(rule, context), do: {:ok, findings}
+      end)
+
+    run = %{
+      root: root,
+      context: context,
+      mode: Keyword.get(opts, :mode, :local),
+      base: base,
+      base_totals: base_totals,
+      ledger_base: ledger_base,
+      today: today
+    }
+
+    {outcomes, written} =
+      rules
+      |> Enum.map(&run_rule(&1, run))
+      |> Enum.unzip()
+
+    %Report{
+      root: root,
+      mode: run.mode,
+      base: Base.info(base),
+      outcomes: outcomes,
+      rules: Map.new(rules, &{&1.name, &1}),
+      lifecycle: Base.lifecycle(base, config, rules, base_totals),
+      written: Enum.reject(written, &is_nil/1),
+      notes: if(base, do: base.notes ++ ledger_notes, else: []),
+      today: run.today
+    }
   end
 
   defp validate_opts(opts) do
@@ -201,31 +207,35 @@ defmodule DebtCeiling.Runner do
   end
 
   # Returns the rule's outcome and the `{rule, old, new}` it wrote, or nil.
-  defp run_rule(%Rule{policy: :ceiling} = rule, run) do
-    RunnerCeiling.run(
-      rule,
-      run.mode,
-      run.root,
-      head_findings(rule, run.context),
-      run.base_totals[rule.name]
-    )
-  end
-
-  defp run_rule(%Rule{policy: :ledger} = rule, run) do
-    if LedgerBase.compiled?(rule) do
+  defp run_rule(%Rule{} = rule, run) do
+    if rule.policy == :ledger and LedgerBase.compiled?(rule) do
       {source_failed(rule, LedgerBase.compiled_message(rule)), nil}
     else
-      with {:ok, head} <- head_findings(rule, run.context),
-           {:ok, base_findings, changed_files} <- ledger_base(rule, run) do
-        {Ledger.evaluate(rule, head, base_findings, changed_files), nil}
-      else
-        {:error, message} -> {source_failed(rule, message), nil}
-      end
+      {head, notes} =
+        case head_findings(rule, run.context) do
+          {:ok, findings, notes} -> {{:ok, findings}, notes}
+          {:error, message} -> {{:error, message}, []}
+        end
+
+      {outcome, written} = judge(rule, head, run)
+      {%{outcome | notes: outcome.notes ++ notes}, written}
     end
   end
 
-  defp run_rule(%Rule{policy: :signal} = rule, run) do
-    case head_findings(rule, run.context) do
+  defp judge(%Rule{policy: :ceiling} = rule, head, run),
+    do: RunnerCeiling.run(rule, run.mode, run.root, head, run.base_totals[rule.name])
+
+  defp judge(%Rule{policy: :ledger} = rule, head, run) do
+    with {:ok, findings} <- head,
+         {:ok, base_findings, changed_files} <- ledger_base(rule, run) do
+      {Ledger.evaluate(rule, findings, base_findings, changed_files), nil}
+    else
+      {:error, message} -> {source_failed(rule, message), nil}
+    end
+  end
+
+  defp judge(%Rule{policy: :signal} = rule, head, _run) do
+    case head do
       {:ok, findings} -> {Signal.evaluate(rule, findings), nil}
       {:error, message} -> {source_failed(rule, message), nil}
     end
@@ -240,7 +250,7 @@ defmodule DebtCeiling.Runner do
          do: {:ok, base_findings, run.base.changed_files}
   end
 
-  # HEAD's findings. A configured path that does not exist there fails the rule (a typo or a renamed
+  # HEAD's findings, and the source's notes on them. A configured path that does not exist there fails the rule (a typo or a renamed
   # directory must not count as a fall); the base side may lack a path HEAD added.
   defp head_findings(rule, %Context{} = context) do
     case Files.missing_paths(context.config, rule) do
@@ -290,7 +300,9 @@ defmodule DebtCeiling.Runner do
 
   # Every finding leaves here with a key the policies can count (a non-empty list of strings) and a
   # fingerprint (one the source gave is kept), whatever the policy.
-  defp check_findings({:ok, findings}, source) when is_list(findings) do
+  defp check_findings({:ok, findings}, source), do: check_findings({:ok, findings, []}, source)
+
+  defp check_findings({:ok, findings, notes}, source) when is_list(findings) do
     cond do
       not Enum.all?(findings, &is_struct(&1, Finding)) ->
         {:error, "#{inspect(source)}.findings/2 returned something other than findings"}
@@ -305,8 +317,13 @@ defmodule DebtCeiling.Runner do
          "#{inspect(source)}.findings/2 returned a finding whose line is not a number: " <>
            inspect(bad.line)}
 
+      not (is_list(notes) and not List.improper?(notes) and Enum.all?(notes, &is_binary/1)) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned notes that are not a list of strings: " <>
+           inspect(notes)}
+
       true ->
-        {:ok, Finding.assign_fingerprints(findings)}
+        {:ok, Finding.assign_fingerprints(findings), notes}
     end
   end
 
@@ -315,7 +332,7 @@ defmodule DebtCeiling.Runner do
 
   defp check_findings(other, source) do
     {:error,
-     "#{inspect(source)}.findings/2 returned #{inspect(other)}; expected {:ok, findings} or {:error, message}"}
+     "#{inspect(source)}.findings/2 returned #{inspect(other)}; expected {:ok, findings}, {:ok, findings, notes} or {:error, message}"}
   end
 
   defp key?([_ | _] = key), do: not List.improper?(key) and Enum.all?(key, &is_binary/1)
