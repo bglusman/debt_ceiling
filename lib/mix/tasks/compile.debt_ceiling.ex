@@ -55,8 +55,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
   By default nothing does: the messages are warnings, and `mix debt_ceiling --check` decides in CI. When
   warnings are errors (`mix compile --warnings-as-errors`, or `warnings_as_errors: true` in
-  `elixirc_options`), a new call that raises the ceiling fails the compile if its tag has `strict: true`
-  or `.debt_ceiling.exs` sets `warnings: :compiler`. `mix test --warnings-as-errors` does not pass the
+  `elixirc_options`), a new call that raises the ceiling fails the compile if its tag has `strict: true`,
+  or has no `strict:` of its own and `.debt_ceiling.exs` sets `strict: true`. `mix test --warnings-as-errors` does not pass the
   switch to compilers other than Elixir's; set the option in `elixirc_options` for that.
 
   A missed deadline never fails a compile, whatever `on_due:`, `strict:` and the warning settings are: with

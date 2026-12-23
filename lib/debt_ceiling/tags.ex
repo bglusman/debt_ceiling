@@ -8,7 +8,7 @@ defmodule DebtCeiling.Tags do
 
   Keys: `reason` (required, a string), `instead` (a string naming a module or `Module.fun/arity`;
   a module in `@doc` metadata would create a compile-time dependency), `until` (a `Date`), `strict`
-  (a boolean, default `false`) and `on_due` (`:warn` or `:fail`; without it the config's `deadlines:`
+  (a boolean; without it the config's `strict:` decides, `false` by default) and `on_due` (`:warn` or `:fail`; without it the config's `deadlines:`
   decides, `:warn` by default). Unknown keys, a missing `reason` and an `on_due` without `until` are
   reported. A tag read from docs keeps its problems; in config they are errors.
 
@@ -55,7 +55,7 @@ defmodule DebtCeiling.Tags do
       :instead,
       :until,
       :on_due,
-      strict: false,
+      strict: nil,
       source: :doc,
       file: nil,
       line: nil,
@@ -72,7 +72,7 @@ defmodule DebtCeiling.Tags do
             reason: String.t() | nil,
             instead: String.t() | nil,
             until: Date.t() | nil,
-            strict: boolean(),
+            strict: boolean() | nil,
             on_due: :warn | :fail | nil,
             source: :doc | :moduledoc | :config,
             file: String.t() | nil,
@@ -86,7 +86,7 @@ defmodule DebtCeiling.Tags do
   alias DebtCeiling.{AtomicFile, Calls, ManyFiles}
 
   @keys [:reason, :instead, :until, :strict, :on_due]
-  @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: nil]
+  @defaults [reason: nil, instead: nil, until: nil, strict: nil, on_due: nil]
   @not_keyword "debt tag must be a keyword list"
   @bad_until "until must be a Date"
   @bad_on_due "on_due must be :warn or :fail"
@@ -102,11 +102,17 @@ defmodule DebtCeiling.Tags do
   @config_file ".debt_ceiling.exs"
   @entry_shape "{Module, opts} or {{Module, :fun, arity}, opts}"
 
+  @doc false
+  # Whether a new call of the tag's code may fail a compile: the tag's own `strict:` wins over the config's.
+  @spec strict?(Tag.t(), boolean()) :: boolean()
+  def strict?(%Tag{strict: nil}, config_strict), do: config_strict
+  def strict?(%Tag{strict: strict}, _config_strict), do: strict
+
   @doc """
   Validates a tag's keyword list.
 
   Returns every key, in the order `reason`, `instead`, `until`, `strict`, `on_due`, with the default
-  (nil, and `false` for `strict`) in place of a missing or bad value, and the problems found, each naming
+  (nil) in place of a missing or bad value, and the problems found, each naming
   its key. Never raises.
   """
   @spec parse(term()) :: {keyword(), [String.t()]}

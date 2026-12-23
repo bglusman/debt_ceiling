@@ -545,4 +545,24 @@ defmodule DebtCeiling.ConfigTest do
       end
     end
   end
+
+  describe "strict" do
+    test "is false unless the config says so", %{tmp_dir: dir} do
+      assert {:ok, %Config{strict: false}} = Config.from_keyword([], dir)
+      assert {:ok, %Config{strict: false}} = Config.from_keyword([strict: false], dir)
+      assert {:ok, %Config{strict: true}} = Config.from_keyword([strict: true], dir)
+    end
+
+    test "must be a boolean", %{tmp_dir: dir} do
+      assert Config.from_keyword([strict: :compiler], dir) ==
+               {:error, "strict must be true or false, got: :compiler"}
+    end
+
+    test "the old warnings: key is an unknown key that names strict:", %{tmp_dir: dir} do
+      assert {:error, message} = Config.from_keyword([warnings: :compiler], dir)
+      assert message =~ "unknown key :warnings in config"
+      assert message =~ "strict: true"
+      assert message =~ ":strict"
+    end
+  end
 end

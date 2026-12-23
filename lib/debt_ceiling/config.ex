@@ -26,7 +26,9 @@ defmodule DebtCeiling.Config do
 
   `debt_tags:` tags code the project cannot edit, `[{Module, opts} | {{Module, :fun, arity}, opts}]`,
   with the keys of `@doc debt:` (see `DebtCeiling.Tags`); any problem with an entry is a config error,
-  and `debt_tags` holds the built `DebtCeiling.Tags.Tag`s. `deadlines: [on_due: :warn | :fail]` (default
+  and `debt_tags` holds the built `DebtCeiling.Tags.Tag`s. `strict: true` (default `false`) makes every
+  tag strict, which lets a new call of its code fail a compile that makes warnings errors; a tag's own
+  `strict:` wins. `deadlines: [on_due: :warn | :fail]` (default
   `:warn`) is what a tag whose `until:` date has passed does when the tag does not say: `:fail` fails
   `mix debt_ceiling` while the tag has calls.
   """
@@ -34,7 +36,7 @@ defmodule DebtCeiling.Config do
   alias DebtCeiling.{Files, Packs, Rule, Tags}
 
   @file_name ".debt_ceiling.exs"
-  @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
+  @top_keys [:paths, :exclude, :packs, :strict, :rules, :debt_tags, :deadlines]
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
   # Options a policy reads from the rule, accepted whatever the source declares.
@@ -50,7 +52,7 @@ defmodule DebtCeiling.Config do
     default_paths?: true,
     exclude: [],
     packs: [],
-    warnings: :diagnostics,
+    strict: false,
     rules: [],
     debt_tags: [],
     deadlines: [on_due: :warn],
@@ -63,7 +65,7 @@ defmodule DebtCeiling.Config do
           default_paths?: boolean(),
           exclude: [String.t()],
           packs: [atom()],
-          warnings: :diagnostics | :compiler,
+          strict: boolean(),
           rules: [Rule.t()],
           debt_tags: [Tags.Tag.t()],
           deadlines: [on_due: :warn | :fail],
@@ -100,7 +102,7 @@ defmodule DebtCeiling.Config do
          :ok <- check_inside(exclude, :exclude, "config"),
          :ok <- validate_globs(exclude, "config"),
          {:ok, packs} <- atom_list(keyword, :packs),
-         {:ok, warnings} <- warnings(keyword),
+         {:ok, strict} <- strict(keyword),
          {:ok, rule_specs} <- rule_specs(keyword, packs),
          {:ok, rules} <- rule_specs |> available(opts) |> build_rules(),
          {:ok, debt_tags} <- Tags.from_config(Keyword.get(keyword, :debt_tags, [])),
@@ -112,7 +114,7 @@ defmodule DebtCeiling.Config do
          default_paths?: not Keyword.has_key?(keyword, :paths),
          exclude: exclude,
          packs: packs,
-         warnings: warnings,
+         strict: strict,
          rules: rules,
          debt_tags: debt_tags,
          deadlines: deadlines,
@@ -177,9 +179,19 @@ defmodule DebtCeiling.Config do
       unknown ->
         {:error,
          "unknown key #{Enum.map_join(Enum.uniq(unknown), ", ", &inspect/1)} in #{what}; " <>
-           "known keys: #{Enum.map_join(known, ", ", &inspect/1)}"}
+           "known keys: #{Enum.map_join(known, ", ", &inspect/1)}" <> renamed(unknown, what)}
     end
   end
+
+  # `warnings: :compiler` was only ever about debt tags, and is now one key of them all.
+  defp renamed(unknown, "config") do
+    if :warnings in unknown,
+      do:
+        "; warnings: is now strict: true, which makes every debt tag strict (a tag's own strict: wins)",
+      else: ""
+  end
+
+  defp renamed(_unknown, _what), do: ""
 
   defp default_paths(root) do
     apps =
@@ -249,10 +261,10 @@ defmodule DebtCeiling.Config do
     end)
   end
 
-  defp warnings(keyword) do
-    case Keyword.get(keyword, :warnings, :diagnostics) do
-      w when w in [:diagnostics, :compiler] -> {:ok, w}
-      other -> {:error, "warnings must be :diagnostics or :compiler, got: #{inspect(other)}"}
+  defp strict(keyword) do
+    case Keyword.get(keyword, :strict, false) do
+      strict when is_boolean(strict) -> {:ok, strict}
+      other -> {:error, "strict must be true or false, got: #{inspect(other)}"}
     end
   end
 

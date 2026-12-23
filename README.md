@@ -91,7 +91,7 @@ the count may fall, never rise.
 | `exclude:`                 | `[]`                                            | Entries without glob characters (`*?[{`) are directory prefixes; anything else is a glob matched against the path from the project root. |
 | `rules:`                   | `[]`                                            | The rules, by name.                                                                                                                      |
 | `packs:`                   | `[]`                                            | Planned: no pack ships in 0.1.                                                                                                           |
-| `warnings:`                | `:diagnostics`                                  | `:compiler` lets new calls of tagged code fail a compile (see [Debt tags](#debt-tags)).                                      |
+| `strict:`                  | `false`                                         | `true` makes every debt tag strict: a new call can fail a compile (see [Debt tags](#debt-tags)).                             |
 | `debt_tags:`               | `[]`                                            | Tags for code the project cannot edit (see [Debt tags](#debt-tags)).                                                         |
 | `deadlines:`               | `[on_due: :warn]`                               | `[on_due: :fail]` fails the run for overdue debt tags (see [Deadlines](#deadlines)).                                                     |
 
@@ -450,7 +450,7 @@ debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 20
 
 These are warnings; a compile still succeeds. With `mix compile --warnings-as-errors`, or
 `warnings_as_errors: true` in `elixirc_options`, a new call that raises the ceiling fails it if its tag
-has `strict: true`, or whatever its tag if the config sets `warnings: :compiler`.
+has `strict: true`, or has no `strict:` of its own and the config sets `strict: true`.
 `mix test --warnings-as-errors` does not pass the switch to the compiler, so set the option for the test
 environment if you want that.
 

@@ -374,7 +374,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
     assert name.(config, "0.1.0") == name.(%{config | root: "/b", raw: [x: 1]}, "0.1.0")
     assert name.(config, "0.1.0") != name.(config, "0.1.1")
-    assert name.(config, "0.1.0") != name.(%{config | warnings: :compiler}, "0.1.0")
+    assert name.(config, "0.1.0") != name.(%{config | strict: true}, "0.1.0")
     assert name.(config, "0.1.0") != name.(%{config | deadlines: [on_due: :fail]}, "0.1.0")
     assert name.(config, "0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
   end

@@ -133,7 +133,7 @@ defmodule DebtCeiling.Compiler.Messages do
     {verb, whose} = if count == 1, do: {"fails", "its tag is"}, else: {"fail", "their tags are"}
 
     "debt: #{count(count, "new call")} of tagged code #{verb} this compile: warnings are errors, " <>
-      "and #{whose} strict or .debt_ceiling.exs sets warnings: :compiler" <>
+      "and #{whose} strict (its own strict: true, or strict: true in .debt_ceiling.exs)" <>
       if(umbrella?,
         do:
           "\n  If an app compiled later has just lost calls, run mix compile --no-warnings-as-errors once.",

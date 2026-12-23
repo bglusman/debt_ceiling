@@ -141,7 +141,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       overdue = String.replace(strict(@pricing), "2999-06-30]", "2020-01-31], on_due: :fail")
 
       shop(dir, %{
-        ".debt_ceiling.exs" => "[warnings: :compiler, deadlines: [on_due: :fail]]",
+        ".debt_ceiling.exs" => "[strict: true, deadlines: [on_due: :fail]]",
         "lib/pricing.ex" => overdue,
         "lib/orders.ex" => with_new_call(),
         "lib/cart.ex" => String.replace(@orders, "Orders", "Cart")

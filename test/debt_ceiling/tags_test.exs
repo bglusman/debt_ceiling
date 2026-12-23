@@ -92,7 +92,7 @@ defmodule DebtCeiling.TagsTest do
 
     test "fills defaults: no instead, until or on_due, not strict" do
       assert Tags.parse(reason: "r") ==
-               {[reason: "r", instead: nil, until: nil, strict: false, on_due: nil], []}
+               {[reason: "r", instead: nil, until: nil, strict: nil, on_due: nil], []}
     end
 
     test "key order does not matter" do
@@ -114,7 +114,7 @@ defmodule DebtCeiling.TagsTest do
              [until: nil]},
             {[reason: "r", until: %{~D[2027-01-01] | calendar: Some.Calendar}],
              ["until must be a Date"], [until: nil]},
-            {[reason: "r", strict: "yes"], ["strict must be a boolean"], [strict: false]},
+            {[reason: "r", strict: "yes"], ["strict must be a boolean"], [strict: nil]},
             {[reason: "r", on_due: :error], ["on_due must be :warn or :fail"], [on_due: nil]},
             {[reason: "r", on_due: :warn], ["on_due needs an until"], [on_due: :warn]},
             {[reason: "r", untill: ~D[2027-01-01]], ["unknown key :untill"], [until: nil]},
@@ -134,7 +134,7 @@ defmodule DebtCeiling.TagsTest do
 
     test "a value that is not a keyword list is one problem" do
       for meta <- ["text", :debt, true, nil, %{reason: "r"}, [1, 2], [{:reason, "r"} | :tail]] do
-        assert {[reason: nil, instead: nil, until: nil, strict: false, on_due: nil],
+        assert {[reason: nil, instead: nil, until: nil, strict: nil, on_due: nil],
                 ["debt tag must be a keyword list"]} = Tags.parse(meta)
       end
     end

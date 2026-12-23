@@ -220,7 +220,7 @@ defmodule DebtCeiling.Compiler.MessagesTest do
   test "failed/2 says why the compile fails" do
     assert Messages.failed(1, false) ==
              "debt: 1 new call of tagged code fails this compile: warnings are errors, and its tag is " <>
-               "strict or .debt_ceiling.exs sets warnings: :compiler"
+               "strict (its own strict: true, or strict: true in .debt_ceiling.exs)"
 
     assert Messages.failed(1, true) ==
              Messages.failed(1, false) <>

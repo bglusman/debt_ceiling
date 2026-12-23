@@ -141,7 +141,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert holds =~ "Its ceiling of 3 holds"
 
     :ok = Calls.write(app.calls_dir, record(app, errors: ["boom"]))
-    result = Check.run(app, %{config | warnings: :compiler}, %Manifest{}, true)
+    result = Check.run(app, %{config | strict: true}, %Manifest{}, true)
     assert ["debt: some calls in 1 file are not counted" <> _, new] = texts(result)
 
     assert new =~
@@ -222,7 +222,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
       }
 
       :ok = Baseline.write(one.root, %Baseline{rule: :debt_calls, rows: rows})
-      config = %{config | warnings: :compiler}
+      config = %{config | strict: true}
 
       two = %{
         one
@@ -356,7 +356,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
               {Old, reason: "r", until: ~D[2027-06-30], strict: true, on_due: :fail},
               {{A, :unused, 0}, reason: "r", until: ~D[2027-06-30]}
             ],
-            warnings: :compiler,
+            strict: true,
             deadlines: [on_due: :fail]
           ],
           root
