@@ -22,7 +22,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
         }
 
   @doc false
-  # `own` are the modules of the project itself, as opposed to its dependencies', and `missing` the
+  # `records` are those of the files that call tagged code, `own` the modules of the project itself, as opposed to its dependencies', and `missing` the
   # config's tags on functions that are not there. `glob` is for the
   # files the source reads: the compile may just have generated some.
   @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()} | Build.failure()
@@ -33,9 +33,27 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
          apps = EachApp.map(fn -> app(ctx) end),
          :ok <- check_compiled_here(files, apps),
          :ok <- check_tracer(apps),
-         {:ok, records} <- current_records(apps, ctx.once),
-         {:ok, read} <- tags(ctx.config, apps, records) do
-      {:ok, Map.put(read, :records, Map.values(records))}
+         do: calls_and_tags(ctx, apps, false)
+  end
+
+  # Calls that cannot be read are as good as not recorded, though it shows only here: they too need a forced
+  # compile, unless there was one (`forced?`).
+  defp calls_and_tags(ctx, apps, forced?) do
+    with {:ok, outlines} <- current_outlines(apps, ctx.once),
+         {:ok, read} <- tags(ctx.config, apps, outlines) do
+      {records, unreadable} = Join.calling(outlines, read.tags)
+      stale = Enum.map(unreadable, &{&1, :missing})
+
+      cond do
+        stale == [] ->
+          {:ok, Map.put(read, :records, Map.values(records))}
+
+        forced? ->
+          {:error, stale_message(stale, %{})}
+
+        true ->
+          with :ok <- force(apps, ctx.once, stale), do: calls_and_tags(ctx, apps, true)
+      end
     end
   end
 
@@ -102,27 +120,30 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
 
   # A forced compile that has run does not run again for the run's next rule: what it left is all there
   # is.
-  defp current_records(apps, once) do
-    with {:stale, _records, stale} <- load(apps),
-         :ok <- Once.run(once, {__MODULE__, :force}, fn -> compile_again(apps, stale) end),
-         {:stale, records, stale} <- load(apps) do
-      {:error, stale_message(stale, records)}
+  defp current_outlines(apps, once) do
+    with {:stale, _outlines, stale} <- load(apps),
+         :ok <- force(apps, once, stale),
+         {:stale, outlines, stale} <- load(apps) do
+      {:error, stale_message(stale, outlines)}
     end
   end
 
+  defp force(apps, once, stale),
+    do: Once.run(once, {__MODULE__, :force}, fn -> compile_again(apps, stale) end)
+
   defp load(apps) do
-    {records, stale} =
+    {outlines, stale} =
       for %{app: app, files: files} <- apps, reduce: {%{}, []} do
-        {all_records, all_stale} ->
-          {records, stale} = load_files(app, files)
-          {Map.merge(all_records, records), all_stale ++ stale}
+        {all_outlines, all_stale} ->
+          {outlines, stale} = load_files(app, files, &Calls.outlines/3)
+          {Map.merge(all_outlines, outlines), all_stale ++ stale}
       end
 
-    if stale == [], do: {:ok, records}, else: {:stale, records, stale}
+    if stale == [], do: {:ok, outlines}, else: {:stale, outlines, stale}
   end
 
-  defp load_files(app, files) do
-    load = &Calls.load(app.root, &1, app.calls_dir)
+  defp load_files(app, files, load) do
+    load = &load.(app.root, &1, app.calls_dir)
     {records, stale} = load.(files)
     {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
     # The compile that has just run may still be writing them.
@@ -149,7 +170,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # then shows that the record it wrote is all there will be of this version of the file. All of the app's
   # files are looked at, for the run's other rules. A record that cannot be written stays incomplete.
   defp accept_rescued(app, since) do
-    {records, stale} = load_files(app, App.files(app))
+    {records, stale} = load_files(app, App.files(app), &Calls.load/3)
 
     for {file, :incomplete} <- stale,
         record = records[file],
@@ -157,13 +178,13 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
         do: Calls.write(app.calls_dir, %{record | complete: :rescued})
   end
 
-  defp stale_message(stale, records) do
+  defp stale_message(stale, outlines) do
     case for {file, reason} <- stale, reason != :errors, do: file do
       [] ->
         failed = Enum.map(stale, &elem(&1, 0))
 
         "DebtCeiling.Tracer failed on some calls in #{count(failed)} (#{named(failed)}), so they " <>
-          "cannot be counted: #{hd(records[hd(failed)].errors)}. This is a bug in debt_ceiling: " <>
+          "cannot be counted: #{hd(outlines[hd(failed)].errors)}. This is a bug in debt_ceiling: " <>
           "please report it at https://github.com/bglusman/debt_ceiling/issues."
 
       files ->
@@ -173,13 +194,13 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     end
   end
 
-  defp tags(config, apps, records) do
+  defp tags(config, apps, outlines) do
     files = Map.new(apps, &{&1.app.name, &1.files})
 
     read =
       EachApp.map(fn ->
         app = App.current()
-        called = records |> Map.take(files[app.name]) |> Map.values() |> Calls.called_modules()
+        called = outlines |> Map.take(files[app.name]) |> Map.values() |> Calls.called_modules()
 
         case AppTags.read(app, config.debt_tags, called) do
           {:ok, tags, _late, _messages} ->
