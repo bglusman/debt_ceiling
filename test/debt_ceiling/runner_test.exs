@@ -573,14 +573,14 @@ defmodule DebtCeiling.RunnerTest do
       end
     end
 
-    test "is :review for a reviewed rule and :pass for an advisory one", %{repo: repo} do
+    test "is :review for a reviewed rule and for an advisory one", %{repo: repo} do
       config(repo, rev: [tier: :reviewed], adv: [tier: :advisory])
       stub(repo, %{rev: {:error, "bad"}, adv: {:error, "bad"}})
 
       report = run!(repo, mode: :local)
 
       assert %Outcome{status: :review, error: "bad"} = outcome(report, :rev)
-      assert %Outcome{status: :pass, error: "bad"} = outcome(report, :adv)
+      assert %Outcome{status: :review, error: "bad", violation: false} = outcome(report, :adv)
       assert report.written == []
       assert Report.exit_status(report) == 0
     end
@@ -724,10 +724,10 @@ defmodule DebtCeiling.RunnerTest do
 
         assert %Outcome{status: :fail, error: ^error, total: nil} = outcome(report, :hard)
         # No committed baseline for these two, which --check fails whatever the tier.
-        {rev_status, adv_status} = if mode == :check, do: {:fail, :fail}, else: {:review, :pass}
+        status = if mode == :check, do: :fail, else: :review
 
-        assert %Outcome{status: ^rev_status, error: ^error} = outcome(report, :rev)
-        assert %Outcome{status: ^adv_status, error: ^error} = outcome(report, :adv)
+        assert %Outcome{status: ^status, error: ^error} = outcome(report, :rev)
+        assert %Outcome{status: ^status, error: ^error} = outcome(report, :adv)
         assert %Outcome{status: :fail, error: ^error} = outcome(report, :led)
         assert %Outcome{status: :fail, error: ^error} = outcome(report, :sig)
         assert report.written == []
@@ -1169,7 +1169,7 @@ defmodule DebtCeiling.RunnerTest do
 
       report = run!(repo, mode: :check, base: "main")
 
-      for {rule, status} <- [hard: :fail, rev: :review, adv: :pass] do
+      for {rule, status} <- [hard: :fail, rev: :review, adv: :review] do
         assert %Outcome{status: ^status, error: error} = outcome(report, rule)
 
         assert error =~
@@ -1178,10 +1178,6 @@ defmodule DebtCeiling.RunnerTest do
         assert error =~ "not a file"
         assert outcome(report, rule).violation == false
       end
-
-      # An advisory rule that could not be evaluated passes, with the error set and no violation.
-      assert %Outcome{status: :pass, violation: false, error: error} = outcome(report, :adv)
-      assert is_binary(error)
 
       assert report.notes == []
       assert Report.exit_status(report) == 1
@@ -1429,7 +1425,7 @@ defmodule DebtCeiling.RunnerTest do
 
         report = run!(repo, mode: :check, base: "base-#{:erlang.phash2(broken)}")
 
-        for {rule, status} <- [hard: :fail, rev: :review, adv: :pass] do
+        for {rule, status} <- [hard: :fail, rev: :review, adv: :review] do
           assert %Outcome{status: ^status, error: error, base_total: nil} = outcome(report, rule)
 
           assert error =~

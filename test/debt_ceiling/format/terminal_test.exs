@@ -189,13 +189,6 @@ defmodule DebtCeiling.Format.TerminalTest do
     end
   end
 
-  test "a rule with an error is never ok, whatever its tier" do
-    error = %Outcome{rule: :adv, policy: :ceiling, tier: :advisory, status: :pass, error: "bad"}
-    fine = %Outcome{rule: :a, policy: :ceiling, tier: :hard, status: :pass, total: 0}
-    out = text(report(outcomes: [fine, error]))
-    assert String.ends_with?(out, "\nREVIEW adv: error\n  error: bad\nok a: 0\n")
-  end
-
   test "errors keep their text, on one line" do
     o = %Outcome{
       rule: :debt,

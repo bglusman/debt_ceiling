@@ -430,7 +430,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
     report = run!(repo, base: "main")
 
-    for {rule, status} <- [hard: :fail, rev: :review, adv: :pass] do
+    for {rule, status} <- [hard: :fail, rev: :review, adv: :review] do
       assert %Outcome{status: ^status, error: error} = outcome(report, rule)
 
       assert error ==
@@ -463,7 +463,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
     report = run!(repo, base: "main")
 
-    for {rule, status} <- [hard: :fail, adv: :pass] do
+    for {rule, status} <- [hard: :fail, adv: :review] do
       assert %Outcome{status: ^status, error: error} = outcome(report, rule)
 
       assert error =~
@@ -614,7 +614,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     for opts <- [[], [base: "main"]] do
       report = run!(repo, opts)
 
-      for {rule, status} <- [chard: :fail, cadv: :pass] do
+      for {rule, status} <- [chard: :fail, cadv: :review] do
         assert %Outcome{status: ^status, error: error, findings: []} = outcome(report, rule)
         assert error == "#{rule}: compiled ledger sources are not supported in 0.1.0"
       end

@@ -4,12 +4,14 @@ defmodule DebtCeiling.Outcome do
 
   Read the fields apart: `status` says pass, review or fail (`:fail` is the only status that makes the run
   exit non-zero); `violation` says the policy found debt beyond its limit, whatever status the tier makes
-  of it (an advisory rule's violation, or error, is still a `:pass`); `error` says the rule could not be
-  evaluated (a source error, or a baseline that is unreadable or in conflict). An evaluation failure never sets
-  `violation`, and neither does a `--check` failure that is about the committed file rather than the
-  debt (an uncommitted fall, or no committed baseline). `rose` lists `{key, before, counted}` for each
-  key whose count exceeds its row before: the base branch's row when the total rose against the base
-  branch, otherwise the committed row.
+  of it (an advisory rule's violation is still a `:pass`); `error` says the rule could not be evaluated (a
+  source error, or a baseline that is unreadable or in conflict). An outcome with an error is never a
+  `:pass`: it is `:fail` for a hard rule and `:review` for any other, or `:fail` whatever the tier when the
+  committed baseline is broken or the project does not compile. An evaluation failure never sets
+  `violation`, and neither does a `--check` failure that is about the committed file rather than the debt
+  (an uncommitted fall, or no committed baseline). `rose` lists `{key, before, counted}` for each key whose
+  count exceeds its row before: the base branch's row when the total rose against the base branch,
+  otherwise the committed row.
 
   A ceiling rule with `group_by:` gates each group (each value of that key column) on its own total,
   and `groups` lists every group counted or in either baseline, sorted by name (empty for any other

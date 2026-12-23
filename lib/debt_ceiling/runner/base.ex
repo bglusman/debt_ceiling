@@ -29,7 +29,7 @@ defmodule DebtCeiling.Runner.Base do
   # config or another policy there, or no base baseline when the base config cannot be read);
   # `:missing_baseline` when the base config has the rule as a ceiling (or one it cannot build) but the
   # base side has no baseline for it; or `{:error, message}` when the base baseline cannot be read or
-  # parsed (a violation at the rule's tier).
+  # parsed (an error of the rule).
   @type total :: Baseline.t() | :missing | :missing_baseline | {:error, String.t()}
 
   @spec prepare(String.t(), String.t() | nil) :: {:ok, t() | nil} | {:error, String.t()}
@@ -147,7 +147,7 @@ defmodule DebtCeiling.Runner.Base do
     end
   end
 
-  # Any base baseline that cannot be read or parsed is an error at the rule's tier, never a skipped
+  # Any base baseline that cannot be read or parsed is an error of the rule, never a skipped
   # comparison: a branch could otherwise hide a rise behind a broken (or newer-format) base file.
   defp base_total(root, base, rule) do
     rel = Baseline.relative_path(rule.name)

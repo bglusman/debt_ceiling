@@ -74,9 +74,9 @@ same); an absolute path, or one with a `..` segment, is a config error. Dot file
 are skipped when a directory is walked. An unknown key, in the config or in a rule, is an error naming
 the known ones, and so is a key given twice.
 
-A path you name in `paths:` (top-level or a rule's) that does not exist fails the rule at its tier
-with `configured path <path> does not exist`, so a typo or a renamed directory is never counted as a
-fall to zero. The default paths may be missing.
+A path you name in `paths:` (top-level or a rule's) that does not exist is an error of the rule (see
+[Tiers](#tiers)), `configured path <path> does not exist`, so a typo or a renamed directory is never
+counted as a fall to zero. The default paths may be missing.
 
 ### Rules
 
@@ -228,10 +228,10 @@ task stops with exit status 1 before any rule runs, and writes nothing.
 - `:reviewed` - a violation passes but is listed as `REVIEW` for the reviewer.
 - `:advisory` - a violation is reported only. The default for ledger and signal rules.
 
-A source that fails (an unreadable file, a missing configured path) is a violation at the rule's tier,
-never a count of zero. An advisory rule with such an error is listed as `REVIEW` too, not as `ok`. A project
-that does not compile fails the run whatever the tier. A baseline with merge conflict markers, or one that
-does not parse, fails its rule whatever the tier.
+A source that fails (an unreadable file, a missing configured path) is an error, never a count of zero: a
+failure of a hard rule, and `REVIEW` for any other, advisory ones too. A project that does not compile
+fails the run whatever the tier. A baseline with merge conflict markers, or one that does not parse, fails
+its rule whatever the tier.
 
 ## Commands
 

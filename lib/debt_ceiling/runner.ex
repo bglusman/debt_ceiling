@@ -28,19 +28,20 @@ defmodule DebtCeiling.Runner do
   rule's total. A finding key without the column fails the rule like a failing source.
 
   In `:local` and `:check` modes a baseline with merge conflict markers, or one that does not parse,
-  fails its rule whatever the tier. A source that fails is a violation at the rule's tier, with its
-  message in the outcome's `error`; it is never counted as zero findings, and no baseline is written for
-  it. One that fails as the project does not compile fails the rule whatever its tier.
+  fails its rule whatever the tier. A source that fails is an error, `:fail` for a hard rule and `:review`
+  for any other, with its message in the outcome's `error`; it is never counted as zero findings, and no
+  baseline is written for it. One that fails as the project does not compile fails the rule whatever its
+  tier.
 
   With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
   base side's baseline files whatever state its config is in), and the report lists new, removed and
   changed rules, and rules the base config has but whose base baseline is missing. A base baseline git
-  cannot read is a violation at the rule's tier, like a failing source.
+  cannot read is an error, like a failing source.
 
   With `base:`, ledger rules compare HEAD's findings with the base side's, found by running the same
   source with HEAD's config on a temporary `git worktree` of the base commit under
   `_build/debt_ceiling/worktrees` (removed afterwards) and cached under `_build/debt_ceiling/cache/ledger`. A
-  source that fails there, or a checkout that cannot be made, is a violation at the rule's tier. Ledger
+  source that fails there, or a checkout that cannot be made, is an error too. Ledger
   sources that need compiled code (`needs: :compiled`) are refused, with or without a base.
 
   Options: `mode:` (default `:local`), `base:` (a git ref), `rules:` (names to run; writes apply only to
@@ -360,5 +361,5 @@ defmodule DebtCeiling.Runner do
   end
 
   defp source_failed(rule, message),
-    do: base_outcome(rule, Tier.status(rule.tier, true), message)
+    do: base_outcome(rule, Tier.error_status(rule.tier), message)
 end
