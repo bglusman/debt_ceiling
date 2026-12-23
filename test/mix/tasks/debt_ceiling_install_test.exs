@@ -382,9 +382,7 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
             {umbrella(%{"a" => app("A", ",\n      elixirc_options: [docs: false]"), "b" => b}),
              "apps/a/mix.exs has `docs: false`, and tags are read from the docs"},
             {umbrella(%{"a" => app("A", "", only_test), "b" => b}),
-             "apps/a/mix.exs has debt_ceiling in :test, but the check runs in :dev"},
-            {%{"mix.exs" => mix_exs(",\n      elixirc_options: [docs: Mix.env() == :prod]")},
-             "mix.exs computes `docs:`, and tags are read from the docs"}
+             "apps/a/mix.exs has debt_ceiling in :test, but the check runs in :dev"}
           ] do
         igniter = install(files)
         config = content(igniter, ".debt_ceiling.exs")
@@ -396,7 +394,28 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
         assert {:ok, %{rules: [%{name: :config_reads} | _]}} = Config.from_keyword(keyword, "/no")
 
         assert_has_notice(igniter, fn notice ->
-          notice =~ "`debt_calls`" and notice =~ reason and notice =~ "take the `#` off"
+          notice =~ "`debt_calls`" and notice =~ reason and
+            notice =~ "Take the `#` off when this is solved."
+        end)
+      end
+    end
+
+    test "is commented out when docs: is computed, to turn on where docs are on" do
+      computed = ",\n      elixirc_options: [docs: Mix.env() == :prod]"
+      reason = "mix.exs computes `docs:`, and tags are read from the docs"
+      ci = &String.replace(&1, "only: [:dev, :test]", "only: :ci")
+
+      for {mix_exs, env} <- [{mix_exs(computed), ":dev"}, {ci.(mix_exs(computed)), ":ci"}] do
+        igniter = install(%{"mix.exs" => mix_exs})
+        config = content(igniter, ".debt_ceiling.exs")
+        assert config =~ @off
+        assert config =~ "    #   * #{reason}\n"
+
+        assert config =~
+                 "    # It may fail. Take the `#` off if docs are on in #{env}, where the check runs:\n"
+
+        assert_has_notice(igniter, fn notice ->
+          notice =~ "as it may fail: #{reason}. Take the `#` off if docs are on in #{env}, where"
         end)
       end
     end
@@ -444,6 +463,11 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
 
       assert_has_notice(igniter, &(&1 =~ "Then commit mix.exs, mix.lock, .debt_ceiling/"))
       refute Enum.any?(igniter.notices, &(&1 =~ "Now commit"))
+
+      # As with MIX_ENV=test mix igniter.install.
+      igniter = only(:dev)
+      assert igniter.tasks == []
+      assert_has_notice(igniter, &(&1 =~ "Now run `MIX_ENV=dev mix debt_ceiling`, which writes"))
 
       igniter = only(:test)
       assert_has_task(igniter, "debt_ceiling", [])

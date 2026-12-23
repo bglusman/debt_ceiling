@@ -17,7 +17,7 @@
     #
     #     @doc debt: [reason: "rounds twice"]
 <%= if @no_tags == [] do %>    debt_calls: [source: :debt_tags],<% else %>    #
-    # It would fail every check for now. Take the `#` off when this is solved:
+    # It <%= @no_tags_fails %>. Take the `#` off <%= @no_tags_until %>:
     #
 <%= for reason <- @no_tags do %>    #   * <%= reason %>
 <% end %>    #

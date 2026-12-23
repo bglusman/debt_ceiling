@@ -166,7 +166,7 @@ if Code.ensure_loaded?(Igniter) do
       {igniter, no_tags} = mix_files(igniter, root, apps, dep, envs)
 
       igniter
-      |> config(root, no_tags, env)
+      |> config(root, no_tags, env, envs)
       |> workflow(igniter.args.options[:ci], env)
       |> commit_notice()
     end
@@ -201,9 +201,9 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     # The baselines are written by a `mix` of its own, after the files are: it runs the rules just written.
-    # `no_tags` says why the rule on debt tags would fail: it is commented out then, as a check that fails
-    # from the start is of no use for the other rules either.
-    defp config(igniter, root, no_tags, env) do
+    # `no_tags` says why the rule on debt tags would fail, or (`{:may, reason}`) may: it is commented out
+    # then, as a check that fails from the start is of no use for the other rules either.
+    defp config(igniter, root, no_tags, env, envs) do
       if Igniter.exists?(igniter, @config) do
         Igniter.add_notice(
           igniter,
@@ -211,38 +211,48 @@ if Code.ensure_loaded?(Igniter) do
         )
       else
         {igniter, applications} = applications(igniter, root)
+        {fails, until} = no_tags_until(no_tags, env || :dev)
+        no_tags = for reason <- no_tags, do: with({:may, reason} <- reason, do: reason)
 
         igniter
         |> Igniter.copy_template(template("debt_ceiling.exs.eex"), @config,
           applications: applications,
           no_tags: no_tags,
+          no_tags_fails: fails,
+          no_tags_until: until,
           mix: mix(env)
         )
-        |> count(env)
-        |> no_tags_notice(no_tags)
+        |> count(env, envs)
+        |> no_tags_notice(no_tags, fails, until)
       end
     end
 
+    defp no_tags_until(no_tags, env) do
+      if Enum.all?(no_tags, &match?({:may, _reason}, &1)),
+        do: {"may fail", "if docs are on in #{inspect(env)}, where the check runs"},
+        else: {"would fail", "when this is solved"}
+    end
+
     # Igniter runs a task in the environment it was started in, which may not have the dependency.
-    defp count(igniter, env) do
-      if env in [nil, Mix.env()] do
+    defp count(igniter, env, envs) do
+      if Mix.env() in envs and env in [nil, Mix.env()] do
         Igniter.add_task(igniter, "debt_ceiling")
       else
         Igniter.add_notice(
           igniter,
-          "Now run `#{mix(env)} debt_ceiling`, which writes today's counts to #{@baselines}/: the " <>
-            "dependency is not installed in #{inspect(Mix.env())}, where this ran."
+          "Now run `#{mix(env || :dev)} debt_ceiling`, which writes today's counts to #{@baselines}/. " <>
+            "This ran in #{inspect(Mix.env())}, and the check runs in #{inspect(env || :dev)}."
         )
       end
     end
 
-    defp no_tags_notice(igniter, []), do: igniter
+    defp no_tags_notice(igniter, [], _fails, _until), do: igniter
 
-    defp no_tags_notice(igniter, reasons) do
+    defp no_tags_notice(igniter, reasons, fails, until) do
       Igniter.add_notice(
         igniter,
-        "The rule `debt_calls`, on code tagged as debt, is commented out in #{@config}, as it would " <>
-          "fail: #{Enum.join(reasons, "; ")}. When that is solved, take the `#` off."
+        "The rule `debt_calls`, on code tagged as debt, is commented out in #{@config}, as it " <>
+          "#{fails}: #{Enum.join(reasons, "; ")}. Take the `#` off #{until}."
       )
     end
 
@@ -341,7 +351,7 @@ if Code.ensure_loaded?(Igniter) do
       case MixExs.docs(text) do
         true -> []
         false -> ["#{path} has `docs: false`, and tags are read from the docs"]
-        :computed -> ["#{path} computes `docs:`, and tags are read from the docs"]
+        :computed -> [{:may, "#{path} computes `docs:`, and tags are read from the docs"}]
       end
     end
 
