@@ -67,6 +67,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
       so the first compile can miss its tags: the calls of them are found by the next compile. For the
       same reason a tag in such an app is undecided while its file has changed, and its missing docs are
       only a warning for the app that calls it.
+    * The doc tags of a package are read for the apps that declare it. A call from another app is counted
+      by `mix debt_ceiling` only.
   """
 
   use Mix.Task.Compiler

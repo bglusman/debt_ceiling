@@ -6,7 +6,8 @@ defmodule DebtCeiling.Compiler.Manifest do
   #     and the private definitions tagged in it;
   #   * `missing`: the files that had no call record, with their mtimes;
   #   * `undecided`: the baseline keys of its new calls that apps compiled later decide, each with
-  #     whether warnings were errors for the app (see `DebtCeiling.Compiler.Check`);
+  #     whether warnings were errors for the app and the tag, as a later app may not declare the callee
+  #     (nil when the tag may be gone, see `DebtCeiling.Compiler.Check`);
   #   * `source_paths`: where the app's source is in this environment, relative to the root;
   #   * `vm`: which Erlang VM wrote it, as the undecided calls and the source paths are only for the
   #     apps that the same `mix` command compiles next;
@@ -16,6 +17,7 @@ defmodule DebtCeiling.Compiler.Manifest do
   # reads as empty, and every file then counts as just compiled.
 
   alias DebtCeiling.{AtomicFile, Calls}
+  alias DebtCeiling.Tags.Tag
 
   defstruct files: %{}, missing: %{}, undecided: %{}, source_paths: nil, vm: nil, diagnostics: []
 
@@ -23,7 +25,7 @@ defmodule DebtCeiling.Compiler.Manifest do
   @type t :: %__MODULE__{
           files: %{String.t() => file()},
           missing: %{String.t() => integer() | nil},
-          undecided: %{[String.t()] => boolean()},
+          undecided: %{[String.t()] => {boolean(), Tag.t() | nil}},
           source_paths: [String.t()] | nil,
           vm: integer() | nil,
           diagnostics: [Mix.Task.Compiler.Diagnostic.t()]
@@ -64,8 +66,10 @@ defmodule DebtCeiling.Compiler.Manifest do
   defp file?(%{compiled_at: _, private_tags: tags}), do: is_list(tags)
   defp file?(_other), do: false
 
-  defp undecided?({key, warnings_as_errors?}),
-    do: match?([_ | _], key) and is_boolean(warnings_as_errors?)
+  defp undecided?({[_ | _], {warnings_as_errors?, tag}}),
+    do: is_boolean(warnings_as_errors?) and (tag == nil or is_struct(tag, Tag))
+
+  defp undecided?(_other), do: false
 
   # When this VM started. The pid would not do: in a container each may have the same.
   defp vm, do: :erlang.system_info(:start_time) + :erlang.time_offset()

@@ -15,6 +15,7 @@ defmodule DebtCeiling.Compiler.Check do
 
   alias DebtCeiling.{Baseline, Calls, Config, Join, Rule}
   alias DebtCeiling.Compiler.{App, AppTags, Manifest, Message, Messages, NewCalls, PrivateTags}
+  alias DebtCeiling.Tags.Tag
 
   @type result :: %{
           messages: [Message.t()],
@@ -23,7 +24,7 @@ defmodule DebtCeiling.Compiler.Check do
           compiled?: boolean(),
           files: %{String.t() => Manifest.file()},
           missing: %{String.t() => integer() | nil},
-          undecided: %{[String.t()] => boolean()}
+          undecided: %{[String.t()] => {boolean(), Tag.t() | nil}}
         }
 
   # The debt rule's source, by name: a config without such a rule gets the default name.
@@ -155,8 +156,8 @@ defmodule DebtCeiling.Compiler.Check do
     end
   end
 
-  # The new calls that the umbrella's other apps left undecided in this run of Mix: their keys, and the
-  # records of their files. A file that changed again is left to its own app's next check.
+  # The new calls that the umbrella's other apps left undecided in this run of Mix: their keys, their tags
+  # and the records of their files. A file that changed again is left to its own app's next check.
   defp pending(app) do
     manifests = Map.new(App.other_manifests(app), &{&1, Manifest.read(&1)})
 
@@ -170,7 +171,8 @@ defmodule DebtCeiling.Compiler.Check do
     files = keys |> Map.keys() |> Enum.map(&hd/1) |> Enum.uniq()
     {records, stale} = Calls.load(app.root, files, app.calls_dir)
     changed = for {file, :outdated} <- stale, do: file
-    %{manifests: manifests, keys: keys, records: Map.drop(records, changed)}
+    tags = Join.at_every_arity(for {_key, {_errors?, %Tag{} = tag}} <- keys, do: tag)
+    %{manifests: manifests, keys: keys, tags: tags, records: Map.drop(records, changed)}
   end
 
   # What this check decided is not for the next app to say again.
@@ -241,7 +243,7 @@ defmodule DebtCeiling.Compiler.Check do
   defp judge(%{named: named, pending: pending} = context, tags, committed) do
     others =
       Enum.filter(
-        sites(pending.records, context, tags),
+        sites(pending.records, context, Map.merge(tags, pending.tags)),
         &is_map_key(pending.keys, Join.site_key(&1))
       )
 
@@ -249,7 +251,7 @@ defmodule DebtCeiling.Compiler.Check do
       NewCalls.judge(
         sites(context.records, context, tags) ++ others,
         committed,
-        &project(&1, context, tags)
+        &project(&1, context)
       )
 
     own? = fn site -> is_map_key(context.records, site.file) end
@@ -275,19 +277,27 @@ defmodule DebtCeiling.Compiler.Check do
       failed: Enum.sum(for {%{sites: sites}, true} <- new, do: length(sites)),
       undecided:
         for(
-          %{sites: [site | _]} <- undecided,
+          %{tag: tag, sites: [site | _]} <- undecided,
           own?.(site),
           into: %{},
-          do: {Join.site_key(site), context.warnings_as_errors?}
+          do: {Join.site_key(site), {context.warnings_as_errors?, final_tag(tag, context.late)}}
         )
     }
   end
 
+  # The tag of an app that this one does not declare may be gone once that app is compiled: the app that
+  # decides reads it again, which it can as an app of the umbrella.
+  defp final_tag(tag, late),
+    do: if(is_map_key(late, Join.callee_name(tag.target)), do: nil, else: tag)
+
   # A call that does not certainly raise the ceiling never fails a compile. Whether warnings are errors
   # is for the app of the call: Mix compiles a dependency with `--no-warnings-as-errors`.
   defp fails?(%{tag: tag, sites: [site | _]} = new, context) do
-    Map.get(context.pending.keys, Join.site_key(site), context.warnings_as_errors?) and
-      NewCalls.rise?(new) and (tag.strict or context.config.warnings == :compiler)
+    {warnings_as_errors?, _tag} =
+      Map.get(context.pending.keys, Join.site_key(site), {context.warnings_as_errors?, tag})
+
+    warnings_as_errors? and NewCalls.rise?(new) and
+      (tag.strict or context.config.warnings == :compiler)
   end
 
   defp sites(records, %{rule: rule}, tags) do
@@ -297,7 +307,7 @@ defmodule DebtCeiling.Compiler.Check do
 
   # What is known of the whole project's calls, for new calls of `new_tags`. Other apps' files are read
   # only here, when there is a new call.
-  defp project(new_tags, %{app: app} = context, tags) do
+  defp project(new_tags, %{app: app} = context) do
     others = App.source_files(context.config, context.rule) -- context.files
     late = Map.take(context.late, Enum.map(new_tags, &Join.callee_name(&1.target)))
     files = Enum.uniq(others ++ for({_callee, {file, _name}} <- late, do: file))
@@ -319,7 +329,7 @@ defmodule DebtCeiling.Compiler.Check do
       sites:
         current
         |> Map.merge(Map.drop(context.records, context.outdated))
-        |> sites(context, tags),
+        |> sites(context, Join.at_every_arity(new_tags)),
       waiting: unrecorded_others -- uncompiled,
       uncompiled: uncompiled,
       unsure: context.unsure ++ for({file, :errors} <- stale, file in others, do: file),

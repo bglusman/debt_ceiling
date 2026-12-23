@@ -10,7 +10,10 @@ defmodule DebtCeiling.Compiler.ManifestTest do
     %Manifest{
       files: %{"lib/a.ex" => %{compiled_at: 7, private_tags: [{3, "one/1"}]}},
       missing: %{"lib/b.ex" => 8, "lib/c.ex" => nil},
-      undecided: %{["lib/a.ex", "A.run/0", "Old"] => true},
+      undecided: %{
+        ["lib/a.ex", "A.run/0", "Old"] => {true, %DebtCeiling.Tags.Tag{target: Old}},
+        ["lib/a.ex", "A.run/0", "Late"] => {false, nil}
+      },
       source_paths: ["lib"],
       diagnostics: [
         %Diagnostic{
@@ -54,6 +57,7 @@ defmodule DebtCeiling.Compiler.ManifestTest do
           shaped.(%{manifest() | source_paths: "lib"}),
           shaped.(%{manifest() | undecided: [["lib/a.ex", "A.run/0", "Old"]]}),
           shaped.(%{manifest() | undecided: %{["lib/a.ex"] => nil}}),
+          shaped.(%{manifest() | undecided: %{["lib/a.ex"] => {true, :tag}}}),
           shaped.(%{manifest() | diagnostics: %{}})
         ] do
       File.write!(path, content)
