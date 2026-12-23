@@ -293,8 +293,10 @@ usage error; otherwise 0, whatever the reviewed and advisory rules found.
 mix debt_ceiling.update [--rule NAME]... [--base REF]
 ```
 
-Rewrites the baselines to the current counts, rises included: for a reviewed rule, or a hard one whose
-owner agreed to raise it. It also replaces a baseline that holds merge conflict markers, which is how a
+Rewrites the baselines to the current counts, rises included. A rise is for a rule with `tier: :reviewed`:
+`--base` in CI still refuses a rise of a hard rule, so to land an agreed one set the rule's `tier: :reviewed`
+in the same pull request (the report lists it for the reviewer), and set it back in the next. For one line
+of code, `exempt_marker:` takes it out of the count without a rise. It also replaces a baseline that holds merge conflict markers, which is how a
 conflict in a baseline file is resolved. With `--base`, a rise it wrote is still reported against the base
 side (and fails a hard rule). An overdue debt tag never fails an update.
 

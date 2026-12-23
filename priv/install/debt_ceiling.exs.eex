@@ -2,7 +2,7 @@
 #
 <%= for {command, does} <- [
   {"debt_ceiling", "counts, and lowers the ceilings of what fell"},
-  {"debt_ceiling.update", "accepts a rise, for the reviewer to judge"},
+  {"debt_ceiling.update", "accepts a rise, where a rule is `tier: :reviewed`"},
   {"debt_ceiling.explain RULE", "says what a rule counts"}
 ] do %>#     <%= @mix %> <%= String.pad_trailing(command, 28) %><%= does %>
 <% end %>#

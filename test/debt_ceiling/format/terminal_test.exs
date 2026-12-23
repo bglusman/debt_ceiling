@@ -58,7 +58,8 @@ defmodule DebtCeiling.Format.TerminalTest do
         baseline_total: 3,
         base_total: 2,
         rose: [{["lib/a.ex"], 1, 3}],
-        violation: true
+        violation: true,
+        reasons: [:rise]
       }
     ]
 
@@ -109,6 +110,22 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "debt: 5 (baseline 3, base 2)"
     assert out =~ "lib/a.ex: 1 -> 3"
     assert out =~ "Do not add debt."
+  end
+
+  test "a failed rise says what to do, once, at the end" do
+    out = text(report())
+
+    footer =
+      "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it.\n"
+
+    assert String.ends_with?(out, footer)
+    assert length(String.split(out, "mix help debt_ceiling.update")) == 2
+
+    # Not for a rise that passes (an advisory rule), a fall that was not committed or an update.
+    [debt] = Enum.filter(report().outcomes, &(&1.rule == :debt))
+    refute text(report(outcomes: [%{debt | status: :pass}])) =~ "mix help"
+    refute text(report(outcomes: [%{debt | reasons: [:uncommitted_fall]}])) =~ "mix help"
+    refute text(report(mode: :update)) =~ "mix help"
   end
 
   test "baseline without base omits the base clause" do

@@ -30,8 +30,20 @@ defmodule DebtCeiling.Format.Terminal do
 
     case sections do
       [] -> "No rules were run.\n"
-      lines -> Enum.map(overdue(report, ansi?) ++ lines, &[&1, "\n"])
+      lines -> Enum.map(overdue(report, ansi?) ++ lines ++ rise_hint(report), &[&1, "\n"])
     end
+  end
+
+  # What to do about a rise that fails the run, said once. An update accepts rises, so it has nothing to say.
+  defp rise_hint(%Report{mode: :update}), do: []
+
+  defp rise_hint(%Report{outcomes: outcomes}) do
+    if Enum.any?(outcomes, &(&1.status == :fail and :rise in &1.reasons)),
+      do: [
+        "",
+        "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
+      ],
+      else: []
   end
 
   defp overdue(%Report{overdue: []}, _ansi?), do: []

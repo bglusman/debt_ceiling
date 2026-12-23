@@ -479,7 +479,10 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       for {igniter, prefix} <- [{only(:ci), "MIX_ENV=ci mix"}, {install(), "mix"}] do
         config = content(igniter, ".debt_ceiling.exs")
         assert config =~ ~r/^#     #{prefix} debt_ceiling +counts, /m
-        assert config =~ ~r/^#     #{prefix} debt_ceiling\.update +accepts /m
+
+        assert config =~
+                 ~r/^#     #{prefix} debt_ceiling\.update +accepts a rise, where a rule is `tier: :reviewed`$/m
+
         assert config =~ ~r/^#     #{prefix} debt_ceiling\.explain RULE +says /m
 
         assert_has_notice(igniter, fn notice ->
