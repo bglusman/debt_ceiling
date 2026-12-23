@@ -15,9 +15,9 @@ defmodule DebtCeiling.TracerTest do
 
   defmodule Probe do
     @moduledoc false
-    # A second tracer that reports each file's `:start` and `:stop` (and the process it ran in) to
-    # the test, which shows the order the parallel compiler ran the files in and when all are done.
-    def trace(event, env) when event in [:start, :stop] do
+    # A second tracer that reports each file's `:start`, `:defmodule` and `:stop` (and the process it ran
+    # in) to the test, which shows the order the parallel compiler ran the files in and when all are done.
+    def trace(event, env) when event in [:start, :defmodule, :stop] do
       send(
         :persistent_term.get({__MODULE__, :test}),
         {:probe, event, Path.basename(env.file), self()}
@@ -223,14 +223,15 @@ defmodule DebtCeiling.TracerTest do
 
       events = Process.get(:events)
 
-      # waiting.ex ran in one process and was suspended: slow.ex, which it needs, finished between
-      # its start and its stop. (Which file starts first is up to the scheduler.)
+      # waiting.ex ran in one process and was suspended: the module of slow.ex, which it needs, was not
+      # begun when it started, and it could not stop before that module was there. (Which file starts
+      # first is up to the scheduler, as is which stops first.)
       assert [waiting_pid] = for({:start, "waiting.ex", pid} <- events, do: pid)
       started = Enum.find_index(events, &(&1 == {:start, "waiting.ex", waiting_pid}))
       stopped = Enum.find_index(events, &(&1 == {:stop, "waiting.ex", waiting_pid}))
-      slow_stopped = Enum.find_index(events, &match?({:stop, "slow.ex", _}, &1))
-      assert started < slow_stopped
-      assert slow_stopped < stopped
+      slow_defined = Enum.find_index(events, &match?({:defmodule, "slow.ex", _}, &1))
+      assert started < slow_defined
+      assert slow_defined < stopped
 
       %{"suspend/waiting.ex" => record} = Calls.read_all(ctx.calls)
       line = &line_of(ctx, "suspend/waiting.ex", &1)
