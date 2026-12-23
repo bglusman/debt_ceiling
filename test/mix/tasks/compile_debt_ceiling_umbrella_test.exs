@@ -563,6 +563,46 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     end
   end
 
+  # The known limit of judging by the current records: a file's content does not tell that a macro it
+  # uses has changed.
+  test "a strict call added while a macro of its app stops making a later app's call has a way out",
+       %{
+         tmp_dir: dir
+       } do
+    macro = fn body ->
+      "defmodule Back.Macros do\n  defmacro price(x), do: quote(do: #{body})\nend\n"
+    end
+
+    umbrella(dir, %{
+      "apps/back/lib/pricing.ex" => @strict,
+      "apps/back/lib/macros.ex" => macro.("Back.Pricing.compute(unquote(x), 2)"),
+      "apps/front/lib/orders.ex" => """
+      defmodule Front.Orders do
+        require Back.Macros
+        def total(x), do: Back.Macros.price(x)
+      end
+      """
+    })
+
+    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    assert {0, _, _} = compile(dir, ["--warnings-as-errors"])
+
+    write(dir, %{
+      "apps/back/lib/report.ex" => @report,
+      "apps/back/lib/macros.ex" => macro.("unquote(x)")
+    })
+
+    for args <- [[], ["--force"]] do
+      assert {1, [@raised, failed], _} = compile(dir, ["--warnings-as-errors" | args])
+
+      assert failed =~
+               "\n  If an app compiled later has just lost calls, run mix compile --no-warnings-as-errors once."
+    end
+
+    assert {0, [@raised], _} = compile(dir, ["--no-warnings-as-errors"])
+    assert {0, [@holds], _} = compile(dir, ["--warnings-as-errors"])
+  end
+
   test "missing docs of an app that is not declared fail that app only", %{tmp_dir: dir} do
     files = fn options ->
       %{

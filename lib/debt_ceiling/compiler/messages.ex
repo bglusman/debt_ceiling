@@ -93,12 +93,17 @@ defmodule DebtCeiling.Compiler.Messages do
 
   @doc false
   # The last line of a compile that new calls fail.
-  @spec failed(pos_integer()) :: String.t()
-  def failed(count) do
+  @spec failed(pos_integer(), boolean()) :: String.t()
+  def failed(count, umbrella?) do
     {verb, whose} = if count == 1, do: {"fails", "its tag is"}, else: {"fail", "their tags are"}
 
     "debt: #{count(count, "new call")} of tagged code #{verb} this compile: warnings are errors, " <>
-      "and #{whose} strict or .debt_ceiling.exs sets warnings: :compiler"
+      "and #{whose} strict or .debt_ceiling.exs sets warnings: :compiler" <>
+      if(umbrella?,
+        do:
+          "\n  If an app compiled later has just lost calls, run mix compile --no-warnings-as-errors once.",
+        else: ""
+      )
   end
 
   @doc false

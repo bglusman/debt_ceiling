@@ -176,12 +176,17 @@ defmodule DebtCeiling.Compiler.MessagesTest do
              Message.diagnostics(message, "/project")
   end
 
-  test "failed/1 says why the compile fails" do
-    assert Messages.failed(1) ==
+  test "failed/2 says why the compile fails" do
+    assert Messages.failed(1, false) ==
              "debt: 1 new call of tagged code fails this compile: warnings are errors, and its tag is " <>
                "strict or .debt_ceiling.exs sets warnings: :compiler"
 
-    assert Messages.failed(2) =~ "debt: 2 new calls of tagged code fail this compile: "
+    assert Messages.failed(1, true) ==
+             Messages.failed(1, false) <>
+               "\n  If an app compiled later has just lost calls, run mix compile " <>
+               "--no-warnings-as-errors once."
+
+    assert Messages.failed(2, false) =~ "debt: 2 new calls of tagged code fail this compile: "
   end
 
   test "no_docs/2" do
