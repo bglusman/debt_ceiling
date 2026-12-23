@@ -32,6 +32,15 @@ defmodule DebtCeiling.Sources.Pattern do
       the enclosing module (`__MODULE__.Sub` is that module's child likewise); `__ENV__`, `__DIR__`,
       `__CALLER__` and `__STACKTRACE__` match themselves only.
 
+  `pattern:` is one of these, or a non-empty list of them: a node that several match is one finding
+  (of the most that any of them counts there), and its message, unless the rule gives one, names the
+  patterns that matched it.
+
+  `except:` is a pattern or a list of them too, and a node that one matches is not counted, nor is
+  anything inside it: `use Boundary, deps: [M]` excepted leaves the `M` in `deps:` uncounted too. A
+  node that merely encloses an excepted one is still counted. An `except:` is read as the counted
+  patterns are, so it needs the same care with piped calls and typespecs.
+
   `allowed_in:` lists files (exact paths or globs) where nothing is counted. `exempt_marker:` is a
   comment text: a comment containing it after code on a line exempts that line only; a comment
   containing it alone on its line exempts the next line. Only `.ex` and `.exs` files are read.
@@ -47,6 +56,7 @@ defmodule DebtCeiling.Sources.Pattern do
   @typespecs [:spec, :type, :typep, :opaque, :callback, :macrocallback]
   @special_forms Kernel.SpecialForms.__info__(:macros) |> Keyword.keys() |> Enum.uniq()
   @own_names [:__ENV__, :__DIR__, :__CALLER__, :__STACKTRACE__]
+  @id :__debt_ceiling_id__
 
   @impl true
   def id, do: :pattern
@@ -55,7 +65,7 @@ defmodule DebtCeiling.Sources.Pattern do
   def default_policy, do: :ceiling
 
   @impl true
-  def option_keys, do: [:pattern, :allowed_in, :exempt_marker]
+  def option_keys, do: [:pattern, :except, :allowed_in, :exempt_marker]
 
   # Every match is debt, never a verdict on its own, so there is no signal policy.
   @impl true
@@ -79,24 +89,36 @@ defmodule DebtCeiling.Sources.Pattern do
     Enum.join(
       [
         "Counts each #{Options.describe(opts[:pattern])} in .ex and .exs files, read as Elixir " <>
-          "AST (aliases and imports resolved; nothing is compiled).",
-        "Not counted in: #{OptionChecks.describe_allowed_in(opts)}",
-        "Exempt: #{exempt}"
-      ],
+          "AST (aliases and imports resolved; nothing is compiled)."
+      ] ++
+        except_lines(opts[:except]) ++
+        [
+          "Not counted in: #{OptionChecks.describe_allowed_in(opts)}",
+          "Exempt: #{exempt}"
+        ],
       "\n"
     )
   end
+
+  defp except_lines(nil), do: []
+
+  defp except_lines(except),
+    do: ["Not counted: each #{Options.describe(except)}, or anything inside one."]
 
   @impl true
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts) do
       allowed? = Files.glob_matcher(Keyword.get(opts, :allowed_in, []))
+      patterns = patterns(opts[:pattern])
+      excepts = patterns(Keyword.get(opts, :except, []))
 
       run = %{
         rule: ctx.rule.name,
-        pattern: prepare_pattern(opts[:pattern]),
+        patterns: for(p <- patterns, do: {prepare_pattern(p), Options.describe(p)}),
+        excepts: Enum.map(excepts, &prepare_pattern/1),
+        steps: steps(patterns ++ excepts),
         marker: opts[:exempt_marker],
-        message: opts[:message] || Options.describe(opts[:pattern])
+        message: opts[:message]
       }
 
       ctx.files
@@ -117,34 +139,103 @@ defmodule DebtCeiling.Sources.Pattern do
     end
   end
 
+  # A pattern, or a list of them.
+  defp patterns(patterns) when is_list(patterns), do: patterns
+  defp patterns(pattern), do: [pattern]
+
   defp file_findings(root, file, run) do
     with {:ok, source} <- read(root, file),
          {:ok, ast, comments} <- parse(source, file) do
       exempt = exempt_lines(comments, run.marker)
 
-      ast
-      |> prepare(run.pattern)
-      |> Scope.walk([], fn node, env, acc ->
-        case occurrences(run.pattern, node, env) do
-          0 -> acc
-          n -> List.duplicate({line(node), env.scope}, n) ++ acc
-        end
-      end)
+      {found, excepted} =
+        ast
+        |> prepare(run.steps)
+        |> tag_nodes(run.excepts != [])
+        |> Scope.walk({[], []}, fn node, env, {found, excepted} ->
+          {count(run, node, env, found), except(run, node, env, excepted)}
+        end)
+
+      inside = inside_ids(excepted)
+
+      found
       |> Enum.reverse()
-      |> Enum.reject(fn {line, _scope} -> line in exempt end)
-      |> Enum.map(fn {line, scope} ->
-        Finding.new(
-          rule: run.rule,
-          kind: :pattern,
-          file: file,
-          line: line,
-          scope: scope,
-          message: run.message
-        )
+      |> Enum.reject(fn {id, line, _scope, _n, _text} -> id in inside or line in exempt end)
+      |> Enum.flat_map(fn {_id, line, scope, n, text} ->
+        finding =
+          Finding.new(
+            rule: run.rule,
+            kind: :pattern,
+            file: file,
+            line: line,
+            scope: scope,
+            message: run.message || text
+          )
+
+        List.duplicate(finding, n)
       end)
       |> then(&{:ok, &1})
     end
   end
+
+  # A node that several patterns match is one finding: of the most that any of them counts there, and
+  # named by those that match.
+  defp count(run, node, env, found) do
+    case for(
+           {pattern, text} <- run.patterns,
+           n = occurrences(pattern, node, env),
+           n > 0,
+           do: {n, text}
+         ) do
+      [] ->
+        found
+
+      matched ->
+        {ns, texts} = Enum.unzip(matched)
+        text = texts |> Enum.uniq() |> Enum.join(" and ")
+        [{id(node), line(node), env.scope, Enum.max(ns), text} | found]
+    end
+  end
+
+  defp except(%{excepts: []}, _node, _env, excepted), do: excepted
+
+  defp except(run, node, env, excepted) do
+    if Enum.any?(run.excepts, &(occurrences(&1, node, env) > 0)),
+      do: [node | excepted],
+      else: excepted
+  end
+
+  # The ids of an excepted node and of everything inside it.
+  defp inside_ids(excepted) do
+    Enum.reduce(excepted, MapSet.new(), fn node, ids ->
+      {_node, ids} =
+        Macro.prewalk(node, ids, fn
+          {_form, meta, _args} = inner, ids when is_list(meta) ->
+            {inner, MapSet.put(ids, meta[@id])}
+
+          inner, ids ->
+            {inner, ids}
+        end)
+
+      ids
+    end)
+  end
+
+  # Numbers the nodes, so that what is inside an excepted node can be told from what is not.
+  defp tag_nodes(ast, false), do: ast
+
+  defp tag_nodes(ast, true) do
+    {ast, _count} =
+      Macro.prewalk(ast, 0, fn
+        {form, meta, args}, n when is_list(meta) -> {{form, [{@id, n} | meta], args}, n + 1}
+        node, n -> {node, n}
+      end)
+
+    ast
+  end
+
+  defp id({_form, meta, _args}) when is_list(meta), do: meta[@id]
+  defp id(_node), do: nil
 
   defp read(root, file) do
     case File.read(Path.join(root, file)) do
@@ -189,27 +280,47 @@ defmodule DebtCeiling.Sources.Pattern do
   defp line({_form, meta, _args}) when is_list(meta), do: meta[:line]
   defp line(_node), do: nil
 
-  # Typespecs are dropped for call and struct patterns (`String.t()` in a spec is not a call, nor
-  # `%M{}` in a type a use). For call and match patterns, pipes become ordinary calls (`x |> f` and
-  # `x |> f()` are `f(x)`), and for call patterns captures carry their arity.
-  defp prepare(ast, {:call, mod, names}), do: prepare(ast, {:call, mod, names, nil})
+  # What the tree is prepared for, from the patterns that will read it. A pipe becomes an ordinary call
+  # (`x |> f` and `x |> f()` are `f(x)`) for call and match patterns, and a pattern written with a pipe is
+  # read the same way. Typespecs (`String.t()` in a spec is not a call, nor `%M{}` in a type a use) and
+  # the `/` of a capture are marked, for call and struct patterns to leave out; a capture's call carries
+  # its arity. Nothing is removed from the tree, so a module or a match pattern still sees all of it.
+  defp steps(patterns) do
+    kinds = Enum.map(patterns, &elem(&1, 0))
 
-  defp prepare(ast, {:call, _, _, _}),
-    do: Macro.prewalk(ast, &(&1 |> drop_typespec() |> unpipe() |> capture()))
+    [
+      {:unpipe, Enum.any?(kinds, &(&1 in [:call, :match]))},
+      {:typespec, Enum.any?(kinds, &(&1 in [:call, :struct]))},
+      {:capture, :call in kinds}
+    ]
+    |> Enum.filter(&elem(&1, 1))
+    |> Enum.map(&elem(&1, 0))
+  end
 
-  defp prepare(ast, {:struct, _}), do: Macro.prewalk(ast, &drop_typespec/1)
-  defp prepare(ast, {:match, _}), do: Macro.prewalk(ast, &unpipe/1)
-  defp prepare(ast, _pattern), do: ast
+  defp prepare(ast, []), do: ast
+
+  defp prepare(ast, steps) do
+    Macro.prewalk(ast, fn node -> Enum.reduce(steps, node, &step/2) end)
+  end
+
+  defp step(:unpipe, node), do: unpipe(node)
+  defp step(:typespec, node), do: mark_typespec(node)
+  defp step(:capture, node), do: capture(node)
 
   # A match pattern written with a pipe matches the same calls as one written without.
   defp prepare_pattern({:match, quoted}), do: {:match, Macro.prewalk(quoted, &unpipe/1)}
   defp prepare_pattern(pattern), do: pattern
 
-  defp drop_typespec({:@, meta, [{kind, kind_meta, args}]})
+  defp mark_typespec({:@, meta, [{kind, kind_meta, args}]})
        when kind in @typespecs and is_list(args),
-       do: {:@, meta, [{kind, kind_meta, nil}]}
+       do: {:@, meta, [{kind, kind_meta, Macro.prewalk(args, &not_runtime/1)}]}
 
-  defp drop_typespec(node), do: node
+  defp mark_typespec(node), do: node
+
+  defp not_runtime({form, meta, args}) when is_list(meta),
+    do: {form, [{:not_runtime, true} | meta], args}
+
+  defp not_runtime(node), do: node
 
   defp unpipe({:|>, _, [left, {call, meta, args}]}) when is_list(args) and call != :__aliases__,
     do: {call, meta, [left | args]}
@@ -221,9 +332,14 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp unpipe(node), do: node
 
-  defp capture({:&, _, [{:/, _, [{call, meta, args}, arity]}]})
+  defp capture({:&, m, [{:/, slash_meta, [{call, meta, args}, arity]}]})
        when is_integer(arity) and (args == [] or is_atom(args)),
-       do: {call, [capture_arity: arity] ++ meta, []}
+       do:
+         {:&, m,
+          [
+            {:/, [{:not_runtime, true} | slash_meta],
+             [{call, [capture_arity: arity] ++ meta, []}, arity]}
+          ]}
 
   defp capture(node), do: node
 
@@ -231,12 +347,22 @@ defmodule DebtCeiling.Sources.Pattern do
   # as an atom (`:ets.new(t, o)`, `&:ets.insert/2`) and, for an Elixir module, its atom among a
   # node's arguments (`apply(:"Elixir.My.Mod", :go, [])`), at that node's line. An Erlang module's
   # name is an ordinary atom (`store: :ets`), so only its remote calls count.
-  defp occurrences({:module, mod} = pattern, node, env) do
+  defp occurrences(pattern, node, env) do
+    if elem(pattern, 0) in [:call, :struct] and not_runtime?(node),
+      do: 0,
+      else: occurrences_of(pattern, node, env)
+  end
+
+  # In a typespec, or the `/` of a capture.
+  defp not_runtime?({_form, meta, _args}) when is_list(meta), do: meta[:not_runtime] == true
+  defp not_runtime?(_node), do: false
+
+  defp occurrences_of({:module, mod} = pattern, node, env) do
     bare = if elixir_module?(mod), do: bare_atoms(mod, node), else: call_target(mod, node)
     if(matches?(pattern, node, env), do: 1, else: 0) + bare
   end
 
-  defp occurrences(pattern, node, env), do: if(matches?(pattern, node, env), do: 1, else: 0)
+  defp occurrences_of(pattern, node, env), do: if(matches?(pattern, node, env), do: 1, else: 0)
 
   defp elixir_module?(mod), do: String.starts_with?(Atom.to_string(mod), "Elixir.")
 

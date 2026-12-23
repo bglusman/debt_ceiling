@@ -35,7 +35,7 @@ defmodule DebtCeiling.Sources.PatternTest do
     test "id, default policy and option keys" do
       assert Pattern.id() == :pattern
       assert Pattern.default_policy() == :ceiling
-      assert Pattern.option_keys() == [:pattern, :allowed_in, :exempt_marker]
+      assert Pattern.option_keys() == [:pattern, :except, :allowed_in, :exempt_marker]
     end
 
     test "explain/1 says what the rule counts, where it is allowed and what exempts it" do

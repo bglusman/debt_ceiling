@@ -218,7 +218,9 @@ uncommitted fall, a missing baseline, an error, or an overdue tag. Adding it or 
    ```
 
    Pattern forms: remote call (module and function names, any arity or a given arity), module reference,
-   struct use, module attribute, and `match:` with a quoted pattern. `exempt_marker` sanctions an occurrence
+   struct use, module attribute, and `match:` with a quoted pattern; `pattern:` may also be a list of these
+   (a node several match is one finding), and `except:` leaves out the nodes it matches and what is inside
+   them. `exempt_marker` sanctions an occurrence
    whose line, or the line above, carries the comment. A separate `source: :regex` rule counts a regular
    expression in files matching a glob, for text the AST cannot see (an object name in a SQL string). Both
    are needed for success criterion 1.

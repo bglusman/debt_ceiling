@@ -169,6 +169,11 @@ compiled, and aliases and imports are resolved.
       pattern: {:match, quote(do: Process.put(_, _))},
       exempt_marker: "debt_ceiling:ok",
       message: "Keep state in a process, not the process dictionary."
+    ],
+    # Several patterns in one rule, and what is not counted.
+    config_reads_elsewhere: [
+      pattern: [{:call, Application, [:get_env, :fetch_env]}, {:call, System, :get_env}],
+      except: {:match, quote(do: Application.get_env(_, __MODULE__))}
     ]
   ]
 ]
@@ -176,7 +181,15 @@ compiled, and aliases and imports are resolved.
 
 Options:
 
-- `pattern:` (required) - one of the forms above.
+- `pattern:` (required) - one of the forms above, or a non-empty list of them. A node that two of them
+  match is one finding, and a finding's message, unless the rule has `message:`, names the pattern or
+  patterns that matched it. `mix debt_ceiling.explain` lists them all.
+- `except:` - a pattern (or a list of them) that is not counted: a node it matches is left out, and so is
+  everything inside that node. `Application.get_env(_, __MODULE__)` excepted from a rule on
+  `Application.get_env/2` leaves a module's own key alone, and `use Boundary, ...` excepted from a rule on
+  `{:module, M}` leaves the `deps: [M]` inside it. A node that only encloses an excepted one is still
+  counted. Adding or widening an `except:` changes the rule, so `--base` lists it as changed, as it does
+  an `allowed_in:`.
 - `allowed_in:` - files (exact paths or globs) where nothing is counted, such as the one module allowed to
   read config.
 - `exempt_marker:` - a comment text. A comment containing it after code exempts that line; a comment line

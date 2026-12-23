@@ -7,6 +7,11 @@
   `__MODULE__` and an alias that expands to the enclosing module; `__ENV__`, `__DIR__`, `__CALLER__` and
   `__STACKTRACE__` match themselves only, and `__MODULE__.Sub` in a pattern matches the module's child.
   Counts of a rule that has one of these in its pattern can fall: run `mix debt_ceiling.update`.
+- A pattern rule's `pattern:` can be a non-empty list of patterns: a node that two of them match is one
+  finding, and its message names the pattern that matched. `except:` (a pattern or a list) leaves out
+  the nodes it matches and everything inside them (`Application.get_env(_, __MODULE__)`, or `use Boundary,
+  ...` and the modules in its `deps:`). `--base` lists a rule whose `pattern:` or `except:` changed as
+  changed.
 - In a match pattern a map matches as in Elixir (`%{}` any map, `%{a: _}` a map with that key; it was
   an exact comparison, so `%{}` matched only an empty map), and a last `...` stands for the rest of a list
   of arguments (it matched nothing before). `...` anywhere else is a config error.

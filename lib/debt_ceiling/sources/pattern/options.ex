@@ -11,13 +11,15 @@ defmodule DebtCeiling.Sources.Pattern.Options do
            "where quoted is a call or operator node such as quote(do: Process.put(_, _))"
 
   @doc """
-  Checks `pattern` (required), `allowed_in` (a list of valid globs), `exempt_marker` and `message`
-  (non-empty strings), and returns the options unchanged.
+  Checks `pattern` (required) and `except`, each a valid pattern or a non-empty list of them,
+  `allowed_in` (a list of valid globs), `exempt_marker` and `message` (non-empty strings), and returns
+  the options unchanged.
   """
   @spec validate(keyword()) :: {:ok, keyword()} | {:error, String.t()}
   def validate(opts) do
     with {:ok, pattern} <- fetch_pattern(opts),
-         :ok <- check_pattern(pattern),
+         :ok <- check_patterns(:pattern, pattern),
+         :ok <- check_except(opts),
          :ok <- OptionChecks.check_allowed_in(opts),
          :ok <- OptionChecks.check_string(opts, :exempt_marker),
          :ok <- OptionChecks.check_string(opts, :message) do
@@ -31,7 +33,8 @@ defmodule DebtCeiling.Sources.Pattern.Options do
       iex> DebtCeiling.Sources.Pattern.Options.describe({:call, Application, [:get_env, :fetch_env]})
       "call to Application.get_env, Application.fetch_env"
   """
-  @spec describe(tuple()) :: String.t()
+  @spec describe(tuple() | [tuple()]) :: String.t()
+  def describe(patterns) when is_list(patterns), do: Enum.map_join(patterns, ", or ", &describe/1)
   def describe({:call, mod, names}), do: describe({:call, mod, names, nil})
 
   def describe({:call, mod, names, arity}) do
@@ -52,18 +55,40 @@ defmodule DebtCeiling.Sources.Pattern.Options do
     end
   end
 
-  defp check_pattern(pattern) do
+  defp check_except(opts) do
+    case Keyword.fetch(opts, :except) do
+      :error -> :ok
+      {:ok, except} -> check_patterns(:except, except)
+    end
+  end
+
+  # A pattern, or a non-empty list of them.
+  defp check_patterns(key, []),
+    do: {:error, "#{key} must not be empty: give a pattern, or a list of at least one"}
+
+  defp check_patterns(key, patterns) when is_list(patterns) do
+    Enum.find_value(patterns, :ok, fn pattern ->
+      case check_pattern(key, pattern) do
+        :ok -> nil
+        error -> error
+      end
+    end)
+  end
+
+  defp check_patterns(key, pattern), do: check_pattern(key, pattern)
+
+  defp check_pattern(key, pattern) do
     cond do
       valid_pattern?(pattern) ->
         :ok
 
       match?({:match, _}, pattern) and misplaced_dots?(elem(pattern, 1)) ->
         {:error,
-         "pattern #{inspect(pattern)} is not valid; ... stands for the rest of a list of " <>
+         "#{key} #{inspect(pattern)} is not valid; ... stands for the rest of a list of " <>
            "arguments, so it may only be the last one"}
 
       true ->
-        {:error, "pattern #{inspect(pattern)} is not valid; expected #{@forms}"}
+        {:error, "#{key} #{inspect(pattern)} is not valid; expected #{@forms}"}
     end
   end
 
