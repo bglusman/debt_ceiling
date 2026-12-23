@@ -29,6 +29,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
   """
 
   @callee "Back.Pricing.compute/2"
+  @remedy " If it stays undecided, add the :debt_ceiling compiler and the tracer to that app."
   @tag_row ["apps/back/lib/pricing.ex", "(tag)", @callee]
   @front_row ["apps/front/lib/orders.ex", "Front.Orders.total/1", @callee]
 
@@ -103,7 +104,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
 
     undecided =
       new <>
-        "Whether this raises its ceiling of 2 is not decided until apps/front/lib/orders.ex compiles."
+        "Whether this raises its ceiling of 2 is not decided until apps/front/lib/orders.ex compiles." <>
+        @remedy
 
     raised = new <> "This raises its ceiling 2 -> 3."
 
@@ -117,7 +119,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     @new "debt: Back.Report.total/1 now calls #{@callee} (v1).\n  "
     @undecided @new <>
                  "Whether this raises its ceiling of 2 is not decided until " <>
-                 "apps/front/lib/orders.ex compiles."
+                 "apps/front/lib/orders.ex compiles." <> @remedy
     @raised @new <> "This raises its ceiling 2 -> 3."
     @holds @new <>
              "Its ceiling of 2 holds; run mix debt_ceiling to update " <>
@@ -342,7 +344,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
 
       undecided =
         @old_new <>
-          "Whether this raises its ceiling of 1 is not decided until apps/vault/lib/old.ex compiles."
+          "Whether this raises its ceiling of 1 is not decided until apps/vault/lib/old.ex compiles." <>
+          @remedy
 
       assert {0, [^undecided], _} = compile(dir, ["--warnings-as-errors"])
       assert {0, [], _} = compile(dir, ["--warnings-as-errors"])
@@ -363,7 +366,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
 
       undecided =
         @old_new <>
-          "Whether this raises its ceiling of 1 is not decided until vault compiles."
+          "Whether this raises its ceiling of 1 is not decided until vault compiles." <> @remedy
 
       assert {0, [^undecided], _} = compile(dir, ["--warnings-as-errors"])
       assert {0, [], _} = compile(dir, ["--warnings-as-errors"])
