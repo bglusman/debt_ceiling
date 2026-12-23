@@ -2,32 +2,48 @@ defmodule DebtCeiling.Calls.Shape do
   @moduledoc false
   # Checks that a term read from a record file has the shape `DebtCeiling.Calls` documents.
 
-  @record_keys Enum.sort([:file, :sha256, :version, :compiled_at, :complete, :calls, :errors])
-  @call_keys Enum.sort([:caller, :callee, :line, :kind, :via_macro])
+  @outline_keys [:callees, :calls, :compiled_at, :complete, :errors, :file, :sha256, :version]
+  @record_keys @outline_keys -- [:callees]
 
   @doc false
   @spec record?(term()) :: boolean()
-  def record?(%{} = record) do
-    Enum.sort(Map.keys(record)) == @record_keys and is_binary(record.file) and
-      is_binary(record.sha256) and is_binary(record.version) and is_integer(record.compiled_at) and
-      record.complete in [true, false, :rescued] and
-      list_of?(record.errors, &is_binary/1) and list_of?(record.calls, &call?/1)
+  def record?(term), do: fields?(term, @record_keys) and list_of?(term.calls, &call?/1)
+
+  @doc false
+  # The packed calls are looked at when they are unpacked.
+  @spec outline?(term()) :: boolean()
+  def outline?(term) do
+    fields?(term, @outline_keys) and is_binary(term.calls) and list_of?(term.callees, &callee?/1)
   end
 
-  def record?(_term), do: false
+  defp fields?(%{} = term, keys) do
+    Enum.sort(Map.keys(term)) == keys and is_binary(term.file) and is_binary(term.sha256) and
+      is_binary(term.version) and is_integer(term.compiled_at) and
+      term.complete in [true, false, :rescued] and list_of?(term.errors, &is_binary/1)
+  end
+
+  defp fields?(_term, _keys), do: false
 
   defp list_of?(list, check),
     do: is_list(list) and not List.improper?(list) and Enum.all?(list, check)
 
-  defp call?(%{at: at} = call), do: at?(at) and call?(Map.delete(call, :at))
+  # There are hundreds of thousands of calls, so no list is built for each.
+  defp call?(%{at: at} = call) when map_size(call) == 6, do: at?(at) and call_fields?(call)
+  defp call?(call) when map_size(call) == 5, do: call_fields?(call)
+  defp call?(_call), do: false
 
-  defp call?(%{} = call) do
-    Enum.sort(Map.keys(call)) == @call_keys and caller?(call.caller) and callee?(call.callee) and
-      is_integer(call.line) and call.line >= 0 and is_atom(call.kind) and
-      is_boolean(call.via_macro)
+  defp call_fields?(%{
+         caller: caller,
+         callee: callee,
+         line: line,
+         kind: kind,
+         via_macro: via_macro
+       }) do
+    is_integer(line) and line >= 0 and is_atom(kind) and is_boolean(via_macro) and
+      caller?(caller) and callee?(callee)
   end
 
-  defp call?(_call), do: false
+  defp call_fields?(_call), do: false
 
   defp at?({file, line}), do: is_binary(file) and is_integer(line) and line >= 0
   defp at?(_at), do: false

@@ -2,7 +2,7 @@ defmodule DebtCeiling.Compiler.AppTags do
   @moduledoc false
   # Reads the debt tags an app's calls can be calls of.
 
-  alias DebtCeiling.{Baseline, Calls, Join, Tags}
+  alias DebtCeiling.{Baseline, Join, Tags}
   alias DebtCeiling.Compiler.{App, Message, Messages}
   alias DebtCeiling.Tags.Tag
 
@@ -18,12 +18,12 @@ defmodule DebtCeiling.Compiler.AppTags do
   # their tags would read as none, and their calls as zero. Those of an undeclared app are a warning, as
   # an error would stop the compile that brings the docs. `unread` are the packages' modules, called or
   # tagged by the config, whose docs are missing without being an error, each with its package.
-  @spec read(App.t(), [Tag.t()], [Calls.t()], [String.t()]) ::
+  @spec read(App.t(), [Tag.t()], [module()], [String.t()]) ::
           {:ok, %{tags: Join.tags(), unread: [{module(), String.t()}]}}
           | {:error, [Message.t(), ...]}
-  def read(app, config_tags, records, baseline_tags) do
+  def read(app, config_tags, called, baseline_tags) do
     with {:ok, %{no_docs: no_docs} = read} <-
-           read_docs(app, config_tags, records, baseline_tags) do
+           read_docs(app, config_tags, called, baseline_tags) do
       case no_docs |> Enum.map(&elem(&1, 1)) |> Enum.split_with(&(&1.severity == :error)) do
         {[], _warnings} -> {:ok, Map.take(read, [:tags, :unread])}
         {errors, warnings} -> {:error, errors ++ warnings}
@@ -32,42 +32,38 @@ defmodule DebtCeiling.Compiler.AppTags do
   end
 
   @doc false
-  # The doc tags, by name, that a rule's committed baseline has.
-  @spec baseline_tags(Path.t(), atom()) :: [String.t()]
-  def baseline_tags(root, rule) do
-    case Baseline.read(root, rule) do
-      {:ok, %Baseline{rows: rows}} ->
-        for {[file, _, callee] = key, _count} <- rows,
-            Join.tag_key?(key),
-            file != @config,
-            do: callee
-
-      _ ->
-        []
-    end
+  # The doc tags, by name, that a committed baseline has, from what `Baseline.read/2` gave.
+  @spec baseline_tags({:ok, Baseline.t()} | :missing | {:error, term()}) :: [String.t()]
+  def baseline_tags({:ok, %Baseline{rows: rows}}) do
+    for {[file, _, callee] = key, _count} <- rows,
+        Join.tag_key?(key),
+        file != @config,
+        do: callee
   end
 
+  def baseline_tags(_no_baseline), do: []
+
   @doc false
-  # The tags in force: the doc tags of the app's modules and of the other modules that `records` call,
-  # and the config's; with the messages about the doc tags, those about missing docs apart.
+  # The tags in force: the doc tags of the app's modules and of the other modules that the app calls
+  # (`called`), and the config's; with the messages about the doc tags, those about missing docs apart.
   #
   # Most packages without docs have no tags either: one is only named when `baseline_tags` has a tag of
   # a module that is called.
   #
   # Also returned, by callee: the tags read from an umbrella app that this one does not declare, each with
   # its file and what to call that in a message. Such an app may be compiled later, so the tag may be gone.
-  @spec read_all(App.t(), [Tag.t()], [Calls.t()], [String.t()]) ::
+  @spec read_all(App.t(), [Tag.t()], [module()], [String.t()]) ::
           {:ok, Join.tags(), %{String.t() => {String.t(), String.t()}}, [no_docs()],
            [Message.t()]}
           | {:error, [Message.t(), ...]}
-  def read_all(app, config_tags, records, baseline_tags) do
-    with {:ok, read} <- read_docs(app, config_tags, records, baseline_tags),
+  def read_all(app, config_tags, called, baseline_tags) do
+    with {:ok, read} <- read_docs(app, config_tags, called, baseline_tags),
          do: {:ok, read.tags, read.late, read.no_docs, read.messages}
   end
 
-  defp read_docs(app, config_tags, records, baseline_tags) do
+  defp read_docs(app, config_tags, called, baseline_tags) do
     own = App.modules(app)
-    named = callee_modules(records) ++ Enum.map(config_tags, &module(&1.target))
+    named = called ++ Enum.map(config_tags, &module(&1.target))
     deps = app |> App.dep_modules(named -- Enum.map(own, &elem(&1, 0))) |> one_each()
     beams = own ++ Enum.map(deps, fn {module, beam, _dep} -> {module, beam} end)
 
@@ -76,7 +72,7 @@ defmodule DebtCeiling.Compiler.AppTags do
          {:ok, tags} <- Join.tags(index, config_tags) do
       undeclared = App.undeclared(app)
       missing = MapSet.new(index.no_docs)
-      expected = Enum.reject(baseline_tags, &covered?(&1, config_tags))
+      expected = fn -> Enum.reject(baseline_tags, &covered?(&1, config_tags)) end
       no_docs = no_docs(app, own, deps, undeclared, missing) ++ lost(app, deps, missing, expected)
       late = late(app, tags, for({module, _, dep} <- deps, dep in undeclared, do: {module, dep}))
 
@@ -127,12 +123,6 @@ defmodule DebtCeiling.Compiler.AppTags do
     end
   end
 
-  defp callee_modules(records) do
-    for %{calls: calls} <- records, %{callee: callee} <- calls, uniq: true do
-      elem(callee, 0)
-    end
-  end
-
   # The app itself comes first.
   defp no_docs(app, own, deps, undeclared, no_docs) do
     own = for {module, _beam} <- own, elixir?(module), do: module
@@ -179,12 +169,20 @@ defmodule DebtCeiling.Compiler.AppTags do
   defp lost(app, deps, no_docs, expected) do
     siblings = App.siblings(app)
 
-    deps
-    |> Enum.filter(fn {module, _beam, dep} ->
-      dep not in siblings and module in no_docs and Enum.any?(expected, &of?(&1, module))
-    end)
-    |> Enum.group_by(&elem(&1, 2), &elem(&1, 0))
-    |> Enum.map(fn {dep, modules} -> {dep, Messages.no_package_docs(dep, modules)} end)
+    case for {module, _, dep} <- deps,
+             dep not in siblings and module in no_docs,
+             do: {module, dep} do
+      [] ->
+        []
+
+      unread ->
+        expected = expected.()
+
+        unread
+        |> Enum.filter(fn {module, _dep} -> Enum.any?(expected, &of?(&1, module)) end)
+        |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+        |> Enum.map(fn {dep, modules} -> {dep, Messages.no_package_docs(dep, modules)} end)
+    end
   end
 
   # Whether a tag's name is the module's or one of its functions', not that of a module nested in it.

@@ -7,7 +7,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # The files, the tags and the records of each app come from the compiler's own modules (`Compiler.App`,
   # `Compiler.AppTags`, `Calls`), so that both count the same calls.
 
-  alias DebtCeiling.{Build, Calls, Context, Files, Join, Words}
+  alias DebtCeiling.{Baseline, Build, Calls, Context, Files, Join, Words}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags}
   alias DebtCeiling.Runner.Once
@@ -125,10 +125,11 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   end
 
   defp load_files(app, files) do
-    {records, stale} = Calls.load(app.root, files, app.calls_dir)
+    load = &Calls.load(app.root, &1, app.calls_dir)
+    {records, stale} = load.(files)
     {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
     # The compile that has just run may still be writing them.
-    {late, still} = Calls.await(app.root, Enum.map(missing, &elem(&1, 0)), app.calls_dir)
+    {late, still} = Calls.await(Enum.map(missing, &elem(&1, 0)), load)
     {Map.merge(records, late), other ++ still}
   end
 
@@ -178,14 +179,14 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # A tag that cannot be read is an error: it would pass for one that was removed, and lower the baseline.
   defp tags(%{config: config} = ctx, apps, records) do
     files = Map.new(apps, &{&1.app.name, &1.files})
-    baseline_tags = AppTags.baseline_tags(ctx.root, ctx.rule.name)
+    baseline_tags = ctx.root |> Baseline.read(ctx.rule.name) |> AppTags.baseline_tags()
 
     read =
       EachApp.map(fn ->
         app = App.current()
-        calling = records |> Map.take(files[app.name]) |> Map.values()
+        called = records |> Map.take(files[app.name]) |> Map.values() |> Calls.called_modules()
 
-        case AppTags.read(app, config.debt_tags, calling, baseline_tags) do
+        case AppTags.read(app, config.debt_tags, called, baseline_tags) do
           {:ok, %{tags: tags, unread: unread}} ->
             own = Enum.map(App.modules(app), &elem(&1, 0))
             others = ConfigTags.other_arities(app, config.debt_tags, unread)

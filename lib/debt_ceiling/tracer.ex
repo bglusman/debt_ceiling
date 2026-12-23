@@ -42,10 +42,11 @@ defmodule DebtCeiling.Tracer do
   project it records nothing.
   """
 
-  alias DebtCeiling.Calls
+  alias DebtCeiling.{Calls, ManyFiles}
   alias DebtCeiling.Calls.Paths
 
   @call_events [:remote_function, :imported_function, :remote_macro, :imported_macro]
+  @imported_events [:imported_function, :imported_macro]
   @max_errors 10
 
   # The process dictionary holds a stack with one state per file this process is compiling, the
@@ -119,7 +120,7 @@ defmodule DebtCeiling.Tracer do
          {:ok, rel} <- Paths.relative(file, root),
          _ = File.rm(Calls.record_path(dir, rel)),
          shared = after_compile(root, dir, rel),
-         {:ok, content} <- File.read(file) do
+         {:ok, content} <- ManyFiles.read(file) do
       %{
         shared: shared,
         file: file,
@@ -138,9 +139,11 @@ defmodule DebtCeiling.Tracer do
   end
 
   # What the callback of a file and its `:stop` event tell each other, in an `:atomics`: the result of the
-  # compile (`result/1`), and 1 once the event is over.
+  # compile (`result/1`), 1 once the event is over, and 1 before that if the record is not complete. Almost
+  # every record is, so that the callbacks, which run one after the other, need not read them all again.
   @result 1
   @stopped 2
+  @incomplete 3
 
   # For how long the callbacks of a compile wait, in all.
   @wait_ms 1_000
@@ -155,7 +158,7 @@ defmodule DebtCeiling.Tracer do
   # where a record that comes later still finds it: whichever comes last, the callback or the record,
   # settles it.
   defp after_compile(root, dir, rel) do
-    shared = :atomics.new(2, [])
+    shared = :atomics.new(3, [])
     compiler = self()
     started_at = System.monotonic_time()
 
@@ -225,7 +228,7 @@ defmodule DebtCeiling.Tracer do
   defp started do
     times =
       for manifest <- Mix.Tasks.Compile.Elixir.manifests(),
-          {:ok, %File.Stat{mtime: mtime}} <- [File.stat(manifest, time: :posix)],
+          {:ok, %File.Stat{mtime: mtime}} <- [ManyFiles.stat(manifest)],
           do: mtime
 
     Enum.max(times, fn -> @not_known end)
@@ -245,7 +248,8 @@ defmodule DebtCeiling.Tracer do
         Calls.delete(dir, [rel])
 
       started ->
-        with {%{^rel => record}, [{^rel, :incomplete}]} <- Calls.load(root, [rel], dir),
+        with 1 <- :atomics.get(shared, @incomplete),
+             {%{^rel => record}, [{^rel, :incomplete}]} <- Calls.load(root, [rel], dir),
              true <- System.convert_time_unit(record.compiled_at, :native, :second) >= started,
              do: Calls.write(dir, %{record | complete: :rescued})
     end
@@ -284,6 +288,8 @@ defmodule DebtCeiling.Tracer do
   # failure outside any module (a `raise` at the top level, after complete modules) is not visible
   # here, but it fails the compile (`settle/4`).
   defp write(state) do
+    if state.open != 0, do: :atomics.put(state.shared, @incomplete, 1)
+
     Calls.write(state.dir, %{
       file: state.rel,
       sha256: state.sha256,
@@ -345,24 +351,39 @@ defmodule DebtCeiling.Tracer do
   # Elixir may report one call site as both an imported and a remote event (1.17 does). Events of
   # one site (caller, callee, line, column and location) are split into the imported and the remote
   # ones and the larger group kept, so the pair counts once while a macro expanding into one call
-  # twice keeps both.
+  # twice keeps both. Most sites have no imported event, and are not grouped.
   defp calls(events) do
-    events
-    |> Enum.group_by(&{&1.caller, &1.callee, &1.line, &1.column, &1.at, family(&1.kind)})
-    |> Enum.flat_map(fn {_site, site_events} ->
-      {imported, remote} = Enum.split_with(site_events, &(&1.kind in imported_events()))
-      if length(remote) > length(imported), do: remote, else: imported
-    end)
+    {imported, remote} = Enum.split_with(events, &(&1.kind in @imported_events))
+    imported_sites = MapSet.new(imported, &site/1)
+
+    {twice, once} =
+      if imported == [],
+        do: {[], remote},
+        else: Enum.split_with(remote, &(site(&1) in imported_sites))
+
+    (once ++ larger_groups(imported, twice))
     |> Enum.sort_by(&{&1.line, &1.index})
     |> Enum.map(&call/1)
   end
 
-  defp call(%{at: nil} = event),
-    do: Map.take(event, [:caller, :callee, :line, :kind, :via_macro])
+  defp larger_groups(imported, remote) do
+    remote = Enum.group_by(remote, &site/1)
 
-  defp call(event), do: Map.take(event, [:caller, :callee, :line, :kind, :via_macro, :at])
+    imported
+    |> Enum.group_by(&site/1)
+    |> Enum.flat_map(fn {site, imported} ->
+      remote = Map.get(remote, site, [])
+      if length(remote) > length(imported), do: remote, else: imported
+    end)
+  end
 
-  defp imported_events, do: [:imported_function, :imported_macro]
+  defp site(event),
+    do: {event.caller, event.callee, event.line, event.column, event.at, family(event.kind)}
+
+  defp call(%{caller: caller, callee: callee, line: line, kind: kind, via_macro: macro?, at: at}) do
+    call = %{caller: caller, callee: callee, line: line, kind: kind, via_macro: macro?}
+    if at, do: Map.put(call, :at, at), else: call
+  end
 
   defp family(kind) when kind in [:remote_function, :imported_function], do: :function
   defp family(kind) when kind in [:remote_macro, :imported_macro], do: :macro

@@ -7,7 +7,13 @@ defmodule DebtCeiling.DeadlinesTest do
   @until ~D[2027-06-30]
   @today ~D[2027-07-10]
 
-  defp config(on_due \\ :warn), do: %Config{deadlines: [on_due: on_due]}
+  # As written in `.debt_ceiling.exs`: `deadlines: [on_due: on_due]`, or nothing.
+  defp config(on_due \\ nil) do
+    written = if on_due, do: [deadlines: [on_due: on_due]], else: []
+    {:ok, config} = Config.from_keyword(written, "/nowhere")
+    config
+  end
+
   defp tag(fields \\ []), do: struct!(%Tag{target: Old, reason: "r", until: @until}, fields)
 
   test "a tag is overdue from the day after its date" do
@@ -20,15 +26,20 @@ defmodule DebtCeiling.DeadlinesTest do
 
   test "the tag's on_due: wins over the config's, both ways" do
     for {tag, config, expected, set_in} <- [
+          {nil, nil, :warn, :default},
           {nil, :warn, :warn, :deadlines},
           {nil, :fail, :fail, :deadlines},
           {:warn, :fail, :warn, :tag},
-          {:fail, :warn, :fail, :tag}
+          {:fail, :warn, :fail, :tag},
+          {:warn, nil, :warn, :tag}
         ] do
       assert Deadlines.tag_data(tag(on_due: tag), config(config), ~D[2027-07-01]) == %{
                overdue: %{until: @until, days: 1, reason: "r", on_due: expected, set_in: set_in}
              }
     end
+
+    {:ok, empty} = Config.from_keyword([deadlines: []], "/nowhere")
+    assert %{overdue: %{set_in: :default}} = Deadlines.tag_data(tag(), empty, @today)
   end
 
   test "a deadline that is not missed marks nothing" do

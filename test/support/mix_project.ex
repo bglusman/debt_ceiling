@@ -39,10 +39,20 @@ defmodule DebtCeiling.Test.MixProject do
   `{output, exit status}`, with stderr merged into the output in no fixed order. `env` is added to the
   environment variables.
   """
-  def mix(dir, args, mix_env \\ nil, env \\ []) do
-    ebin = Application.app_dir(:debt_ceiling, "ebin")
+  def mix(dir, args, mix_env \\ nil, env \\ []),
+    do:
+      elixir(
+        dir,
+        ["-pa", Application.app_dir(:debt_ceiling, "ebin"), "-S", "mix" | args],
+        mix_env,
+        env
+      )
 
-    System.cmd(System.find_executable("elixir"), ["-pa", ebin, "-S", "mix" | args],
+  @doc "As `mix/3`, for a project that has this package only if its own `mix.exs` says so."
+  def mix_alone(dir, args, mix_env \\ nil), do: elixir(dir, ["-S", "mix" | args], mix_env, [])
+
+  defp elixir(dir, args, mix_env, env) do
+    System.cmd(System.find_executable("elixir"), args,
       cd: dir,
       stderr_to_stdout: true,
       env:

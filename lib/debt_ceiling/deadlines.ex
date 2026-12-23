@@ -45,11 +45,14 @@ defmodule DebtCeiling.Deadlines do
 
     overdue =
       if days = days_overdue(tag, today) do
-        set_in = if tag.on_due, do: :tag, else: :deadlines
-        reason = tag.reason
-
         %{
-          overdue: %{until: tag.until, days: days, reason: reason, on_due: on_due, set_in: set_in}
+          overdue: %{
+            until: tag.until,
+            days: days,
+            reason: tag.reason,
+            on_due: on_due,
+            set_in: set_in(tag, config)
+          }
         }
       else
         %{}
@@ -58,6 +61,15 @@ defmodule DebtCeiling.Deadlines do
     case problems(tag) do
       [] -> overdue
       problems -> Map.put(overdue, :invalid_deadline, %{problems: problems, on_due: on_due})
+    end
+  end
+
+  # Where `on_due/2` is from: `:default` when neither the tag nor the config says.
+  defp set_in(tag, config) do
+    cond do
+      tag.on_due != nil -> :tag
+      Keyword.has_key?(config.raw[:deadlines] || [], :on_due) -> :deadlines
+      true -> :default
     end
   end
 

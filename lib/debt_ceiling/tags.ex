@@ -83,14 +83,14 @@ defmodule DebtCeiling.Tags do
           }
   end
 
-  alias DebtCeiling.{AtomicFile, Calls}
+  alias DebtCeiling.{AtomicFile, Calls, ManyFiles}
 
   @keys [:reason, :instead, :until, :strict, :on_due]
   @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: nil]
   @not_keyword "debt tag must be a keyword list"
   @bad_until "until must be a Date"
   @bad_on_due "on_due must be :warn or :fail"
-  @no_until "on_due does nothing without until"
+  @no_until "on_due needs an until"
   @deadline_problems [
     @not_keyword,
     @bad_until,
@@ -418,15 +418,10 @@ defmodule DebtCeiling.Tags do
         end
 
       modules
-      |> Enum.reduce_while({:ok, []}, fn {module, beam}, {:ok, entries} ->
-        case entry(module, beam, cache) do
-          {:ok, entry} -> {:cont, {:ok, [entry | entries]}}
-          {:error, _} = error -> {:halt, error}
-        end
-      end)
+      |> beam_stats()
+      |> entries(cache)
       |> case do
         {:ok, entries} ->
-          entries = Enum.reverse(entries)
           write_cache(cache_path, entries, loaded)
 
           {:ok,
@@ -449,25 +444,42 @@ defmodule DebtCeiling.Tags do
       Enum.all?(modules, &match?({module, beam} when is_atom(module) and is_binary(beam), &1))
   end
 
-  defp entry(module, beam, cache) do
-    case File.stat(beam, time: :posix) do
-      {:ok, %File.Stat{size: size, mtime: mtime}} ->
-        key = {beam, size, mtime}
+  defp beam_stats(modules) do
+    {names, beams} = Enum.unzip(modules)
 
-        case Map.fetch(cache, key) do
-          {:ok, value} ->
-            {:ok, {module, key, value}}
+    Enum.zip_with(names, ManyFiles.stats(beams), fn
+      module, {beam, {:ok, %File.Stat{size: size, mtime: mtime}}} ->
+        {module, {beam, size, mtime}}
 
-          :error ->
-            case read_docs(module, beam, beam) do
-              {:ok, found} -> {:ok, {module, key, found}}
-              {:error, :no_docs} -> {:ok, {module, key, {:error, :no_docs}}}
-              {:error, _} = error -> error
-            end
-        end
-
-      {:error, reason} ->
+      _module, {beam, {:error, reason}} ->
         {:error, "cannot read #{beam}: #{:file.format_error(reason)}"}
+    end)
+  end
+
+  # An entry for each module, in order, or the first error. The cache stays in this process.
+  defp entries(stats, cache) do
+    read =
+      stats
+      |> Enum.reject(fn {_module, key} -> is_map_key(cache, key) end)
+      |> ManyFiles.map(fn
+        {:error, message} = error when is_binary(message) ->
+          error
+
+        {module, {beam, _size, _mtime} = key} ->
+          case read_docs(module, beam, beam) do
+            {:ok, found} -> {key, found}
+            {:error, :no_docs} = no_docs -> {key, no_docs}
+            {:error, _message} = error -> error
+          end
+      end)
+
+    case List.keyfind(read, :error, 0) do
+      nil ->
+        found = Map.new(read)
+        {:ok, for({module, key} <- stats, do: {module, key, cache[key] || found[key]})}
+
+      error ->
+        error
     end
   end
 

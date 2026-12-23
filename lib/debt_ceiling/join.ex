@@ -128,6 +128,25 @@ defmodule DebtCeiling.Join do
     Enum.sort_by(sites, &{&1.file, &1.line})
   end
 
+  @doc false
+  # Of the outlines (by file), the records of the files that call tagged code, which are all that
+  # `call_sites/3` needs, and the files whose calls cannot be read.
+  @spec calling(%{String.t() => Calls.outline()}, tags()) ::
+          {%{String.t() => Calls.t()}, [String.t()]}
+  def calling(outlines, tags) do
+    tagged? = fn callee -> Enum.any?(targets(callee), &is_map_key(tags, &1)) end
+
+    for {file, outline} <- outlines,
+        Enum.any?(Calls.callees(outline), tagged?),
+        reduce: {%{}, []} do
+      {records, unreadable} ->
+        case Calls.expand(outline) do
+          {:ok, record} -> {Map.put(records, file, record), unreadable}
+          :invalid -> {records, [file | unreadable]}
+        end
+    end
+  end
+
   defp targets({module, _fun, _arity} = mfa), do: [mfa, module]
   defp targets({module, _use}), do: [module]
 

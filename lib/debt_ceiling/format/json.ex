@@ -21,8 +21,9 @@ defmodule DebtCeiling.Format.JSON do
 
   In the findings of a rule on `:debt_tags`, a call of an overdue tag (kind `"debt_call"`) has
   `"overdue": true` in its `data`. The tag's own finding (kind `"debt_tag"`) has there, while it is called,
-  `overdue` with `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` is `"tag"` or
-  `"deadlines"`, for where `on_due` was set, and `invalid_deadline` with `{"problems", "on_due"}` when the
+  `overdue` with `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` says
+  where `on_due` is from: `"tag"` (the tag's own), `"deadlines"` (the config's `deadlines:`) or `"default"`
+  (neither says, so it is `"warn"`), and `invalid_deadline` with `{"problems", "on_due"}` when the
   tag has problems that may hide a deadline.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each

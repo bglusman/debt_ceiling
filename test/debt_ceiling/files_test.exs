@@ -133,6 +133,35 @@ defmodule DebtCeiling.FilesTest do
     assert Files.for_rule(config(dir, paths: ["lib"]), rule([])) == ["lib/a.ex"]
   end
 
+  # `**/*.ex` has a walk of its own, which has to select what `Path.wildcard/2` does.
+  test "Elixir files are found as by a wildcard, through links and odd names too", %{tmp_dir: dir} do
+    for file <- ~w(
+          lib/a.ex lib/a.exs lib/a.EX lib/ex lib/deep/er/b.ex lib/.hidden.ex lib/.hidden/c.ex lib/deep/.ex
+          lib/dir.ex/in.ex lib/v1.2/d.ex lib/é[x]*.ex other/e.ex other/more/f.ex
+        ),
+        do: touch(dir, file)
+
+    File.mkdir_p!(Path.join(dir, "lib/empty"))
+    File.ln_s!("../other", Path.join(dir, "lib/link"))
+    File.ln_s!("../../other", Path.join(dir, "lib/deep/link.ex"))
+    File.ln_s!("../other/e.ex", Path.join(dir, "lib/file_link.ex"))
+    File.ln_s!("nowhere", Path.join(dir, "lib/dangling.ex"))
+    # A link to a directory above it goes on until the system refuses.
+    File.ln_s!(".", Path.join(dir, "other/more/loop"))
+
+    expected =
+      Path.join(dir, "lib/**/*.ex")
+      |> Path.wildcard()
+      |> Enum.filter(&File.regular?/1)
+      |> Enum.map(&Path.relative_to(&1, dir))
+      |> Enum.sort()
+
+    assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), "**/*.ex") == expected
+    assert "lib/link/more/f.ex" in expected
+    assert "lib/link/more/loop/loop/f.ex" in expected
+    assert "lib/deep/link.ex/e.ex" in expected
+  end
+
   test "\".\" selects from the project root", %{tmp_dir: dir} do
     for f <- ["a.ex", "lib/b.ex"], do: touch(dir, f)
 

@@ -116,8 +116,7 @@ defmodule DebtCeiling.TagsTest do
              ["until must be a Date"], [until: nil]},
             {[reason: "r", strict: "yes"], ["strict must be a boolean"], [strict: false]},
             {[reason: "r", on_due: :error], ["on_due must be :warn or :fail"], [on_due: nil]},
-            {[reason: "r", on_due: :warn], ["on_due does nothing without until"],
-             [on_due: :warn]},
+            {[reason: "r", on_due: :warn], ["on_due needs an until"], [on_due: :warn]},
             {[reason: "r", untill: ~D[2027-01-01]], ["unknown key :untill"], [until: nil]},
             {[untill: 1, reson: "r"],
              ["unknown key :untill", "unknown key :reson", "reason is required"], [reason: nil]},
@@ -348,9 +347,9 @@ defmodule DebtCeiling.TagsTest do
             # A misspelt key may be a deadline.
             {[reason: "r", untill: "2027-06-30"], ["unknown key :untill"]},
             {[reason: "r", until: date, ondue: :fail], ["unknown key :ondue"]},
-            {[reason: "r", on_due: :fail], ["on_due does nothing without until"]},
+            {[reason: "r", on_due: :fail], ["on_due needs an until"]},
             {[reason: "r", untill: date, on_due: :fail],
-             ["unknown key :untill", "on_due does nothing without until"]},
+             ["unknown key :untill", "on_due needs an until"]},
             {"by 2027-06-30", ["debt tag must be a keyword list"]}
           ] do
         assert deadline_problems(dir, meta) == expected, inspect(meta)
@@ -396,7 +395,7 @@ defmodule DebtCeiling.TagsTest do
 
     test "on_due: without until: is an error" do
       assert Tags.from_config([{Legacy, reason: "r", on_due: :fail}]) ==
-               {:error, "debt_tags[0] (#{inspect(Legacy)}): on_due does nothing without until"}
+               {:error, "debt_tags[0] (#{inspect(Legacy)}): on_due needs an until"}
     end
 
     test "no entries is no tags" do

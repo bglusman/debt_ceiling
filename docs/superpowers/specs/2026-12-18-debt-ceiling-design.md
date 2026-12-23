@@ -568,7 +568,19 @@ All **(builder's call, made)** unless marked verified; listed so the owner can c
 The critiques settled the first round of spikes (doc metadata, compiler diagnostics, tracer events, umbrella
 recursion, docs-chunk cost). Still open:
 
-1. The tracer's and compiler's overhead on the owner's larger codebase.
+1. Answered 2026-12-23: the tracer's and compiler's overhead. Median wall time without -> with, 7 to 9
+   alternating runs, Elixir 1.20.5 / OTP 29.2, Apple M5 Max (18 cores, busy); CPU is user + system.
+
+   | `mix compile`      | Phoenix app, about 1,200 files  | Generated project, 2,000 files |
+   | ------------------ | ------------------------------- | ------------------------------ |
+   | Everything         | 13.5 -> 13.0 s (CPU +6%)        | 8.6 -> 9.5 s (CPU +7%)         |
+   | One file changed   | 2.69 -> 2.66 s (CPU +14%)       | 0.66 -> 1.05 s (CPU +91%)      |
+   | Nothing to compile | 1.21 -> 1.57 s (CPU +27%)       | 0.50 -> 0.85 s (CPU +112%)     |
+
+   The target of under 5% on a full compile is met in wall time on the app and missed on the generated
+   project (+11%), and missed in CPU on both. What is left is one record per file, and a check of every call
+   on each run. A stamp for "nothing changed" was left out: it would have to list and stat the same files, so
+   it saves about 0.1 s at 2,000 files, and a stamp that is wrong hides a new call.
 2. Whether the process-dictionary-per-file recording holds when the parallel compiler suspends a file
    waiting on another module (the records must stay with their file).
 3. Elixir 1.17: rerun the verified cases on the minimum version.

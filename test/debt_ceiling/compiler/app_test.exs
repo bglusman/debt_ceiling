@@ -32,10 +32,14 @@ defmodule DebtCeiling.Compiler.AppTest do
   defp files(root, source_paths, config) do
     {:ok, config} = Config.from_keyword(config, root)
     rule = Rule.new(name: :r, source: S, policy: :ceiling, tier: :hard)
-    App.files(app(root, source_paths), config, rule)
+    app = app(root, source_paths)
+    files = App.files(app, config, rule)
+    # Listing the paths beforehand saves a walk and changes nothing.
+    assert App.files(app, config, rule, App.listed(app)) == files
+    files
   end
 
-  test "files/3 are those both the app compiles and the rule counts", %{tmp_dir: root} do
+  test "files/4 are those both the app compiles and the rule counts", %{tmp_dir: root} do
     lib = ["apps/a/lib/one.ex", "apps/a/lib/sub/two.ex"]
 
     assert files(root, ["apps/a/lib", "apps/a/support"], []) == lib

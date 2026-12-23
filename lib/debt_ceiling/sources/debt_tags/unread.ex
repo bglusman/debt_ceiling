@@ -13,13 +13,21 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
   # have been part of it, are not counted: the baseline would be lowered, and new calls of them unseen.
   @spec check(Context.t(), Project.t(), [Join.site()], keyword()) ::
           {:ok, [String.t()]} | {:error, String.t()}
+  def check(%Context{} = ctx, %{other_arities: []} = read, _sites, _opts),
+    do: {:ok, packages(ctx, read)}
+
   def check(%Context{} = ctx, read, sites, opts) do
-    counted = Enum.frequencies_by(sites, & &1.callee_tag.target)
+    counted = counted(sites)
     ceilings = ceilings(ctx)
+
+    # All of them in one pass over the project's calls.
+    others = for {_target, others, _package} <- read.other_arities, other <- others, do: other
+    tags = Map.new(others, &{&1, %Tag{target: &1}})
+    uncounted = read.records |> Join.call_sites(tags, opts) |> counted()
 
     read.other_arities
     |> Enum.map(fn {target, others, package} ->
-      calls = calls(read.records, others, opts)
+      calls = Enum.sum(for other <- others, do: Map.get(uncounted, other, 0))
       falls = if calls > 0, do: falls([target | others], target, counted, ceilings), else: []
       {falls, target, others, package, calls}
     end)
@@ -30,16 +38,13 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
     end
   end
 
+  defp counted(sites), do: Enum.frequencies_by(sites, & &1.callee_tag.target)
+
   defp ceilings(ctx) do
     case Baseline.read(ctx.root, ctx.rule.name) do
       {:ok, baseline} -> Join.ceilings(baseline)
       _ -> %{}
     end
-  end
-
-  defp calls(records, targets, opts) do
-    tags = Map.new(targets, &{&1, %Tag{target: &1}})
-    records |> Join.call_sites(tags, opts) |> length()
   end
 
   # The config's tag has a row of its own.
@@ -72,6 +77,8 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
   defp names(targets), do: Enum.map_join(targets, " and ", &Join.callee_name/1)
 
   # Of the packages that are called, but for calls that the config tags. The first rule of a run says it.
+  defp packages(_ctx, %{unread: []}), do: []
+
   defp packages(%{config: config, rule: rule, once: once}, read) do
     unread = Map.new(read.unread)
     tagged = Join.at_every_arity(config.debt_tags)
