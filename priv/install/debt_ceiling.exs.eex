@@ -14,7 +14,7 @@
     config_reads: [
       tier: :reviewed,
       pattern: {:call, Application, [:get_env, :fetch_env, :fetch_env!]},
-      # allowed_in: ["lib/my_app/settings.ex"],
+<%= if @applications == [] do %>      # allowed_in: ["lib/my_app/application.ex"],<% else %>      allowed_in: <%= inspect(@applications, limit: :infinity) %>,<% end %>
       message: "Read config in one place and pass the value on."
     ],
     sleeps: [
@@ -37,7 +37,7 @@
     todos: [
       tier: :reviewed,
       source: :regex,
-      regex: ~r/\b(TODO|FIXME)\b/,
+      regex: ~r/(#|<!--|<%%!--)\s*(TODO|FIXME)\b/,
       glob: "**/*.{ex,exs,heex}",
       message: "Do it now, or open an issue."
     ]

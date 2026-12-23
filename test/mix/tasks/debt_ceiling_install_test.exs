@@ -194,7 +194,14 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
         def wait, do: Process.sleep(100)
         def atom(text), do: text |> String.to_atom() |> IO.inspect(label: "atom")
         def show(value), do: value |> dbg() |> then(&dbg(&1))
+        def text(todo), do: "TODO: \#{todo}, see TODO" <> inspect(~w(FIXME))
       end
+      """)
+
+      File.write!(Path.join(dir, "lib/debt.html.heex"), """
+      <p>TODO</p>
+      <%!-- TODO: remove --%>
+      <!-- FIXME -->
       """)
 
       assert {:ok, report} = Runner.run(dir)
@@ -205,8 +212,43 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
                runtime_atoms: 1,
                io_inspects: 1,
                dbg_calls: 2,
-               todos: 1
+               todos: 3
              }
+    end
+
+    test "may read its config where Phoenix's generator does" do
+      application = """
+      defmodule Shop.Application do
+        use Application
+
+        def start(_type, _args) do
+          children = [{DNSCluster, query: Application.get_env(:shop, :dns_cluster_query) || :ignore}]
+          Supervisor.start_link(children, strategy: :one_for_one, name: Shop.Supervisor)
+        end
+      end
+      """
+
+      apps = umbrella(%{"shop" => app("Shop", ""), "back" => app("Back", "")})
+
+      for {files, path} <- [
+            {%{}, "lib/shop/application.ex"},
+            {apps, "apps/shop/lib/shop/application.ex"}
+          ] do
+        %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
+        config = files |> Map.put(path, application) |> install() |> content(".debt_ceiling.exs")
+        assert config =~ ~s(      allowed_in: ["#{path}"],\n)
+
+        File.mkdir_p!(Path.dirname(Path.join(dir, path)))
+        File.write!(Path.join(dir, path), application)
+        File.write!(Path.join(dir, ".debt_ceiling.exs"), config)
+        assert {:ok, report} = Runner.run(dir)
+        assert %{total: 0} = Enum.find(report.outcomes, &(&1.rule == :config_reads))
+      end
+    end
+
+    test "without an application.ex is shown where to list the files that may read its config" do
+      assert content(install(), ".debt_ceiling.exs") =~
+               ~s(      # allowed_in: ["lib/my_app/application.ex"],\n)
     end
 
     test "is told how to check pull requests, and gets no workflow" do

@@ -67,7 +67,7 @@ if Code.ensure_loaded?(Igniter) do
 
     use Igniter.Mix.Task
 
-    alias DebtCeiling.Git
+    alias DebtCeiling.{Files, Git}
     alias DebtCeiling.Install.{MixExs, Versions}
 
     @envs [:dev, :test]
@@ -153,7 +153,7 @@ if Code.ensure_loaded?(Igniter) do
       envs = if dep, do: dep.envs, else: @envs
 
       igniter
-      |> config()
+      |> config(root)
       |> mix_files(root, apps, dep, envs)
       |> workflow(igniter.args.options[:ci], envs)
       |> commit_notice()
@@ -166,16 +166,7 @@ if Code.ensure_loaded?(Igniter) do
     defp apps(igniter, root) do
       case MixExs.apps_path(root) do
         {:ok, dir} ->
-          igniter = Igniter.include_glob(igniter, Path.join(dir, "*/mix.exs"))
-          depth = length(Path.split(dir)) + 2
-
-          paths =
-            for %{path: path} <- Rewrite.sources(igniter.rewrite),
-                String.starts_with?(path, Path.join(dir, "")),
-                Path.basename(path) == "mix.exs",
-                length(Path.split(path)) == depth,
-                do: path
-
+          {igniter, paths} = find(igniter, Path.join(dir, "*/mix.exs"))
           {igniter, Map.new(paths, &{&1, igniter |> read(&1) |> elem(1)})}
 
         :none ->
@@ -194,17 +185,39 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     # The baselines are written by a `mix` of its own, after the files are: it runs the rules just written.
-    defp config(igniter) do
+    defp config(igniter, root) do
       if Igniter.exists?(igniter, @config) do
         Igniter.add_notice(
           igniter,
           "Kept your #{@config}. `mix debt_ceiling` writes any baseline that is missing."
         )
       else
+        {igniter, applications} = applications(igniter, root)
+
         igniter
-        |> Igniter.copy_template(template("debt_ceiling.exs.eex"), @config, [])
+        |> Igniter.copy_template(template("debt_ceiling.exs.eex"), @config,
+          applications: applications
+        )
         |> Igniter.add_task("debt_ceiling")
       end
+    end
+
+    # The files that start an application, where Phoenix's generator reads its config.
+    defp applications(igniter, root) do
+      glob =
+        case MixExs.apps_path(root) do
+          {:ok, dir} -> Path.join(dir, "*/lib/*/application.ex")
+          _ -> "lib/*/application.ex"
+        end
+
+      find(igniter, glob)
+    end
+
+    defp find(igniter, glob) do
+      igniter = Igniter.include_glob(igniter, glob)
+      match? = Files.glob_matcher([glob])
+      paths = for %{path: path} <- Rewrite.sources(igniter.rewrite), match?.(path), do: path
+      {igniter, Enum.sort(paths)}
     end
 
     defp template(name), do: Application.app_dir(:debt_ceiling, ["priv", "install", name])
