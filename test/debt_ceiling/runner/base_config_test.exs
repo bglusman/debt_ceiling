@@ -1,0 +1,232 @@
+defmodule DebtCeiling.Runner.BaseConfigTest do
+  use DebtCeiling.Test.RunnerCase, async: true
+
+  # Reading the base branch's `.debt_ceiling.exs`, which is somebody else's code.
+
+  import ExUnit.CaptureIO
+
+  alias DebtCeiling.Outcome
+  alias DebtCeiling.Test.{GitRepo, StubSource}
+
+  defmodule Probe do
+    @moduledoc false
+    def v, do: :head
+  end
+
+  describe "the base side" do
+    test "a base config that defines a module is not evaluated", %{repo: repo} do
+      probe = "DebtCeiling.Runner.BaseConfigTest.Probe"
+      body = "quote(do: def(v, do: :base))"
+
+      definitions = [
+        "defmodule #{probe} do\n  def v, do: :base\nend",
+        "if true do\n  defmodule #{probe} do\n    def v, do: :base\n  end\nend",
+        "Kernel.defmodule #{probe} do\n  def v, do: :base\nend",
+        "Elixir.Kernel.defmodule(#{probe}, do: def(v, do: :base))",
+        ":\"Elixir.Kernel\".defmodule(#{probe}, do: def(v, do: :base))",
+        "Module.create(#{probe}, #{body}, __ENV__)",
+        "Elixir.Module.create(#{probe}, #{body}, __ENV__)",
+        ":\"Elixir.Module\".create(#{probe}, #{body}, __ENV__)"
+      ]
+
+      for {definition, n} <- Enum.with_index(definitions) do
+        GitRepo.git(repo, ["checkout", "-q", "--orphan", "base-#{n}"])
+
+        GitRepo.write(
+          repo,
+          ".debt_ceiling.exs",
+          definition <> "\n[rules: [debt: [source: DebtCeiling.Test.StubSource]]]\n"
+        )
+
+        baseline(repo, :debt, %{"lib/a.ex" => 1})
+        GitRepo.commit(repo, "base defines a module")
+        GitRepo.branch(repo, "feature-#{n}")
+        config(repo, debt: [])
+        stub(repo, %{debt: %{"lib/a.ex" => 2}})
+        baseline(repo, :debt, %{"lib/a.ex" => 2})
+        GitRepo.commit(repo, "raise")
+
+        report = run!(repo, mode: :check, base: "base-#{n}")
+
+        assert DebtCeiling.Runner.BaseConfigTest.Probe.v() == :head, "evaluated: #{definition}"
+
+        assert report.notes == [
+                 "could not read the base branch's .debt_ceiling.exs: it defines a module, " <>
+                   "which would replace this checkout's code, so it is not evaluated; " <>
+                   "rule changes cannot be listed"
+               ]
+
+        assert report.lifecycle == %{
+                 new_rules: [],
+                 removed_rules: [],
+                 changed_rules: [],
+                 missing_base_baselines: []
+               }
+
+        assert %Outcome{status: :fail, base_total: 1} = outcome(report, :debt)
+      end
+    end
+
+    test "a base config that does not parse is a note naming the syntax error", %{repo: repo} do
+      GitRepo.write(repo, ".debt_ceiling.exs", "[rules: [")
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      config(repo, debt: [])
+      GitRepo.commit(repo, "feature")
+
+      {report, stderr} = with_io(:stderr, fn -> run!(repo, mode: :check, base: "main") end)
+
+      assert stderr == ""
+      assert [note] = report.notes
+      assert note =~ "could not read the base branch's .debt_ceiling.exs: "
+      assert note =~ ".debt_ceiling.exs (base)"
+      assert note =~ "; rule changes cannot be listed"
+    end
+
+    test "the base side's default paths come from the base commit's apps", %{repo: repo} do
+      config(repo, inherits: [], own: [paths: ["src"]])
+      GitRepo.write(repo, "apps/a/lib/a.ex", "a\n")
+      GitRepo.write(repo, "apps/docs/README", "no lib here\n")
+      GitRepo.commit(repo, "main with one app")
+      GitRepo.branch(repo, "feature")
+
+      assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == []
+
+      GitRepo.write(repo, "apps/b/lib/b.ex", "b\n")
+      GitRepo.commit(repo, "add an app")
+
+      assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == [:inherits]
+    end
+
+    test "a project in a subdirectory of its repository reads its own base side", %{repo: repo} do
+      project = Path.join(repo, "sub")
+      # The repository's top level has its own project, which must not be read.
+      config(repo, debt: [])
+      baseline(repo, :debt, %{"lib/a.ex" => 9})
+      GitRepo.write(repo, "apps/top/lib/t.ex", "t\n")
+      config(project, inherits: [], debt: [paths: ["lib"]])
+      baseline(project, :debt, %{"lib/a.ex" => 1})
+      GitRepo.write(project, "lib/a.ex", "a\n")
+      GitRepo.write(project, "apps/a/lib/a.ex", "a\n")
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+
+      unchanged = run!(project, mode: :check, base: "main")
+      assert unchanged.lifecycle.changed_rules == []
+      assert unchanged.notes == []
+
+      stub(project, %{debt: %{"lib/a.ex" => 2}})
+      baseline(project, :debt, %{"lib/a.ex" => 2})
+      GitRepo.write(project, "apps/b/lib/b.ex", "b\n")
+      GitRepo.commit(repo, "raise and add an app")
+
+      report = run!(project, mode: :check, base: "main")
+
+      assert %Outcome{status: :fail, base_total: 1, total: 2} = outcome(report, :debt)
+      assert report.lifecycle.changed_rules == [:inherits]
+    end
+
+    test "evaluating the base config prints nothing", %{repo: repo} do
+      GitRepo.write(repo, ".debt_ceiling.exs", """
+      IO.puts("hello from the base config")
+      IO.warn("a warning from the base config")
+      _ = fn unused -> :ok end
+      [rules: [debt: [source: DebtCeiling.Test.StubSource]]]
+      """)
+
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      config(repo, debt: [])
+      GitRepo.commit(repo, "feature")
+
+      {{report, stdout}, stderr} =
+        with_io(:stderr, fn -> with_io(fn -> run!(repo, mode: :check, base: "main") end) end)
+
+      assert stdout == ""
+      assert stderr == ""
+      assert report.notes == []
+      assert report.lifecycle.changed_rules == []
+    end
+
+    test "a failing base config's note carries the diagnostics it emitted", %{repo: repo} do
+      GitRepo.write(repo, ".debt_ceiling.exs", """
+      IO.puts("hello from the base config")
+      _ = fn unused -> :ok end
+      raise "broken"
+      """)
+
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      config(repo, debt: [])
+      GitRepo.commit(repo, "feature")
+
+      {{report, stdout}, stderr} =
+        with_io(:stderr, fn -> with_io(fn -> run!(repo, mode: :check, base: "main") end) end)
+
+      assert stdout == ""
+      assert stderr == ""
+      assert [note] = report.notes
+      assert note =~ "failed to load: broken"
+      assert note =~ ~s(variable "unused" is unused)
+      assert note =~ "; rule changes cannot be listed"
+    end
+
+    test "a base config with a syntax error or a non-keyword value makes every rule new",
+         %{repo: repo} do
+      for text <- ["[rules: [", ":not_a_list"] do
+        GitRepo.git(repo, ["checkout", "-q", "--orphan", "main-#{:erlang.phash2(text)}"])
+        GitRepo.git(repo, ["rm", "-rfq", "--ignore-unmatch", "."])
+        GitRepo.write(repo, ".debt_ceiling.exs", text)
+        GitRepo.commit(repo, "base")
+        base = "main-#{:erlang.phash2(text)}"
+        GitRepo.branch(repo, "feature-#{:erlang.phash2(text)}")
+        config(repo, debt: [])
+        GitRepo.commit(repo, "feature")
+
+        {report, stderr} = with_io(:stderr, fn -> run!(repo, mode: :check, base: base) end)
+        assert stderr == ""
+        assert [note] = report.notes
+        assert note =~ "could not read the base branch's .debt_ceiling.exs: "
+        assert report.lifecycle.new_rules == [:debt]
+      end
+    end
+
+    test "base rules whose source module is gone are still listed as removed or changed",
+         %{repo: repo} do
+      GitRepo.write(
+        repo,
+        ".debt_ceiling.exs",
+        inspect(
+          rules: [
+            debt: [source: StubSource],
+            plugin: [source: Gone.Plugin.Source, policy: :ceiling],
+            replaced: [source: Gone.Plugin.Source, policy: :ceiling],
+            disabled: false
+          ]
+        )
+      )
+
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      baseline(repo, :replaced, %{"lib/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 1}, replaced: %{"lib/a.ex" => 1}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      config(repo, debt: [], replaced: [])
+      GitRepo.commit(repo, "drop the plugin")
+
+      report = run!(repo, mode: :check, base: "main")
+
+      assert report.notes == []
+
+      assert report.lifecycle == %{
+               new_rules: [],
+               removed_rules: [:plugin],
+               changed_rules: [:replaced],
+               missing_base_baselines: []
+             }
+
+      assert %Outcome{base_total: 1} = outcome(report, :debt)
+      assert %Outcome{base_total: 1} = outcome(report, :replaced)
+    end
+  end
+end

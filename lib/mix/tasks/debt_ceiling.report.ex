@@ -14,7 +14,8 @@ defmodule Mix.Tasks.DebtCeiling.Report do
     * `--out PATH` - write the report to this file (relative to the project root) instead of printing
       it. Required for `json`, so that compiler output on stdout cannot corrupt it.
 
-  The project is compiled first when a rule's source is a module of its own (not a built-in one).
+  The project is compiled first when a rule's source is a module of its own, and when a rule on
+  `:debt_tags` runs. If it does not compile, the task stops with exit status 1 and writes nothing.
   """
 
   use Mix.Task

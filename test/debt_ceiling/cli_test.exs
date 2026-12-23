@@ -3,13 +3,16 @@ defmodule DebtCeiling.CLITest do
 
   alias DebtCeiling.CLI
 
-  @moduletag :tmp_dir
+  # A strict debt tag must not fail the compile before the run.
+  @compile_task "compile --no-warnings-as-errors"
+
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   defp write_config(dir, text), do: File.write!(Path.join(dir, ".debt_ceiling.exs"), text)
 
   # The Mix tasks it would run, in order, without running them.
   defp tasks(dir) do
-    :ok = CLI.prepare_project(&send(self(), {:task, &1}), dir)
+    :ok = CLI.prepare_project(&send(self(), {:task, Enum.join([&1 | &2], " ")}), dir)
     collect([])
   end
 
@@ -43,7 +46,14 @@ defmodule DebtCeiling.CLITest do
       [rules: [a: [source: :regex, regex: "x"], mine: [source: MyApp.DebtSource]]]
       """)
 
-      assert tasks(dir) == ["loadpaths", "compile"]
+      assert tasks(dir) == ["loadpaths", @compile_task]
+    end
+
+    test "leaves the compile for debt tags to their source", %{tmp_dir: dir} do
+      for source <- [":debt_tags", "DebtCeiling.Sources.DebtTags"] do
+        write_config(dir, "[rules: [debt_calls: [source: #{source}]]]")
+        assert tasks(dir) == ["loadpaths"]
+      end
     end
 
     test "a source it cannot read without running the config compiles too", %{tmp_dir: dir} do
@@ -52,7 +62,7 @@ defmodule DebtCeiling.CLITest do
       [rules: [mine: [source: source]]]
       """)
 
-      assert tasks(dir) == ["loadpaths", "compile"]
+      assert tasks(dir) == ["loadpaths", @compile_task]
     end
 
     test "built-in sources may be written with Elixir.", %{tmp_dir: dir} do
@@ -62,7 +72,7 @@ defmodule DebtCeiling.CLITest do
 
     test "the config is parsed, not evaluated", %{tmp_dir: dir} do
       write_config(dir, "send(self(), :evaluated)\n[rules: [mine: [source: MyApp.Source]]]")
-      assert tasks(dir) == ["loadpaths", "compile"]
+      assert tasks(dir) == ["loadpaths", @compile_task]
       refute_received :evaluated
     end
 

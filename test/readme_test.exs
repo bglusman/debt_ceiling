@@ -18,8 +18,8 @@ defmodule DebtCeiling.ReadmeTest do
                "[master branch](https://github.com/bglusman/debt_ceiling/tree/master)."
   end
 
-  @tag :tmp_dir
-  test "every .debt_ceiling.exs example in the README loads", %{tmp_dir: dir} do
+  test "every .debt_ceiling.exs example in the README loads" do
+    %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
     examples = config_examples()
     assert length(examples) >= 3
 

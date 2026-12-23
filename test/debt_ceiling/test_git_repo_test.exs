@@ -87,7 +87,7 @@ defmodule DebtCeiling.Test.GitRepoTest do
     dir =
       Path.join(
         Path.expand(System.tmp_dir!()),
-        "debt_ceiling_hooks_#{System.unique_integer([:positive])}"
+        "debt_ceiling_hooks_#{System.pid()}_#{System.unique_integer([:positive])}"
       )
 
     hooks = Path.join(dir, "hooks")

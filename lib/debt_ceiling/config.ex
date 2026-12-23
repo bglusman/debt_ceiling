@@ -21,17 +21,24 @@ defmodule DebtCeiling.Config do
   names may not differ only in case.
 
   Ledger rules also take `scope:` (`:all`, the default, or `:changed`) and `count_changed:` (a
-  boolean), whatever their source; other policies refuse them.
+  boolean), and ceiling rules `group_by:` (a key column index: each value of that column gets its own
+  ceiling), whatever their source; other policies refuse them.
+
+  `debt_tags:` tags code the project cannot edit, `[{Module, opts} | {{Module, :fun, arity}, opts}]`,
+  with the keys of `@doc debt:` (see `DebtCeiling.Tags`); any problem with an entry is a config error,
+  and `debt_tags` holds the built `DebtCeiling.Tags.Tag`s. `deadlines: [on_due: :warn | :fail]` (default
+  `:warn`) is what a tag whose `until:` date has passed does when the tag does not say: `:fail` fails
+  `mix debt_ceiling` while the tag has calls.
   """
 
-  alias DebtCeiling.{Files, Packs, Rule}
+  alias DebtCeiling.{Files, Packs, Rule, Tags}
 
   @file_name ".debt_ceiling.exs"
   @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
   # Options a policy reads from the rule, accepted whatever the source declares.
-  @policy_keys %{ceiling: [], ledger: [:scope, :count_changed], signal: []}
+  @policy_keys %{ceiling: [:group_by], ledger: [:scope, :count_changed], signal: []}
   @all_policy_keys @policy_keys |> Map.values() |> Enum.concat()
   # A rule name becomes a file name under `.debt_ceiling/` and a git pathspec.
   @rule_name ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/
@@ -46,6 +53,7 @@ defmodule DebtCeiling.Config do
     warnings: :diagnostics,
     rules: [],
     debt_tags: [],
+    deadlines: [on_due: :warn],
     raw: []
   ]
 
@@ -57,25 +65,32 @@ defmodule DebtCeiling.Config do
           packs: [atom()],
           warnings: :diagnostics | :compiler,
           rules: [Rule.t()],
-          debt_tags: list(),
+          debt_tags: [Tags.Tag.t()],
+          deadlines: [on_due: :warn | :fail],
           raw: keyword()
         }
 
-  @doc "Loads `.debt_ceiling.exs` from `root`."
-  @spec load(String.t()) :: {:ok, t()} | {:error, :not_found} | {:error, String.t()}
-  def load(root) do
+  @doc """
+  Loads `.debt_ceiling.exs` from `root`.
+
+  With `skip_unavailable_sources: true`, a rule whose source module cannot be loaded is left out
+  instead of being an error. The compiler uses it: the module may be in an app that is not compiled
+  yet.
+  """
+  @spec load(String.t(), keyword()) :: {:ok, t()} | {:error, :not_found} | {:error, String.t()}
+  def load(root, opts \\ []) do
     path = Path.join(root, @file_name)
 
     if File.regular?(path) do
-      with {:ok, keyword} <- eval(path), do: from_keyword(keyword, root)
+      with {:ok, keyword} <- eval(path), do: from_keyword(keyword, root, opts)
     else
       {:error, :not_found}
     end
   end
 
-  @doc "Validates a config keyword list and builds the config."
-  @spec from_keyword(term(), String.t()) :: {:ok, t()} | {:error, String.t()}
-  def from_keyword(keyword, root) do
+  @doc "Validates a config keyword list and builds the config. The options are those of `load/2`."
+  @spec from_keyword(term(), String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
+  def from_keyword(keyword, root, opts \\ []) do
     with :ok <- check_keyword(keyword, "config"),
          :ok <- check_duplicate_keys(keyword, "config"),
          :ok <- check_keys(keyword, @top_keys, "config"),
@@ -87,7 +102,9 @@ defmodule DebtCeiling.Config do
          {:ok, packs} <- atom_list(keyword, :packs),
          {:ok, warnings} <- warnings(keyword),
          {:ok, rule_specs} <- rule_specs(keyword, packs),
-         {:ok, rules} <- build_rules(rule_specs) do
+         {:ok, rules} <- rule_specs |> available(opts) |> build_rules(),
+         {:ok, debt_tags} <- Tags.from_config(Keyword.get(keyword, :debt_tags, [])),
+         {:ok, deadlines} <- deadlines(keyword) do
       {:ok,
        %__MODULE__{
          root: root,
@@ -97,7 +114,8 @@ defmodule DebtCeiling.Config do
          packs: packs,
          warnings: warnings,
          rules: rules,
-         debt_tags: Keyword.get(keyword, :debt_tags, []),
+         debt_tags: debt_tags,
+         deadlines: deadlines,
          raw: keyword
        }}
     end
@@ -238,6 +256,22 @@ defmodule DebtCeiling.Config do
     end
   end
 
+  defp deadlines(keyword) do
+    deadlines = Keyword.get(keyword, :deadlines, [])
+
+    with :ok <- check_keyword(deadlines, "deadlines"),
+         :ok <- check_duplicate_keys(deadlines, "deadlines"),
+         :ok <- check_keys(deadlines, [:on_due], "deadlines") do
+      case Keyword.get(deadlines, :on_due, :warn) do
+        on_due when on_due in [:warn, :fail] ->
+          {:ok, [on_due: on_due]}
+
+        other ->
+          {:error, "deadlines: on_due must be :warn or :fail, got: #{inspect(other)}"}
+      end
+    end
+  end
+
   # Pack rules come first; a user rule of the same name replaces one, and `name: false` disables it.
   defp rule_specs(keyword, packs) do
     with {:ok, pack_rules} <- pack_rules(packs),
@@ -291,6 +325,21 @@ defmodule DebtCeiling.Config do
             "unknown pack #{inspect(pack)}; known packs: #{if known == "", do: "(none)", else: known}"}}
       end
     end)
+  end
+
+  defp available(specs, opts) do
+    if Keyword.get(opts, :skip_unavailable_sources, false) do
+      Enum.reject(specs, fn {name, spec} ->
+        with true <- Keyword.keyword?(spec),
+             {:ok, module} <- source_module(name, spec) do
+          not Code.ensure_loaded?(module)
+        else
+          _ -> false
+        end
+      end)
+    else
+      specs
+    end
   end
 
   defp build_rules(specs) do
@@ -385,29 +434,39 @@ defmodule DebtCeiling.Config do
 
       {:count_changed, other} ->
         {:error, "rule #{inspect(name)}: count_changed must be a boolean, got: #{inspect(other)}"}
+
+      {:group_by, column} when is_integer(column) and column >= 0 ->
+        nil
+
+      {:group_by, other} ->
+        {:error,
+         "rule #{inspect(name)}: group_by must be a non-negative integer (a key column index), " <>
+           "got: #{inspect(other)}"}
     end)
   end
 
   defp resolve_source(name, spec) do
+    with {:ok, mod} <- source_module(name, spec) do
+      if Code.ensure_loaded?(mod),
+        do: {:ok, mod},
+        else: {:error, "rule #{inspect(name)}: source module #{inspect(mod)} is not available"}
+    end
+  end
+
+  defp source_module(name, spec) do
     source =
       case Keyword.fetch(spec, :source) do
         {:ok, s} -> s
         :error -> if Keyword.has_key?(spec, :pattern), do: :pattern, else: nil
       end
 
-    module =
-      case source do
-        :pattern -> {:ok, DebtCeiling.Sources.Pattern}
-        :regex -> {:ok, DebtCeiling.Sources.Regex}
-        nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
-        mod when is_atom(mod) -> {:ok, mod}
-        other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
-      end
-
-    with {:ok, mod} <- module do
-      if Code.ensure_loaded?(mod),
-        do: {:ok, mod},
-        else: {:error, "rule #{inspect(name)}: source module #{inspect(mod)} is not available"}
+    case source do
+      :pattern -> {:ok, DebtCeiling.Sources.Pattern}
+      :regex -> {:ok, DebtCeiling.Sources.Regex}
+      :debt_tags -> {:ok, DebtCeiling.Sources.DebtTags}
+      nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
+      mod when is_atom(mod) -> {:ok, mod}
+      other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
     end
   end
 
@@ -420,7 +479,7 @@ defmodule DebtCeiling.Config do
 
     case Keyword.get(spec, :policy, default) do
       p when p in @policies ->
-        {:ok, p}
+        supported_policy(name, source, p)
 
       nil ->
         {:error, "rule #{inspect(name)} needs a policy: the source has no default"}
@@ -429,6 +488,31 @@ defmodule DebtCeiling.Config do
         {:error,
          "rule #{inspect(name)}: policy must be one of #{inspect(@policies)}, got: #{inspect(other)}"}
     end
+  end
+
+  defp supported_policy(name, source, policy) do
+    supported =
+      if function_exported?(source, :policies, 0), do: source.policies(), else: @policies
+
+    cond do
+      not policies?(supported) ->
+        {:error,
+         "rule #{inspect(name)}: #{inspect(source)}.policies/0 returned #{inspect(supported)}; " <>
+           "expected a non-empty list of #{inspect(@policies)}"}
+
+      policy in supported ->
+        {:ok, policy}
+
+      true ->
+        {:error,
+         "rule #{inspect(name)}: #{inspect(source)} supports only policy " <>
+           "#{Enum.map_join(supported, " or ", &inspect/1)}, got: #{inspect(policy)}"}
+    end
+  end
+
+  defp policies?(term) do
+    is_list(term) and term != [] and not List.improper?(term) and
+      Enum.all?(term, &(&1 in @policies))
   end
 
   defp tier(name, policy, spec) do

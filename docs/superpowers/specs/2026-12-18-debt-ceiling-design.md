@@ -417,6 +417,18 @@ any call site left, on every PR and on a rerun of an old commit, until the call 
 moves the date in a reviewed commit. The docs say this plainly, including the merge-queue effect. Config
 tags take the same key. Dates compare with the run's date (UTC); `--today` overrides it for tests.
 
+Chosen in Task 6, open to correction:
+
+- Deadlines are for the tags the project wrote: its own modules (all apps of an umbrella) and `debt_tags:`. A
+  dependency's own `until:` is shown in the new-call warning, and makes nothing overdue.
+- The compiler prints only the call sites in files just compiled: one line for each file and tag, ten lines at
+  most, before the new calls. The report has them all.
+- The day of the deadline itself is not overdue.
+- With `on_due: :fail` the rule fails whatever its tier. It is no violation: a local run still writes a fall.
+- `mix debt_ceiling.update` writes the counts and does not fail for a date. A compile never does.
+- A tag that may hide a mistyped deadline (a bad `until:` or `on_due:`, `on_due:` without `until:`, an unknown
+  key) makes the rule `:review` while the tag has call sites, or `:fail` where `on_due: :fail` applies.
+
 ### 6.6 Configuration
 
 `.debt_ceiling.exs` at the project root (the umbrella root in an umbrella), evaluated as Elixir, returning a
@@ -555,7 +567,19 @@ All **(builder's call, made)** unless marked verified; listed so the owner can c
 The critiques settled the first round of spikes (doc metadata, compiler diagnostics, tracer events, umbrella
 recursion, docs-chunk cost). Still open:
 
-1. The tracer's and compiler's overhead on the owner's larger codebase.
+1. Answered 2026-12-23: the tracer's and compiler's overhead. Median wall time without -> with, 7 to 9
+   alternating runs, Elixir 1.20.5 / OTP 29.2, Apple M5 Max (18 cores, busy); CPU is user + system.
+
+   | `mix compile`      | Phoenix app, about 1,200 files  | Generated project, 2,000 files |
+   | ------------------ | ------------------------------- | ------------------------------ |
+   | Everything         | 13.5 -> 13.0 s (CPU +6%)        | 8.6 -> 9.5 s (CPU +7%)         |
+   | One file changed   | 2.69 -> 2.66 s (CPU +14%)       | 0.66 -> 1.05 s (CPU +91%)      |
+   | Nothing to compile | 1.21 -> 1.57 s (CPU +27%)       | 0.50 -> 0.85 s (CPU +112%)     |
+
+   The target of under 5% on a full compile is met in wall time on the app and missed on the generated
+   project (+11%), and missed in CPU on both. What is left is one record per file, and a check of every call
+   on each run. A stamp for "nothing changed" was left out: it would have to list and stat the same files, so
+   it saves about 0.1 s at 2,000 files, and a stamp that is wrong hides a new call.
 2. Whether the process-dictionary-per-file recording holds when the parallel compiler suspends a file
    waiting on another module (the records must stay with their file).
 3. Elixir 1.17: rerun the verified cases on the minimum version.

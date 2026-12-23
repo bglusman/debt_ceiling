@@ -354,9 +354,9 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
           {[led: [tier: :reviewed]], [exclude: ["lib/x"], paths: ["src"]]},
           {[led: [tier: :reviewed, source: ScopedStub]], [exclude: ["lib/x"], paths: ["src"]]},
           {[led: [tier: :reviewed, source: ScopedStub]],
-           [exclude: ["lib/x"], paths: ["src"], debt_tags: [tag: 1]]},
+           [exclude: ["lib/x"], paths: ["src"], debt_tags: [{Foo, reason: "a"}]]},
           {[led: [tier: :reviewed, source: ScopedStub]],
-           [exclude: ["lib/x"], paths: ["src"], debt_tags: [tag: 2]]}
+           [exclude: ["lib/x"], paths: ["src"], debt_tags: [{Foo, reason: "b"}]]}
         ] do
       config(repo, rules, top)
       run!(repo, base: "main")
@@ -375,8 +375,32 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     assert name.(config, "0.1.0") == name.(%{config | root: "/b", raw: [x: 1]}, "0.1.0")
     assert name.(config, "0.1.0") != name.(config, "0.1.1")
     assert name.(config, "0.1.0") != name.(%{config | warnings: :compiler}, "0.1.0")
-    assert name.(config, "0.1.0") != name.(%{config | raw: [deadlines: [x: 1]]}, "0.1.0")
+    assert name.(config, "0.1.0") != name.(%{config | deadlines: [on_due: :fail]}, "0.1.0")
     assert name.(config, "0.1.0") =~ ~r/\At-1-[0-9a-f]{64}\.etf\z/
+  end
+
+  test "the cache name is stable across loads of a config with dated debt tags" do
+    %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
+
+    File.write!(
+      Path.join(dir, ".debt_ceiling.exs"),
+      ~s([debt_tags: [{HTTPoison, reason: "use Req", until: ~D[2027-06-30], on_due: :fail}, ) <>
+        ~s({{Jason, :decode!, 1}, reason: "r", until: ~D[2027-01-01]}], ) <>
+        ~s(rules: [led: [source: DebtCeiling.Test.StubSource, policy: :ledger]]])
+    )
+
+    {:ok, first} = DebtCeiling.Config.load(dir)
+    {:ok, second} = DebtCeiling.Config.load(dir)
+    assert [%DebtCeiling.Tags.Tag{until: ~D[2027-06-30]}, _] = first.debt_tags
+    [rule] = first.rules
+
+    assert LedgerBase.cache_name("t", 1, rule, first) ==
+             LedgerBase.cache_name("t", 1, hd(second.rules), second)
+
+    changed = %{first | debt_tags: [%{hd(first.debt_tags) | until: ~D[2027-07-01]}]}
+
+    refute LedgerBase.cache_name("t", 1, rule, first) ==
+             LedgerBase.cache_name("t", 1, rule, changed)
   end
 
   test "the cache name holds the package's own version by default" do
@@ -406,7 +430,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
     report = run!(repo, base: "main")
 
-    for {rule, status} <- [hard: :fail, rev: :review, adv: :pass] do
+    for {rule, status} <- [hard: :fail, rev: :review, adv: :review] do
       assert %Outcome{status: ^status, error: error} = outcome(report, rule)
 
       assert error ==
@@ -439,7 +463,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
 
     report = run!(repo, base: "main")
 
-    for {rule, status} <- [hard: :fail, adv: :pass] do
+    for {rule, status} <- [hard: :fail, adv: :review] do
       assert %Outcome{status: ^status, error: error} = outcome(report, rule)
 
       assert error =~
@@ -590,7 +614,7 @@ defmodule DebtCeiling.Runner.LedgerBaseTest do
     for opts <- [[], [base: "main"]] do
       report = run!(repo, opts)
 
-      for {rule, status} <- [chard: :fail, cadv: :pass] do
+      for {rule, status} <- [chard: :fail, cadv: :review] do
         assert %Outcome{status: ^status, error: error, findings: []} = outcome(report, rule)
         assert error == "#{rule}: compiled ledger sources are not supported in 0.1.0"
       end

@@ -14,7 +14,11 @@ defmodule Mix.Tasks.DebtCeiling.Update do
       (and fails a hard rule).
 
   Prints each file written as `Updated .debt_ceiling/<rule>.txt (<old> -> <new>). Commit this change.`
-  The project is compiled first when a rule's source is a module of its own (not a built-in one).
+  The project is compiled first when a rule's source is a module of its own, and when a rule on
+  `:debt_tags` runs. If it does not compile, the task stops with exit status 1 and writes nothing.
+
+  An overdue debt tag does not fail an update, with `on_due: :fail` neither: the report still starts with
+  it, and marks its rule `REVIEW`, as `mix debt_ceiling` will fail for it.
 
   Exit status: 0, or 1 on a failure or a usage error.
   """

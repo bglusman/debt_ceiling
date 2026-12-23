@@ -272,4 +272,179 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "note: n\\nm\\x1B[0m"
     assert out =~ "error: e\\nf\\x1B[1m"
   end
+
+  test "a risen file names the lines counted in it, at most ten" do
+    at = fn file, line, key -> finding(:debt, file, "m", key: key) |> Map.put(:line, line) end
+
+    render = fn findings, rose ->
+      o = %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        violation: true,
+        total: length(findings),
+        findings: findings,
+        rose: rose
+      }
+
+      Terminal.render(%Report{root: "/p", mode: :check, outcomes: [o]}, ansi: false)
+      |> IO.iodata_to_binary()
+    end
+
+    one = at.("lib/a.ex", 7, ["lib/a.ex"])
+    other = at.("lib/b.ex", 9, ["lib/b.ex"])
+    assert render.([one, other], [{["lib/a.ex"], 0, 1}]) =~ "\n  lib/a.ex: 0 -> 1 (line 7)\n"
+
+    # Sorted, each line once.
+    many = for line <- [30, 4, 4, 17], do: at.("lib/a.ex", line, ["lib/a.ex"])
+    assert render.(many, [{["lib/a.ex"], 1, 4}]) =~ "\n  lib/a.ex: 1 -> 4 (lines 4, 17, 30)\n"
+
+    lots = for line <- 1..12, do: at.("lib/a.ex", line, ["lib/a.ex"])
+
+    assert render.(lots, [{["lib/a.ex"], 1, 12}]) =~
+             "\n  lib/a.ex: 1 -> 12 (lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more)\n"
+
+    # A row of two columns has the lines of its own findings only.
+    a = at.("lib/a.ex", 3, ["lib/a.ex", "A"])
+    b = at.("lib/a.ex", 5, ["lib/a.ex", "B"])
+    assert render.([a, b], [{["lib/a.ex", "B"], 0, 1}]) =~ "\n  lib/a.ex B: 0 -> 1 (line 5)\n"
+
+    # No lines when the finding has none, or when the key does not say which file they are in.
+    assert render.([at.("lib/a.ex", nil, ["lib/a.ex"])], [{["lib/a.ex"], 0, 1}]) =~
+             "\n  lib/a.ex: 0 -> 1\n"
+
+    assert render.([at.("lib/a.ex", 3, ["cycle"])], [{["cycle"], 0, 1}]) =~ "\n  cycle: 0 -> 1\n"
+  end
+
+  test "a finding whose message is the rule's own leaves it to the rule's line" do
+    render = fn violation ->
+      o = %Outcome{
+        rule: :rev,
+        policy: :ledger,
+        tier: :reviewed,
+        status: if(violation, do: :review, else: :pass),
+        violation: violation,
+        new:
+          if(violation,
+            do: [finding(:rev, "lib/n.ex", "Review these."), finding(:rev, "lib/m.ex", "own")],
+            else: []
+          ),
+        resolved: [finding(:rev, "lib/o.ex", "Review these.")]
+      }
+
+      Terminal.render(%{report() | outcomes: [o]}, ansi: false) |> IO.iodata_to_binary()
+    end
+
+    out = render.(true)
+    assert out =~ "\n  + lib/n.ex:3\n"
+    assert out =~ "\n  + lib/m.ex:3 own\n"
+    assert out =~ "\n  - lib/o.ex:3\n"
+    assert out =~ "\n  Review these.\n"
+
+    # Without a violation the rule's line is not printed, so the finding keeps its message.
+    assert render.(false) =~ "\n  - lib/o.ex:3 Review these.\n"
+  end
+
+  describe "overdue debt" do
+    defp overdue(extra \\ []) do
+      Map.merge(
+        %{
+          tag: "MyApp.Pricing.compute/2",
+          until: ~D[2027-06-30],
+          days: 12,
+          reason: "pricing v1",
+          call_sites: 3,
+          files: ["lib/a.ex", "lib/b.ex"],
+          on_due: :warn,
+          tag_file: "lib/pricing.ex",
+          tag_line: 3
+        },
+        Map.new(extra)
+      )
+    end
+
+    test "comes before everything else, one line for each tag" do
+      entries = [
+        overdue(),
+        overdue(tag: "MyApp.Old", days: 1, call_sites: 1, files: ["lib/c.ex"], reason: nil)
+      ]
+
+      out = text(report(overdue: entries, notes: ["a note"]))
+
+      assert String.starts_with?(out, """
+             Overdue debt
+               MyApp.Pricing.compute/2 was due 2027-06-30 (12 days ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex.
+               MyApp.Old was due 2027-06-30 (1 day ago): no reason given. 1 call site in lib/c.ex.
+
+             New rules: fresh
+             """)
+
+      assert out =~ "Note: a note"
+    end
+
+    test "is not there without an overdue tag" do
+      refute text(report()) =~ "Overdue"
+      assert String.starts_with?(text(report()), "New rules: fresh\n")
+    end
+
+    test "names three files at most, and keeps to its line" do
+      files = for i <- 1..5, do: "lib/#{i}.ex"
+      entry = overdue(files: files, call_sites: 9, reason: "old\n  adapter\e[31m.\n")
+
+      assert text(report(overdue: [entry])) =~
+               "ago): old adapter\\x1B[31m. 9 call sites in lib/1.ex, lib/2.ex, lib/3.ex and 2 more.\n"
+    end
+
+    test "says which one fails the run, unless it is an update" do
+      entries = [overdue(on_due: :fail, days: 1), overdue(reason: "Use the new one!")]
+
+      assert String.starts_with?(text(report(overdue: entries, mode: :check)), """
+             Overdue debt
+               MyApp.Pricing.compute/2 was due 2027-06-30 (1 day ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex. Fails the run.
+               MyApp.Pricing.compute/2 was due 2027-06-30 (12 days ago): Use the new one! 3 call sites in lib/a.ex, lib/b.ex.
+             """)
+
+      update = report(overdue: entries, mode: :update)
+      refute text(update) =~ "Fails the run."
+      assert String.starts_with?(text(update, ansi: true), "\e[33mOverdue debt")
+    end
+
+    test "its heading is red when a tag fails the run, else yellow" do
+      warn = text(report(overdue: [overdue()]), ansi: true)
+      assert String.starts_with?(warn, "\e[33mOverdue debt\e[0m\n")
+
+      fail = text(report(overdue: [overdue(), overdue(on_due: :fail)]), ansi: true)
+      assert String.starts_with?(fail, "\e[31mOverdue debt\e[0m\n")
+    end
+  end
+
+  test "a grouped ceiling lists only the groups that rose or are new" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      total: 9,
+      baseline_total: 7,
+      base_total: 6,
+      violation: true,
+      rose: [{["lib/a.ex", "B"], 1, 2}],
+      groups: [
+        %{group: "A", total: 1, baseline_total: 2, base_total: 2, status: :pass},
+        %{group: "B", total: 2, baseline_total: 1, base_total: 1, status: :rose},
+        %{group: "C", total: 6, baseline_total: 4, base_total: :missing, status: :new},
+        %{group: "D", total: 0, baseline_total: nil, base_total: 3, status: :pass}
+      ]
+    }
+
+    out = text(report(outcomes: [%{o | notes: ["new C: 6", "new rule: 9"]}]))
+    assert out =~ "\n  rose B: 2 (baseline 1, base 1)\n"
+    # The group line says it; the note stays in the JSON.
+    refute out =~ "note: new C: 6"
+    assert out =~ "note: new rule: 9"
+    assert out =~ "\n  new C: 6 (baseline 4)\n"
+    refute out =~ " A: "
+    refute out =~ " D: "
+  end
 end

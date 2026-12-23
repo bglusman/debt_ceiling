@@ -90,7 +90,7 @@ defmodule DebtCeiling.Format.JSONTest do
     [ledger, ceiling] = d["rules"]
 
     assert Map.keys(ledger) |> Enum.sort() ==
-             ~w(base_total baseline_total error findings name notes policy rose status tier total violation)
+             ~w(base_total baseline_total error findings groups name notes policy rose status tier total violation)
 
     assert ledger["name"] == "r"
     assert ledger["policy"] == "ledger"
@@ -178,9 +178,85 @@ defmodule DebtCeiling.Format.JSONTest do
     assert states.(%{o | new: [changed]}) == %{"lib/k.ex" => "existing", "lib/c.ex" => "new"}
   end
 
+  test "overdue debt, with every file" do
+    files = for i <- 1..5, do: "lib/#{i}.ex"
+
+    entry = %{
+      tag: "MyApp.Pricing.compute/2",
+      until: ~D[2027-06-30],
+      days: 12,
+      reason: "pricing v1",
+      call_sites: 9,
+      files: files,
+      on_due: :fail,
+      tag_file: "lib/pricing.ex",
+      tag_line: 3
+    }
+
+    report = %Report{
+      root: "/p",
+      mode: :check,
+      today: ~D[2027-07-12],
+      overdue: [entry, %{entry | reason: nil}]
+    }
+
+    expected = %{
+      "tag" => "MyApp.Pricing.compute/2",
+      "until" => "2027-06-30",
+      "days" => 12,
+      "reason" => "pricing v1",
+      "call_sites" => 9,
+      "files" => files,
+      "on_due" => "fail",
+      "tag_file" => "lib/pricing.ex",
+      "tag_line" => 3
+    }
+
+    assert decode(report)["today"] == "2027-07-12"
+
+    assert decode(report)["overdue"] == [expected, %{expected | "reason" => nil}]
+    assert decode(%{report | overdue: []})["overdue"] == []
+  end
+
+  test "dates and times in a finding's data are written as ISO 8601" do
+    data = %{
+      date: ~D[2027-06-30],
+      time: ~T[10:20:30],
+      naive: ~N[2027-06-30 10:20:30.5],
+      utc: ~U[2027-06-30 10:20:30Z]
+    }
+
+    # Structs that hold no date or time are shown, never a crash.
+    odd = %{
+      month: %{data.date | month: 13},
+      year: %{data.date | year: "2027"},
+      calendar: %{data.date | calendar: Some.Calendar},
+      hour: %{data.time | hour: 25},
+      microsecond: %{data.time | microsecond: nil},
+      naive: %{data.naive | day: 40},
+      offset: %{data.utc | utc_offset: nil}
+    }
+
+    f = finding("lib/n.ex", data: Map.put(data, :odd, odd))
+    o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+    {odd, data} = Map.pop!(hd(rule["findings"])["data"], "odd")
+
+    assert data == %{
+             "date" => "2027-06-30",
+             "time" => "10:20:30",
+             "naive" => "2027-06-30T10:20:30.5",
+             "utc" => "2027-06-30T10:20:30Z"
+           }
+
+    assert map_size(odd) == 7
+    assert Enum.all?(Map.values(odd), &(is_binary(&1) and &1 =~ ~r/[^-0-9:.TZ]/))
+  end
+
   test "nil base and a bare report" do
     d = decode(%Report{root: "/p", mode: :local})
     assert d["base"] == nil
+    assert d["today"] == nil
     assert d["rules"] == []
     assert d["written"] == []
   end
@@ -223,6 +299,52 @@ defmodule DebtCeiling.Format.JSONTest do
     assert rule["error"] == "<<255>>"
     assert hd(rule["rose"])["key"] == ["<<255>>"]
     assert rule["violation"] == true
+  end
+
+  test "a grouped ceiling's groups, with a group the base lacks as \"missing\"" do
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :pass,
+      total: 3,
+      groups: [
+        %{group: "A", total: 1, baseline_total: 1, base_total: 1, status: :pass},
+        %{group: "B", total: 2, baseline_total: nil, base_total: :missing, status: :new},
+        %{group: "C", total: 0, baseline_total: 2, base_total: nil, status: :gone}
+      ]
+    }
+
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+
+    assert rule["groups"] == [
+             %{
+               "group" => "A",
+               "total" => 1,
+               "baseline_total" => 1,
+               "base_total" => 1,
+               "status" => "pass"
+             },
+             %{
+               "group" => "B",
+               "total" => 2,
+               "baseline_total" => nil,
+               "base_total" => "missing",
+               "status" => "new"
+             },
+             %{
+               "group" => "C",
+               "total" => 0,
+               "baseline_total" => 2,
+               "base_total" => nil,
+               "status" => "gone"
+             }
+           ]
+
+    [ungrouped] =
+      decode(%Report{root: "/p", mode: :local, outcomes: [%{o | groups: []}]})["rules"]
+
+    assert ungrouped["groups"] == []
   end
 
   test "escapes only what JSON requires, and writes every scalar" do

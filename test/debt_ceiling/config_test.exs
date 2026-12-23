@@ -1,9 +1,16 @@
 defmodule DebtCeiling.ConfigTest do
   use ExUnit.Case, async: true
 
-  alias DebtCeiling.{Config, Rule, TestBadSource, TestLedgerSource, TestSource}
+  alias DebtCeiling.{
+    Config,
+    Rule,
+    TestBadSource,
+    TestLedgerSource,
+    TestPoliciesSource,
+    TestSource
+  }
 
-  @moduletag :tmp_dir
+  setup {DebtCeiling.Test.TmpDir, :unique}
 
   test "load/1 returns :not_found without a file", %{tmp_dir: dir} do
     assert Config.load(dir) == {:error, :not_found}
@@ -215,6 +222,30 @@ defmodule DebtCeiling.ConfigTest do
     assert Config.load(dir) == {:error, ".debt_ceiling.exs failed to load: ** (throw) :up"}
   end
 
+  test "policies/0 limits the rule's policy; anything but a list of policies is an error", %{
+    tmp_dir: dir
+  } do
+    load = fn returned, policy ->
+      Process.put(TestPoliciesSource, returned)
+      rule = [source: TestPoliciesSource, policy: policy]
+      Config.from_keyword([rules: [r: rule]], dir)
+    end
+
+    assert {:ok, _} = load.([:ceiling, :signal], :signal)
+
+    assert load.([:ceiling, :signal], :ledger) ==
+             {:error,
+              "rule :r: DebtCeiling.TestPoliciesSource supports only policy :ceiling or :signal, " <>
+                "got: :ledger"}
+
+    for bad <- [nil, :ceiling, [], [:ceiling | :signal], [:nope], ["ceiling"], %{}] do
+      assert load.(bad, :ceiling) ==
+               {:error,
+                "rule :r: DebtCeiling.TestPoliciesSource.policies/0 returned #{inspect(bad)}; " <>
+                  "expected a non-empty list of [:ceiling, :ledger, :signal]"}
+    end
+  end
+
   test "a validate_opts/1 with an unexpected return is an error, not a crash", %{tmp_dir: dir} do
     assert {:error, msg} = Config.from_keyword([rules: [r: [source: TestBadSource]]], dir)
     assert msg =~ "r"
@@ -387,6 +418,131 @@ defmodule DebtCeiling.ConfigTest do
       spec = [source: TestLedgerSource, policy: :signal, count_changed: true]
       assert {:error, msg} = Config.from_keyword([rules: [r: spec]], dir)
       assert msg =~ "count_changed applies to ledger rules only"
+    end
+
+    test "a ceiling rule takes group_by: a key column index", %{tmp_dir: dir} do
+      for column <- [0, 2] do
+        assert {:ok, %Config{rules: [r]}} =
+                 Config.from_keyword([rules: [r: [source: TestSource, group_by: column]]], dir)
+
+        assert r.opts[:group_by] == column
+      end
+
+      {:ok, %Config{rules: [ungrouped]}} =
+        Config.from_keyword([rules: [r: [source: TestSource]]], dir)
+
+      {:ok, %Config{rules: [grouped]}} =
+        Config.from_keyword([rules: [r: [source: TestSource, group_by: 1]]], dir)
+
+      refute ungrouped.digest == grouped.digest
+    end
+
+    test "a group_by: that is not a non-negative integer is an error naming the rule", %{
+      tmp_dir: dir
+    } do
+      for value <- [-1, 1.0, "2", :callee, nil] do
+        assert {:error, msg} =
+                 Config.from_keyword([rules: [r: [source: TestSource, group_by: value]]], dir)
+
+        assert msg ==
+                 "rule :r: group_by must be a non-negative integer (a key column index), " <>
+                   "got: #{inspect(value)}"
+      end
+    end
+
+    test "group_by: on another policy's rule is an error saying so", %{tmp_dir: dir} do
+      assert {:error, msg} =
+               Config.from_keyword([rules: [r: [source: TestLedgerSource, group_by: 1]]], dir)
+
+      assert msg ==
+               "rule :r: group_by applies to ceiling rules only; this rule's policy is :ledger"
+    end
+  end
+
+  describe "skip_unavailable_sources: true" do
+    test "leaves out the rules whose source module is not there, and only those" do
+      config = [
+        rules: [
+          own: [source: NotCompiled.Yet, policy: :ledger, anything: 1],
+          todo: [source: :regex, regex: ~r/TODO/]
+        ]
+      ]
+
+      assert {:error, message} = Config.from_keyword(config, "/project")
+      assert message == "rule :own: source module NotCompiled.Yet is not available"
+
+      assert {:ok, %Config{rules: [%{name: :todo}]}} =
+               Config.from_keyword(config, "/project", skip_unavailable_sources: true)
+    end
+
+    test "any other problem with a rule is still an error" do
+      for {rule, message} <- [
+            {[policy: :ceiling], "rule :own has no source"},
+            {[source: "x"], "rule :own has an invalid source"},
+            {:nonsense, "rule :own must be a keyword list"}
+          ] do
+        assert {:error, error} =
+                 Config.from_keyword([rules: [own: rule]], "/project",
+                   skip_unavailable_sources: true
+                 )
+
+        assert error =~ message
+      end
+    end
+  end
+
+  describe "debt_tags" do
+    test "are validated and built into tags at load", %{tmp_dir: dir} do
+      File.write!(
+        Path.join(dir, ".debt_ceiling.exs"),
+        ~s([debt_tags: [{HTTPoison, reason: "use Req", instead: "Req"}, ) <>
+          ~s({{Jason, :decode!, 1}, reason: "use MyApp.JSON.decode!/1"}]])
+      )
+
+      assert {:ok, %Config{debt_tags: [poison, jason]}} = Config.load(dir)
+
+      assert %DebtCeiling.Tags.Tag{target: HTTPoison, instead: "Req", source: :config} = poison
+      assert %DebtCeiling.Tags.Tag{target: {Jason, :decode!, 1}, on_due: nil} = jason
+    end
+
+    test "default to none", %{tmp_dir: dir} do
+      assert {:ok, %Config{debt_tags: []}} = Config.from_keyword([], dir)
+    end
+
+    test "a bad entry is a config error naming it", %{tmp_dir: dir} do
+      assert Config.from_keyword([debt_tags: [{HTTPoison, untill: ~D[2027-01-01]}]], dir) ==
+               {:error, "debt_tags[0] (HTTPoison): unknown key :untill; reason is required"}
+
+      assert Config.from_keyword([debt_tags: :none], dir) ==
+               {:error,
+                "debt_tags must be a list of {Module, opts} or {{Module, :fun, arity}, opts}"}
+    end
+  end
+
+  describe "deadlines" do
+    test "on_due defaults to :warn", %{tmp_dir: dir} do
+      assert {:ok, %Config{deadlines: [on_due: :warn]}} = Config.from_keyword([], dir)
+
+      assert {:ok, %Config{deadlines: [on_due: :warn]}} =
+               Config.from_keyword([deadlines: []], dir)
+    end
+
+    test "on_due may be :fail", %{tmp_dir: dir} do
+      assert {:ok, %Config{deadlines: [on_due: :fail]}} =
+               Config.from_keyword([deadlines: [on_due: :fail]], dir)
+    end
+
+    test "a bad value, an unknown key or a non-keyword is a config error", %{tmp_dir: dir} do
+      for {deadlines, message} <- [
+            {[on_due: :error], "deadlines: on_due must be :warn or :fail, got: :error"},
+            {[on_due: nil], "deadlines: on_due must be :warn or :fail, got: nil"},
+            {[ondue: :fail], "unknown key :ondue in deadlines; known keys: :on_due"},
+            {[on_due: :warn, on_due: :fail], "duplicate key :on_due in deadlines"},
+            {:fail, "deadlines must be a keyword list, got: :fail"},
+            {[:fail], "deadlines must be a keyword list, got: [:fail]"}
+          ] do
+        assert Config.from_keyword([deadlines: deadlines], dir) == {:error, message}
+      end
     end
   end
 end

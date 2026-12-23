@@ -90,7 +90,7 @@ defmodule DebtCeiling.BaseSideTest do
       dir =
         Path.join(
           System.tmp_dir!(),
-          "debt_ceiling_not_a_repo_#{System.unique_integer([:positive])}"
+          "debt_ceiling_not_a_repo_#{System.pid()}_#{System.unique_integer([:positive])}"
         )
 
       File.mkdir_p!(dir)

@@ -7,7 +7,7 @@ defmodule DebtCeiling.Baseline do
   # and is computed on read, so there is no total line for two branches to conflict on. A rule at zero debt
   # keeps a header-only file.
 
-  alias DebtCeiling.Finding
+  alias DebtCeiling.{AtomicFile, Finding}
 
   @enforce_keys [:rule]
   defstruct [:rule, rows: %{}]
@@ -217,17 +217,18 @@ defmodule DebtCeiling.Baseline do
     end
   end
 
-  # A crash between the temporary write and the rename leaves `.<rule>.txt.<n>.tmp` behind; one older
-  # than a minute belongs to no running write, so the next write of the rule deletes it.
+  # A crash between the temporary write and the rename leaves the rule's temp file (`AtomicFile`)
+  # behind; one older than a minute belongs to no running write, so the next write of the rule deletes
+  # it.
   @stale_temp_seconds 60
 
   defp remove_stale_temps(file) do
     dir = Path.dirname(file)
-    temp = ~r/\A\.#{Regex.escape(Path.basename(file))}\.[0-9]+\.tmp\z/
+    basename = Path.basename(file)
     cutoff = System.os_time(:second) - @stale_temp_seconds
 
     with {:ok, names} <- File.ls(dir) do
-      for name <- names, Regex.match?(temp, name), path = Path.join(dir, name) do
+      for name <- names, AtomicFile.temp?(basename, name), path = Path.join(dir, name) do
         case File.stat(path, time: :posix) do
           {:ok, %File.Stat{type: :regular, mtime: mtime}} when mtime < cutoff -> File.rm(path)
           _ -> :ok
@@ -247,19 +248,9 @@ defmodule DebtCeiling.Baseline do
 
   # Writes beside the target and renames, so a crash never leaves a truncated baseline.
   defp write_atomically(file, text, rel) do
-    temp =
-      Path.join(
-        Path.dirname(file),
-        ".#{Path.basename(file)}.#{System.unique_integer([:positive])}.tmp"
-      )
-
-    with :ok <- File.write(temp, text),
-         :ok <- File.rename(temp, file) do
-      :ok
-    else
-      {:error, reason} ->
-        File.rm(temp)
-        {:error, "cannot write #{rel}: #{:file.format_error(reason)}"}
+    case AtomicFile.write(file, text) do
+      :ok -> :ok
+      {:error, reason} -> {:error, "cannot write #{rel}: #{reason}"}
     end
   end
 end

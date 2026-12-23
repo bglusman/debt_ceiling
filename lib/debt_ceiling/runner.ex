@@ -1,6 +1,8 @@
 defmodule DebtCeiling.Runner do
   @moduledoc """
-  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing.
+  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing itself, but a source may:
+  `:debt_tags` compiles the project, and Mix prints that. The Mix tasks compile before the run, so that a
+  file the compile generates counts for every rule; a caller of `run/2` that needs this does the same.
 
   Modes:
 
@@ -18,20 +20,32 @@ defmodule DebtCeiling.Runner do
   Every finding a source returns is given a fingerprint (`DebtCeiling.Finding.assign_fingerprints/1`)
   unless it carries one.
 
+  A ceiling rule with `group_by:` applies all of this to each group (each value of that key column)
+  on its own: a group whose total rose is a violation even when the rule's total did not, so a local
+  run writes nothing for the rule; a group the committed baseline lacks is seeded by a local run, and
+  under `:check` it fails the rule, as does a group whose committed total is above its count, or
+  committed rows without the column. A base baseline with rows without the column is compared on the
+  rule's total. A finding key without the column fails the rule like a failing source.
+
   In `:local` and `:check` modes a baseline with merge conflict markers, or one that does not parse,
-  fails its rule whatever the tier. A source that fails is a violation at the rule's tier, with its
-  message in the outcome's `error`; it is never counted as zero findings, and no baseline is written for
-  it.
+  fails its rule whatever the tier. A source that fails is an error, `:fail` for a hard rule and `:review`
+  for any other, with its message in the outcome's `error`; it is never counted as zero findings, and no
+  baseline is written for it. One that fails as the project does not compile fails the rule whatever its
+  tier.
+
+  A rule on `:debt_tags` with calls of a tag past its `until:` date fails when `on_due: :fail` applies to
+  the tag, whatever its tier. That is neither a violation nor an error: a local run writes the baseline as
+  it would without it, and an update does too, with the status `:review`.
 
   With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
   base side's baseline files whatever state its config is in), and the report lists new, removed and
   changed rules, and rules the base config has but whose base baseline is missing. A base baseline git
-  cannot read is a violation at the rule's tier, like a failing source.
+  cannot read is an error, like a failing source.
 
   With `base:`, ledger rules compare HEAD's findings with the base side's, found by running the same
   source with HEAD's config on a temporary `git worktree` of the base commit under
   `_build/debt_ceiling/worktrees` (removed afterwards) and cached under `_build/debt_ceiling/cache/ledger`. A
-  source that fails there, or a checkout that cannot be made, is a violation at the rule's tier. Ledger
+  source that fails there, or a checkout that cannot be made, is an error too. Ledger
   sources that need compiled code (`needs: :compiled`) are refused, with or without a base.
 
   Options: `mode:` (default `:local`), `base:` (a git ref), `rules:` (names to run; writes apply only to
@@ -39,10 +53,12 @@ defmodule DebtCeiling.Runner do
   from `root`, used instead of reading `.debt_ceiling.exs` again).
   """
 
-  alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.{Config, Context, Deadlines, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
-  alias DebtCeiling.Runner.{Base, LedgerBase}
+  alias DebtCeiling.Runner.{Base, LedgerBase, Once}
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
+  alias DebtCeiling.Sources.DebtTags
 
   @modes [:local, :check, :update]
   @option_keys [:mode, :base, :rules, :today, :config]
@@ -60,6 +76,20 @@ defmodule DebtCeiling.Runner do
   @spec no_config_message() :: String.t()
   def no_config_message, do: @no_config
 
+  @doc false
+  # What to say when `root` has no config. In an umbrella the config is at its root, not in each app.
+  @spec missing_config_message(String.t()) :: String.t()
+  def missing_config_message(root) do
+    project = Paths.root()
+
+    with {:ok, app} <- Paths.relative(root, project),
+         true <- File.regular?(Path.join(project, ".debt_ceiling.exs")) do
+      "No .debt_ceiling.exs found in #{app}, but the project it is part of has one: run this in #{project}."
+    else
+      _ -> no_config_message()
+    end
+  end
+
   @spec run(String.t(), opts()) :: {:ok, Report.t()} | {:error, String.t()}
   def run(root, opts \\ []) do
     root = Path.expand(root)
@@ -69,49 +99,65 @@ defmodule DebtCeiling.Runner do
          :ok <- check_config_root(config, root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
          {:ok, base} <- Base.prepare(root, opts[:base]) do
-      base_totals = Base.ceiling_totals(base, root, rules)
-      today = opts[:today] || Date.utc_today()
-
-      # HEAD's context, without a rule.
-      context = %Context{
-        root: root,
-        config: config,
-        rule: nil,
-        changed_files: base && base.changed_files,
-        cache_dir: Path.join(root, "_build/debt_ceiling/cache"),
-        today: today
-      }
-
-      {ledger_base, ledger_notes} = LedgerBase.findings(base, rules, context, &findings/2)
-
-      run = %{
-        root: root,
-        context: context,
-        mode: Keyword.get(opts, :mode, :local),
-        base: base,
-        base_totals: base_totals,
-        ledger_base: ledger_base,
-        today: today
-      }
-
-      {outcomes, written} =
-        rules
-        |> Enum.map(&run_rule(&1, run))
-        |> Enum.unzip()
-
-      {:ok,
-       %Report{
-         root: root,
-         mode: run.mode,
-         base: Base.info(base),
-         outcomes: outcomes,
-         rules: Map.new(rules, &{&1.name, &1}),
-         lifecycle: Base.lifecycle(base, config, rules, base_totals),
-         written: Enum.reject(written, &is_nil/1),
-         notes: if(base, do: base.notes ++ ledger_notes, else: []),
-         today: run.today
-       }}
+      Once.scope(&{:ok, report(root, config, rules, base, &1, opts)})
     end
+  end
+
+  defp report(root, config, rules, base, once, opts) do
+    base_totals = Base.ceiling_totals(base, root, rules)
+    today = opts[:today] || Date.utc_today()
+
+    # HEAD's context, without a rule.
+    context = %Context{
+      root: root,
+      config: config,
+      rule: nil,
+      changed_files: base && base.changed_files,
+      cache_dir: Path.join(root, "_build/debt_ceiling/cache"),
+      today: today,
+      once: once
+    }
+
+    {ledger_base, ledger_notes} =
+      LedgerBase.findings(base, rules, context, fn rule, context ->
+        with {:ok, findings, _notes} <- findings(rule, context), do: {:ok, findings}
+      end)
+
+    run = %{
+      root: root,
+      context: context,
+      mode: Keyword.get(opts, :mode, :local),
+      base: base,
+      base_totals: base_totals,
+      ledger_base: ledger_base,
+      today: today
+    }
+
+    results = Enum.map(rules, &run_rule(&1, run))
+
+    %Report{
+      root: root,
+      mode: run.mode,
+      base: Base.info(base),
+      outcomes: Enum.map(results, & &1.outcome),
+      rules: Map.new(rules, &{&1.name, &1}),
+      lifecycle: Base.lifecycle(base, config, rules, base_totals),
+      overdue: Deadlines.overdue(Enum.map(results, & &1.debt)),
+      written: for(%{written: written} when written != nil <- results, do: written),
+      notes: if(base, do: base.notes ++ ledger_notes, else: []) ++ deadline_notes(config),
+      today: run.today
+    }
+  end
+
+  # Who asks for failing deadlines and has no rule that looks at them would never hear of it.
+  defp deadline_notes(config) do
+    if config.deadlines[:on_due] == :fail and
+         not Enum.any?(config.rules, &(&1.source == DebtTags)),
+       do: [
+         "deadlines: [on_due: :fail] checks nothing: no rule has source: :debt_tags, which counts the " <>
+           "calls of tagged code"
+       ],
+       else: []
   end
 
   defp validate_opts(opts) do
@@ -156,7 +202,7 @@ defmodule DebtCeiling.Runner do
   defp load_config(root, nil) do
     case Config.load(root) do
       {:ok, config} -> {:ok, config}
-      {:error, :not_found} -> {:error, @no_config}
+      {:error, :not_found} -> {:error, missing_config_message(root)}
       {:error, message} -> {:error, message}
     end
   end
@@ -178,32 +224,47 @@ defmodule DebtCeiling.Runner do
     end
   end
 
-  # Returns the rule's outcome and the `{rule, old, new}` it wrote, or nil.
-  defp run_rule(%Rule{policy: :ceiling} = rule, run) do
-    RunnerCeiling.run(
-      rule,
-      run.mode,
-      run.root,
-      head_findings(rule, run.context),
-      run.base_totals[rule.name]
-    )
-  end
-
-  defp run_rule(%Rule{policy: :ledger} = rule, run) do
-    if LedgerBase.compiled?(rule) do
-      {source_failed(rule, LedgerBase.compiled_message(rule)), nil}
+  # The rule's outcome, the `{rule, old, new}` it wrote (or nil) and, for a rule on debt tags, its
+  # findings.
+  defp run_rule(%Rule{} = rule, run) do
+    if rule.policy == :ledger and LedgerBase.compiled?(rule) do
+      result({source_failed(rule, LedgerBase.compiled_message(rule)), nil})
     else
-      with {:ok, head} <- head_findings(rule, run.context),
-           {:ok, base_findings, changed_files} <- ledger_base(rule, run) do
-        {Ledger.evaluate(rule, head, base_findings, changed_files), nil}
-      else
-        {:error, message} -> {source_failed(rule, message), nil}
+      case head_findings(rule, run.context) do
+        {:ok, findings, notes} ->
+          {outcome, written} = judge(rule, {:ok, findings}, run)
+          debt = if rule.source == DebtTags, do: findings, else: []
+          outcome = Deadlines.judge(outcome, debt, run.mode)
+          result({%{outcome | notes: outcome.notes ++ notes}, written}, debt)
+
+        # The tier is about debt, not about a project that is broken.
+        {:error, {:not_compiled, message}} ->
+          {outcome, written} = judge(rule, {:error, message}, run)
+          result({%{outcome | status: :fail}, written})
+
+        {:error, message} ->
+          result(judge(rule, {:error, message}, run))
       end
     end
   end
 
-  defp run_rule(%Rule{policy: :signal} = rule, run) do
-    case head_findings(rule, run.context) do
+  defp result({outcome, written}, debt \\ []),
+    do: %{outcome: outcome, written: written, debt: debt}
+
+  defp judge(%Rule{policy: :ceiling} = rule, head, run),
+    do: RunnerCeiling.run(rule, run.mode, run.root, head, run.base_totals[rule.name])
+
+  defp judge(%Rule{policy: :ledger} = rule, head, run) do
+    with {:ok, findings} <- head,
+         {:ok, base_findings, changed_files} <- ledger_base(rule, run) do
+      {Ledger.evaluate(rule, findings, base_findings, changed_files), nil}
+    else
+      {:error, message} -> {source_failed(rule, message), nil}
+    end
+  end
+
+  defp judge(%Rule{policy: :signal} = rule, head, _run) do
+    case head do
       {:ok, findings} -> {Signal.evaluate(rule, findings), nil}
       {:error, message} -> {source_failed(rule, message), nil}
     end
@@ -218,8 +279,9 @@ defmodule DebtCeiling.Runner do
          do: {:ok, base_findings, run.base.changed_files}
   end
 
-  # HEAD's findings. A configured path that does not exist there fails the rule (a typo or a renamed
-  # directory must not count as a fall); the base side may lack a path HEAD added.
+  # HEAD's findings, and the source's notes on them. A configured path that does not exist there fails
+  # the rule (a typo or a renamed directory must not count as a fall); the base side may lack a path HEAD
+  # added.
   defp head_findings(rule, %Context{} = context) do
     case Files.missing_paths(context.config, rule) do
       [] -> findings(rule, context)
@@ -268,7 +330,9 @@ defmodule DebtCeiling.Runner do
 
   # Every finding leaves here with a key the policies can count (a non-empty list of strings) and a
   # fingerprint (one the source gave is kept), whatever the policy.
-  defp check_findings({:ok, findings}, source) when is_list(findings) do
+  defp check_findings({:ok, findings}, source), do: check_findings({:ok, findings, []}, source)
+
+  defp check_findings({:ok, findings, notes}, source) when is_list(findings) do
     cond do
       not Enum.all?(findings, &is_struct(&1, Finding)) ->
         {:error, "#{inspect(source)}.findings/2 returned something other than findings"}
@@ -283,17 +347,28 @@ defmodule DebtCeiling.Runner do
          "#{inspect(source)}.findings/2 returned a finding whose line is not a number: " <>
            inspect(bad.line)}
 
+      not (is_list(notes) and not List.improper?(notes) and Enum.all?(notes, &is_binary/1)) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned notes that are not a list of strings: " <>
+           inspect(notes)}
+
       true ->
-        {:ok, Finding.assign_fingerprints(findings)}
+        {:ok, Finding.assign_fingerprints(findings), notes}
     end
   end
 
   defp check_findings({:error, message}, _source) when is_binary(message), do: {:error, message}
+
+  # `DebtCeiling.Build`'s.
+  defp check_findings({:error, {:not_compiled, message}} = error, _source)
+       when is_binary(message),
+       do: error
+
   defp check_findings({:error, reason}, _source), do: {:error, inspect(reason)}
 
   defp check_findings(other, source) do
     {:error,
-     "#{inspect(source)}.findings/2 returned #{inspect(other)}; expected {:ok, findings} or {:error, message}"}
+     "#{inspect(source)}.findings/2 returned #{inspect(other)}; expected {:ok, findings}, {:ok, findings, notes} or {:error, message}"}
   end
 
   defp key?([_ | _] = key), do: not List.improper?(key) and Enum.all?(key, &is_binary/1)
@@ -306,5 +381,5 @@ defmodule DebtCeiling.Runner do
   end
 
   defp source_failed(rule, message),
-    do: base_outcome(rule, Tier.status(rule.tier, true), message)
+    do: base_outcome(rule, Tier.error_status(rule.tier), message)
 end

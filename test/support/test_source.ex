@@ -32,6 +32,21 @@ defmodule DebtCeiling.TestLedgerSource do
   def default_policy, do: :ledger
 end
 
+defmodule DebtCeiling.TestPoliciesSource do
+  @moduledoc false
+  # Its policies are whatever the test puts in its process.
+  @behaviour DebtCeiling.Source
+
+  @impl true
+  def id, do: :test_policies_source
+  @impl true
+  def findings(_context, _opts), do: {:ok, []}
+  @impl true
+  def default_policy, do: :ceiling
+  @impl true
+  def policies, do: Process.get(__MODULE__)
+end
+
 defmodule DebtCeiling.TestBadSource do
   @moduledoc false
   @behaviour DebtCeiling.Source

@@ -169,4 +169,319 @@ defmodule DebtCeiling.Policy.CeilingTest do
 
     refute Ceiling.evaluate(rule(), findings(%{"a" => 2}), baseline(%{"a" => 2}), 2).violation
   end
+
+  describe "group_by" do
+    defp grouped(tier \\ :hard, column \\ 1),
+      do:
+        Rule.new(
+          name: :r,
+          source: __MODULE__,
+          policy: :ceiling,
+          tier: tier,
+          opts: [group_by: column]
+        )
+
+    # `%{{file, group} => n}` as findings keyed `[file, group]`.
+    defp calls(counts) do
+      Enum.flat_map(counts, fn {{file, group}, n} ->
+        List.duplicate(
+          Finding.new(rule: :r, kind: :k, file: file, key: [file, group], message: "m"),
+          n
+        )
+      end)
+    end
+
+    defp rows(counts),
+      do: %Baseline{
+        rule: :r,
+        rows: Map.new(counts, fn {{file, group}, n} -> {[file, group], n} end)
+      }
+
+    defp group(name, total, baseline_total, base_total, status),
+      do: %{
+        group: name,
+        total: total,
+        baseline_total: baseline_total,
+        base_total: base_total,
+        status: status
+      }
+
+    test "a group's rise fails while the rule's total is unchanged (a call moved between groups)" do
+      committed = rows(%{{"a", "A"} => 2, {"a", "B"} => 1})
+
+      out =
+        Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1, {"a", "B"} => 2}), committed, nil)
+
+      assert %Outcome{status: :fail, violation: true, total: 3, baseline_total: 3} = out
+      assert out.rose == [{["a", "B"], 1, 2}]
+      assert out.notes == ["B rose from 1 to 2 against the committed baseline"]
+
+      assert out.groups == [
+               group("A", 1, 2, nil, :pass),
+               group("B", 2, 1, nil, :rose)
+             ]
+    end
+
+    test "the same move fails an ungrouped rule only when its total rises" do
+      committed = %Baseline{rule: :r, rows: %{["a", "A"] => 2, ["a", "B"] => 1}}
+      out = Ceiling.evaluate(rule(), calls(%{{"a", "A"} => 1, {"a", "B"} => 2}), committed, nil)
+      assert %Outcome{status: :pass, violation: false, groups: []} = out
+    end
+
+    test "a move within a group passes and rose is empty" do
+      committed = rows(%{{"a", "A"} => 2})
+
+      out =
+        Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1, {"b", "A"} => 1}), committed, nil)
+
+      assert %Outcome{status: :pass, violation: false, rose: [], notes: []} = out
+      assert out.groups == [group("A", 2, 2, nil, :pass)]
+    end
+
+    test "a rise is judged at the rule's tier" do
+      committed = rows(%{{"a", "A"} => 1})
+      fs = calls(%{{"a", "A"} => 2})
+
+      assert %Outcome{status: :review, violation: true} =
+               Ceiling.evaluate(grouped(:reviewed), fs, committed, nil)
+
+      assert %Outcome{status: :pass, violation: true} =
+               Ceiling.evaluate(grouped(:advisory), fs, committed, nil)
+    end
+
+    test "a group absent from the committed baseline is new, not a violation" do
+      committed = rows(%{{"a", "A"} => 1})
+
+      out =
+        Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1, {"a", "B"} => 4}), committed, nil)
+
+      assert %Outcome{status: :pass, violation: false, rose: [], notes: []} = out
+      assert out.groups == [group("A", 1, 1, nil, :pass), group("B", 4, nil, nil, :new)]
+    end
+
+    test "without a committed baseline every group is new" do
+      out = Ceiling.evaluate(grouped(), calls(%{{"a", "B"} => 1, {"a", "A"} => 2}), :missing, nil)
+
+      assert %Outcome{status: :pass, baseline_total: nil, notes: ["no baseline yet"]} = out
+      assert out.groups == [group("A", 2, nil, nil, :new), group("B", 1, nil, nil, :new)]
+    end
+
+    test "a group that fell to zero is listed with total 0" do
+      committed = rows(%{{"a", "A"} => 1, {"a", "B"} => 2})
+      out = Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1}), committed, nil)
+
+      assert %Outcome{status: :pass, total: 1, baseline_total: 3} = out
+      assert out.groups == [group("A", 1, 1, nil, :pass), group("B", 0, 2, nil, :gone)]
+      assert out.notes == ["gone B (baseline 2): nothing is counted in it any more"]
+    end
+
+    test "a group gone against the base is compared with the base, and never fails by itself" do
+      base = rows(%{{"a", "A"} => 1, {"a", "B"} => 3})
+      # The committed file already lacks B, and still has C, which the base never had.
+      committed = rows(%{{"a", "A"} => 1, {"a", "C"} => 1})
+      out = Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1}), committed, base)
+
+      assert %Outcome{status: :pass, violation: false, rose: []} = out
+      assert out.notes == ["gone B (base 3): nothing is counted in it any more"]
+
+      assert out.groups == [
+               group("A", 1, 1, 1, :pass),
+               group("B", 0, nil, 3, :gone),
+               group("C", 0, 1, :missing, :pass)
+             ]
+    end
+
+    test "a tag's group cannot fall to nothing, so a gone one has lost its tag" do
+      rule = %{grouped() | source: DebtCeiling.Sources.DebtTags}
+      out = Ceiling.evaluate(rule, [], rows(%{{"a", "S.f/2"} => 3}), nil)
+
+      assert out.notes == [
+               "gone S.f/2 (baseline 3): its tag was removed or renamed (or is a dependency's, no " <>
+                 "longer called)"
+             ]
+    end
+
+    test "groups are sorted by name" do
+      fs = calls(%{{"a", "zeta"} => 1, {"a", "Alpha"} => 1, {"a", "mid"} => 1})
+      out = Ceiling.evaluate(grouped(), fs, :missing, nil)
+      assert Enum.map(out.groups, & &1.group) == ["Alpha", "mid", "zeta"]
+    end
+
+    test "a group's rise against the base fails even when the committed file was raised to match" do
+      base = rows(%{{"a", "A"} => 2, {"a", "B"} => 1})
+      counts = %{{"a", "A"} => 1, {"a", "B"} => 2}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :fail, violation: true, total: 3, base_total: 3} = out
+      assert out.rose == [{["a", "B"], 1, 2}]
+      assert out.notes == ["B rose from 1 to 2 against the base branch"]
+      assert out.groups == [group("A", 1, 1, 2, :pass), group("B", 2, 2, 1, :rose)]
+    end
+
+    test "a group absent from the base baseline is new, with a note and no violation" do
+      base = rows(%{{"a", "A"} => 1})
+      counts = %{{"a", "A"} => 1, {"b", "C"} => 3}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :pass, violation: false, rose: []} = out
+      assert out.notes == ["new C: 3"]
+      assert out.groups == [group("A", 1, 1, 1, :pass), group("C", 3, 3, :missing, :new)]
+    end
+
+    test "a group the base has and HEAD does not is a fall" do
+      base = rows(%{{"a", "A"} => 1, {"a", "B"} => 2})
+      counts = %{{"a", "A"} => 1}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :pass, violation: false} = out
+      assert out.notes == ["gone B (base 2): nothing is counted in it any more"]
+      assert out.groups == [group("A", 1, 1, 1, :pass), group("B", 0, nil, 2, :gone)]
+    end
+
+    test "rose lists the rose groups' rows from the side each rose against" do
+      # A rose against both sides, B against the base only, C against the committed baseline only.
+      committed =
+        rows(%{
+          {"a", "A"} => 1,
+          {"a", "B"} => 3,
+          {"b", "B"} => 1,
+          {"a", "C"} => 1,
+          {"a", "D"} => 1
+        })
+
+      base = rows(%{{"a", "A"} => 1, {"a", "B"} => 1, {"a", "C"} => 5, {"a", "D"} => 1})
+
+      fs =
+        calls(%{
+          {"a", "A"} => 2,
+          {"a", "B"} => 3,
+          {"b", "B"} => 1,
+          {"a", "C"} => 2,
+          {"a", "D"} => 1
+        })
+
+      out = Ceiling.evaluate(grouped(), fs, committed, base)
+
+      assert out.rose == [
+               {["a", "A"], 1, 2},
+               {["a", "B"], 1, 3},
+               {["a", "C"], 1, 2},
+               {["b", "B"], 0, 1}
+             ]
+
+      assert out.notes == [
+               "A rose from 1 to 2 against the committed baseline",
+               "C rose from 1 to 2 against the committed baseline",
+               "A rose from 1 to 2 against the base branch",
+               "B rose from 1 to 4 against the base branch"
+             ]
+
+      assert Enum.map(out.groups, & &1.status) == [:rose, :rose, :rose, :pass]
+    end
+
+    test "a tag whose callee has no call sites on the base is refused a rise (Review Focus 5)" do
+      tag = ["lib/p.ex", "(tag)", "P.f/1"]
+      call = ["lib/o.ex", "O.g/0", "P.f/1"]
+      base = %Baseline{rule: :r, rows: %{tag => 1}}
+      committed = %Baseline{rule: :r, rows: %{tag => 1, call => 1}}
+
+      fs =
+        for key <- [tag, call],
+            do: Finding.new(rule: :r, kind: :k, file: hd(key), key: key, message: "m")
+
+      out = Ceiling.evaluate(grouped(:hard, 2), fs, committed, base)
+
+      assert %Outcome{status: :fail, violation: true, base_total: 1} = out
+      assert out.rose == [{call, 0, 1}]
+      assert out.notes == ["P.f/1 rose from 1 to 2 against the base branch"]
+      assert out.groups == [group("P.f/1", 2, 2, 1, :rose)]
+    end
+
+    test "a new rule's groups are all new; the note is the rule's" do
+      counts = %{{"a", "A"} => 2}
+
+      for base <- [:missing, :missing_baseline] do
+        out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+        assert %Outcome{status: :pass, violation: false, base_total: nil, notes: [note]} = out
+
+        assert note in [
+                 "new rule: 2",
+                 "the base branch configures this rule but has no baseline for it: 2"
+               ]
+
+        assert out.groups == [group("A", 2, 2, :missing, :new)]
+      end
+    end
+
+    test "a base known only by its total is judged on the rule's total" do
+      counts = %{{"a", "A"} => 3}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), 2)
+
+      assert %Outcome{status: :fail, violation: true, base_total: 2} = out
+      assert out.notes == ["rose from 2 to 3 against the base branch"]
+      assert out.groups == [group("A", 3, 3, nil, :pass)]
+    end
+
+    test "a base with rows too short for the group column is judged on the rule's total" do
+      counts = %{{"a", "A"} => 5}
+      base = %Baseline{rule: :r, rows: %{["a"] => 1}}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :fail, violation: true, base_total: 1, rose: []} = out
+      assert out.notes == ["rose from 1 to 5 against the base branch"]
+      assert out.groups == [group("A", 5, 5, nil, :pass)]
+    end
+
+    test "a base with some short rows is judged on the rule's total, not per group" do
+      # Per group, B would be new; on the rule's total, 3 rose to 4.
+      counts = %{{"a", "A"} => 1, {"a", "B"} => 3}
+      base = %Baseline{rule: :r, rows: %{["a"] => 2, ["a", "A"] => 1}}
+      out = Ceiling.evaluate(grouped(), calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :fail, violation: true, base_total: 3} = out
+      assert out.notes == ["rose from 3 to 4 against the base branch"]
+      assert out.groups == [group("A", 1, 1, nil, :pass), group("B", 3, 3, nil, :pass)]
+
+      equal =
+        Ceiling.evaluate(grouped(), calls(%{{"a", "B"} => 3}), rows(%{{"a", "B"} => 3}), base)
+
+      assert %Outcome{status: :pass, violation: false, notes: []} = equal
+    end
+
+    test "a baseline row without the group column belongs to no group" do
+      committed = %Baseline{rule: :r, rows: %{["a"] => 5, ["a", "A"] => 1}}
+
+      out =
+        Ceiling.evaluate(grouped(), calls(%{{"a", "A"} => 1, {"a", "B"} => 1}), committed, nil)
+
+      assert %Outcome{status: :pass, total: 2, baseline_total: 6} = out
+      assert out.groups == [group("A", 1, 1, nil, :pass), group("B", 1, nil, nil, :new)]
+    end
+
+    test "check_keys/2 names the rule and the first finding key too short for group_by" do
+      assert Ceiling.check_keys(grouped(:hard, 1), calls(%{{"a", "A"} => 1})) == :ok
+      assert Ceiling.check_keys(rule(), findings(%{"a" => 1})) == :ok
+
+      short = Finding.new(rule: :r, kind: :k, file: "a", key: ["a"], message: "m")
+
+      assert Ceiling.check_keys(grouped(:hard, 1), calls(%{{"a", "A"} => 1}) ++ [short]) ==
+               {:error,
+                ~s(rule r: group_by: 1 needs finding keys with at least 2 columns, got: ["a"])}
+    end
+
+    test "check_keys/2 refuses a group_by a source passed that is not a column index" do
+      bad =
+        Rule.new(
+          name: :r,
+          source: __MODULE__,
+          policy: :ceiling,
+          tier: :hard,
+          opts: [group_by: "2"]
+        )
+
+      assert Ceiling.check_keys(bad, []) ==
+               {:error,
+                ~s{rule r: group_by must be a non-negative integer (a key column index), got: "2"}}
+    end
+  end
 end

@@ -1,0 +1,280 @@
+defmodule DebtCeiling.Compiler.MessagesTest do
+  use ExUnit.Case, async: true
+
+  alias DebtCeiling.Compiler.{Message, Messages}
+  alias DebtCeiling.Tags.Tag
+
+  @rule %{name: :debt_calls, tier: :hard}
+
+  defp tag(overrides \\ []) do
+    struct!(
+      %Tag{
+        target: {MyApp.Pricing, :compute, 2},
+        reason: "pricing v1",
+        instead: "MyApp.Pricing.quote/2",
+        until: ~D[2027-06-30],
+        file: "/project/lib/pricing.ex",
+        line: 12
+      },
+      overrides
+    )
+  end
+
+  defp site(tag, overrides \\ []) do
+    Map.merge(
+      %{
+        caller: {MyApp.Orders, :total, 1},
+        callee_tag: tag,
+        file: "lib/orders.ex",
+        line: 8,
+        at: nil,
+        via_macro: false
+      },
+      Map.new(overrides)
+    )
+  end
+
+  defp new(tag, overrides \\ []),
+    do:
+      Map.merge(
+        %{tag: tag, sites: [site(tag)], ceiling: 14, assumed: 0, verdict: {:rises, 15}},
+        Map.new(overrides)
+      )
+
+  defp text(new, rule \\ @rule), do: Messages.new_call(new, rule, false).text
+
+  describe "new_call/3" do
+    test "the full warning, exactly" do
+      assert text(new(tag())) == """
+             debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
+               Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.\
+             """
+    end
+
+    test "without until: and instead:" do
+      assert text(new(tag(until: nil, instead: nil))) == """
+             debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1).
+               This raises its ceiling 14 -> 15; CI refuses the rise.\
+             """
+    end
+
+    test "CI refuses the rise only for a hard rule" do
+      for tier <- [:reviewed, :advisory, nil] do
+        assert text(new(tag(instead: nil)), %{@rule | tier: tier}) =~
+                 ~r/\n  This raises its ceiling 14 -> 15\.\z/
+      end
+    end
+
+    test "a moved call says that the ceiling holds" do
+      assert text(new(tag(), verdict: :holds)) == """
+             debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
+               Use MyApp.Pricing.quote/2. Its ceiling of 14 holds; run mix debt_ceiling to update .debt_ceiling/debt_calls.txt.\
+             """
+    end
+
+    test "a rise that is larger if files that changed keep their calls" do
+      assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15})) =~
+               "\n  This raises its ceiling 14 -> 15 or more; CI refuses the rise."
+    end
+
+    test "calls counted from the baseline are named as such" do
+      assert text(new(tag(instead: nil), assumed: 1)) =~
+               "14 -> 15; CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
+                 "file is not compiled in this environment."
+
+      assert text(new(tag(instead: nil), assumed: 2, verdict: :holds)) =~
+               ".txt. 2 of its calls are counted from the baseline, as their files are not compiled in " <>
+                 "this environment."
+    end
+
+    test "a ceiling it cannot judge yet, or at all" do
+      files = ["apps/a/lib/a.ex", "apps/b/lib/b.ex"]
+
+      assert text(new(tag(), verdict: {:undecided, files})) =~
+               "\n  Use MyApp.Pricing.quote/2. Whether this raises its ceiling of 14 is not decided until " <>
+                 "apps/a/lib/a.ex, apps/b/lib/b.ex compile. If it stays undecided, add the :debt_ceiling " <>
+                 "compiler and the tracer to that app."
+
+      assert text(new(tag(instead: nil), verdict: {:undecided, ["lib/a.ex"]})) =~
+               "\n  Whether this raises its ceiling of 14 is not decided until lib/a.ex compiles."
+
+      assert text(new(tag(instead: nil), verdict: {:unknown, ["lib/a.ex"]})) =~
+               "\n  Whether its ceiling of 14 holds is not known: not every call in lib/a.ex is recorded."
+    end
+
+    test "a module tag, a call in a module body, a reason over several lines, no reason" do
+      tag = tag(target: MyApp.Legacy, reason: "old\n  adapter\n", until: nil, instead: nil)
+      new = new(tag, sites: [site(tag, caller: {MyApp.Orders, :body})])
+      assert text(new) =~ "debt: MyApp.Orders (body) now calls MyApp.Legacy (old adapter).\n"
+
+      assert text(new(tag(reason: nil))) =~ "(no reason given, due 2027-06-30)."
+    end
+
+    test "has a diagnostic for each call, at the place the code is written" do
+      tag = tag()
+      sites = [site(tag), site(tag, line: 3, at: {"lib/page.eex", 3})]
+      message = Messages.new_call(new(tag, sites: sites), @rule, false)
+
+      assert [first, second] = Message.diagnostics(message, "/project")
+      assert %Mix.Task.Compiler.Diagnostic{severity: :warning, position: 8} = first
+      assert first.file == "/project/lib/orders.ex"
+      assert first.compiler_name == "debt_ceiling"
+      assert first.message == message.text
+      assert {second.file, second.position} == {"/project/lib/page.eex", 3}
+
+      assert %{severity: :error} = Messages.new_call(new(tag), @rule, true)
+    end
+  end
+
+  test "unset/4: a tag without a ceiling says how to set one" do
+    tag = tag(until: nil)
+
+    assert Messages.unset(tag, [site(tag), site(tag)], %{@rule | tier: :hard}, :my_app).text ==
+             """
+             debt: MyApp.Pricing.compute/2 is tagged as debt (pricing v1) and has no ceiling yet: 2 call sites in my_app.
+               Run mix debt_ceiling and commit .debt_ceiling/debt_calls.txt to set it.\
+             """
+
+    assert Messages.unset(tag, [site(tag)], %{@rule | tier: nil}, :my_app).text == """
+           debt: MyApp.Pricing.compute/2 is tagged as debt (pricing v1) and has no ceiling yet: 1 call site in my_app.
+             Add a rule with source: :debt_tags to .debt_ceiling.exs to give it one.\
+           """
+  end
+
+  test "known/1 counts the known call sites" do
+    assert Messages.known(12) == "debt: 12 known call sites of tagged code in files just compiled"
+    assert Messages.known(1) == "debt: 1 known call site of tagged code in files just compiled"
+  end
+
+  test "tag_problems/2 names the tag, where it is and every problem" do
+    message =
+      Messages.tag_problems(
+        tag(problems: ["unknown key :untill", "reason is required"]),
+        "/project"
+      )
+
+    assert message.text ==
+             "debt: the tag of MyApp.Pricing.compute/2 (lib/pricing.ex:12) has problems: " <>
+               "unknown key :untill; reason is required"
+
+    assert [%{file: "/project/lib/pricing.ex", position: 12}] =
+             Message.diagnostics(message, "/project")
+  end
+
+  test "tag_problems/2 without a known file points at the config" do
+    message = Messages.tag_problems(tag(file: nil, line: nil, problems: ["p"]), "/project")
+    assert message.text == "debt: the tag of MyApp.Pricing.compute/2 has problems: p"
+
+    assert [%{file: "/project/.debt_ceiling.exs", position: 0}] =
+             Message.diagnostics(message, "/project")
+  end
+
+  test "a message without a place points at the config" do
+    message = Messages.problem("something is wrong", :error)
+    assert message.text == "debt: something is wrong"
+
+    assert [%{file: "/project/.debt_ceiling.exs", position: 0, severity: :error}] =
+             Message.diagnostics(message, "/project")
+  end
+
+  describe "overdue/2" do
+    test "the line for one caller, exactly" do
+      assert %{severity: :warning, print?: true, places: [{"lib/orders.ex", 8}], text: text} =
+               Messages.overdue([site(tag(reason: "pricing\n  v1."))], 12)
+
+      assert text ==
+               "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 " <>
+                 "(12 days): pricing v1."
+
+      assert Messages.overdue([site(tag(reason: nil))], 1).text =~ "(1 day): no reason given."
+      assert Messages.overdue([site(tag(reason: "Use x!"))], 1).text =~ ~r/\(1 day\): Use x!\z/
+    end
+
+    test "one line for the calls of a file, with each place" do
+      tag = tag()
+      again = site(tag, line: 3, at: {"lib/page.eex", 3})
+
+      assert %{places: [{"lib/orders.ex", 8}, {"lib/page.eex", 3}], text: text} =
+               Messages.overdue([site(tag), again], 1)
+
+      assert text ==
+               "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2 (2 times), overdue since " <>
+                 "2027-06-30 (1 day): pricing v1."
+
+      other = site(tag, caller: {MyApp.Orders, :tax, 1}, line: 9)
+      assert %{places: [_, _, _], text: text} = Messages.overdue([site(tag), again, other], 1)
+
+      assert text ==
+               "debt: 3 calls of MyApp.Pricing.compute/2 in lib/orders.ex, overdue since 2027-06-30 " <>
+                 "(1 day): pricing v1."
+    end
+  end
+
+  test "more_overdue/1 has no place" do
+    message = Messages.more_overdue(12)
+    assert message.text == "debt: and 12 more calls of overdue tags: run mix debt_ceiling"
+    assert Message.diagnostics(message, "/project") == []
+    assert Messages.more_overdue(1).text =~ "and 1 more call of"
+  end
+
+  test "failed/2 says why the compile fails" do
+    assert Messages.failed(1, false) ==
+             "debt: 1 new call of tagged code fails this compile: warnings are errors, and its tag is " <>
+               "strict or .debt_ceiling.exs sets warnings: :compiler"
+
+    assert Messages.failed(1, true) ==
+             Messages.failed(1, false) <>
+               "\n  If an app compiled later has just lost calls, run mix compile " <>
+               "--no-warnings-as-errors once."
+
+    assert Messages.failed(2, false) =~ "debt: 2 new calls of tagged code fail this compile: "
+  end
+
+  test "no_docs/2" do
+    assert %{severity: :error, text: text} = Messages.no_docs(:my_app, :all)
+    assert text == "debt: docs are disabled for my_app; debt tags cannot be read"
+
+    assert Messages.no_docs(:my_app, [MyApp.A, MyApp.B]).text ==
+             "debt: docs are missing for MyApp.A, MyApp.B in my_app; debt tags cannot be read. " <>
+               "Compile my_app with docs (mix compile --force)"
+  end
+
+  test "private_tag/3" do
+    assert Messages.private_tag("lib/a.ex", 3, "one/1").text ==
+             "debt: @doc debt: on the private one/1 (lib/a.ex:3) has no effect: Elixir drops the docs " <>
+               "of private functions. Tag a public function or the module."
+  end
+
+  test "dropped/1 names the files and the first error" do
+    assert Messages.dropped([{"lib/a.ex", ["boom", "bang"]}]).text ==
+             "debt: some calls in 1 file are not counted, as DebtCeiling.Tracer failed on them: " <>
+               "lib/a.ex (boom). This is a bug in debt_ceiling: please report it at " <>
+               "https://github.com/bglusman/debt_ceiling/issues."
+
+    files = for i <- 1..4, do: {"lib/#{i}.ex", ["e#{i}"]}
+
+    assert Messages.dropped(files).text =~
+             "in 4 files are not counted, as DebtCeiling.Tracer failed on them: lib/1.ex, lib/2.ex, " <>
+               "lib/3.ex and 1 more (e1). This"
+  end
+
+  test "other_version/1 has no list of files: it is most often all of them" do
+    assert Messages.other_version(3).text ==
+             "debt: the calls in 3 files are not counted, as another version of debt_ceiling recorded " <>
+               "them. Run mix compile --force once in this environment."
+  end
+
+  test "unrecorded/1 names the first files" do
+    assert Messages.unrecorded(["lib/a.ex"]).text ==
+             "debt: the calls in 1 file are not counted, as it has no current call record: lib/a.ex. " <>
+               "Run mix compile --force, and check that DebtCeiling.Tracer is in " <>
+               "elixirc_options[:tracers] for this environment."
+
+    files = for i <- 1..5, do: "lib/#{i}.ex"
+
+    assert Messages.unrecorded(files).text =~
+             "in 5 files are not counted, as they have no current"
+
+    assert Messages.unrecorded(files).text =~ ": lib/1.ex, lib/2.ex, lib/3.ex and 2 more. Run"
+  end
+end

@@ -1,9 +1,10 @@
 defmodule DebtCeiling.Runner.Base do
   @moduledoc false
   # The base side of a run (`--base REF`): the commit compared with, the files changed since it, the
-  # base config's rules (for the lifecycle) and the base baselines' totals.
+  # base config's rules (for the lifecycle) and the base baselines, whose rows a grouped ceiling
+  # compares group by group.
   #
-  # Base totals come from the base side's baseline files for every ceiling rule, whatever state the base
+  # Base baselines come from the base side's baseline files for every ceiling rule, whatever state the base
   # config is in: a branch can make the base config unreadable (say by deleting a module it calls), and
   # that must not turn the comparison off. The base config is used only for the lifecycle lists and to
   # see that a rule was absent (disabled) on the base side, which makes its stale baseline irrelevant.
@@ -28,7 +29,7 @@ defmodule DebtCeiling.Runner.Base do
   # config or another policy there, or no base baseline when the base config cannot be read);
   # `:missing_baseline` when the base config has the rule as a ceiling (or one it cannot build) but the
   # base side has no baseline for it; or `{:error, message}` when the base baseline cannot be read or
-  # parsed (a violation at the rule's tier).
+  # parsed (an error of the rule).
   @type total :: Baseline.t() | :missing | :missing_baseline | {:error, String.t()}
 
   @spec prepare(String.t(), String.t() | nil) :: {:ok, t() | nil} | {:error, String.t()}
@@ -65,7 +66,8 @@ defmodule DebtCeiling.Runner.Base do
     do: %{ref: b.ref, commit: b.commit, mode: b.mode, behind?: b.behind?}
 
   @doc false
-  # The base total of each ceiling rule (see `t:total/0`). Empty without a base.
+  # The base baseline (its rows, not only its total) of each ceiling rule (see `t:total/0`). Empty
+  # without a base.
   @spec ceiling_totals(t() | nil, String.t(), [Rule.t()]) :: %{atom() => total()}
   def ceiling_totals(nil, _root, _rules), do: %{}
 
@@ -145,7 +147,7 @@ defmodule DebtCeiling.Runner.Base do
     end
   end
 
-  # Any base baseline that cannot be read or parsed is an error at the rule's tier, never a skipped
+  # Any base baseline that cannot be read or parsed is an error of the rule, never a skipped
   # comparison: a branch could otherwise hide a rise behind a broken (or newer-format) base file.
   defp base_total(root, base, rule) do
     rel = Baseline.relative_path(rule.name)

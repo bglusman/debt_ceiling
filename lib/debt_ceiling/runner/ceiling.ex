@@ -21,6 +21,7 @@ defmodule DebtCeiling.Runner.Ceiling do
         ) :: {Outcome.t(), {atom(), non_neg_integer() | nil, non_neg_integer()} | nil}
   def run(%Rule{policy: :ceiling} = rule, mode, root, findings, base_total) do
     committed = Baseline.read(root, rule.name)
+    findings = check_keys(rule, findings)
 
     {base_total, base_error} =
       case base_total do
@@ -43,7 +44,7 @@ defmodule DebtCeiling.Runner.Ceiling do
           {%{failure(rule, :fail, message) | notes: [no_baseline_message(rule.name)]}, nil}
 
         {_mode, _committed, {:error, message}} ->
-          {failure(rule, Tier.status(rule.tier, true), message), nil}
+          {failure(rule, Tier.error_status(rule.tier), message), nil}
 
         {:update, committed, {:ok, findings}} ->
           update(rule, findings, committed, base_total, root)
@@ -58,21 +59,23 @@ defmodule DebtCeiling.Runner.Ceiling do
     {base_failed(outcome, rule, base_error), written}
   end
 
-  # A base baseline git could not read is treated like a failing source: a failure at the tier,
-  # signalled by `error` and status, not by `violation`.
+  # A finding key without the `group_by:` column fails the rule like a failing source.
+  defp check_keys(rule, {:ok, findings}) do
+    with :ok <- CeilingPolicy.check_keys(rule, findings), do: {:ok, findings}
+  end
+
+  defp check_keys(_rule, {:error, _message} = error), do: error
+
+  # A base baseline git could not read is treated like a failing source: signalled by `error` and status,
+  # not by `violation`.
   defp base_failed(outcome, _rule, nil), do: outcome
 
   defp base_failed(%Outcome{} = outcome, rule, message) do
-    status = worst(outcome.status, Tier.status(rule.tier, true))
+    status = Tier.worst(outcome.status, Tier.error_status(rule.tier))
 
     if outcome.error,
       do: %{outcome | status: status, notes: outcome.notes ++ [message]},
       else: %{outcome | status: status, error: message}
-  end
-
-  defp worst(a, b) do
-    rank = %{pass: 0, review: 1, fail: 2}
-    if rank[a] >= rank[b], do: a, else: b
   end
 
   defp committed_problem(rule, {:error, :conflict}), do: conflict_message(rule.name)
@@ -118,9 +121,10 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp check_committed(rule, outcome, committed) do
     case committed do
       %Baseline{} = old ->
-        if Baseline.total(old) > outcome.total,
-          do: check_failure(outcome, fall_message(rule.name)),
-          else: outcome
+        case committed_problems(rule, outcome, old) do
+          [] -> outcome
+          notes -> %{outcome | status: :fail, notes: outcome.notes ++ notes}
+        end
 
       :missing ->
         # "no baseline yet" is the local-mode note; here the failure note says it.
@@ -130,6 +134,31 @@ defmodule DebtCeiling.Runner.Ceiling do
         )
     end
   end
+
+  # A grouped rule's committed file is judged per group: a fall, or a counted group it lacks. Rows
+  # too short for the group column are in no group, so they are a fall of their own (a local run
+  # drops them).
+  defp committed_problems(rule, outcome, old) do
+    case Keyword.get(rule.opts, :group_by) do
+      nil ->
+        if Baseline.total(old) > outcome.total, do: [fall_message(rule.name)], else: []
+
+      column ->
+        short = if CeilingPolicy.short_rows?(old, column), do: [fall_message(rule.name)], else: []
+        short ++ for g <- outcome.groups, note = group_problem(rule.name, g), do: note
+    end
+  end
+
+  defp group_problem(name, %{baseline_total: nil, total: total} = g) when total > 0,
+    do: "no committed baseline for #{g.group}: run mix debt_ceiling and commit #{path(name)}"
+
+  defp group_problem(name, %{baseline_total: before, total: total} = g)
+       when is_integer(before) and before > total,
+       do: "uncommitted fall in #{g.group}: run mix debt_ceiling and commit #{path(name)}"
+
+  defp group_problem(_name, _group), do: nil
+
+  defp path(name), do: Baseline.relative_path(name)
 
   defp check_failure(outcome, note),
     do: %{outcome | status: :fail, notes: outcome.notes ++ [note]}

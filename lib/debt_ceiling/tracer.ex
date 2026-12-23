@@ -1,0 +1,406 @@
+defmodule DebtCeiling.Tracer do
+  @moduledoc """
+  A compiler tracer that records, for every compiled source file, the calls the compiler resolved,
+  so that the `:debt_ceiling` compiler can count the call sites of code tagged as debt.
+
+  Add it, with the compiler, only in the environments the dependency is installed in (an unguarded
+  entry breaks `MIX_ENV=prod mix compile`):
+
+      compilers: Mix.compilers() ++ if(Mix.env() in [:dev, :test], do: [:debt_ceiling], else: []),
+      elixirc_options: [
+        tracers: if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])
+      ]
+
+  It records remote and imported function and macro calls (captures, `use` and calls a macro
+  expands into included), imports, and struct expansions inside functions, each with its caller
+  (the module's function, or the module body) and line. Calls a macro generates with
+  `generated: true` or `location: :keep` are marked as such. It ignores the `behaviour_info/1` call
+  `@behaviour` makes, structs named in typespecs, and calls to `Kernel`, `Kernel.SpecialForms`,
+  `Module` and the compiler's own `:elixir_*` modules.
+
+  It does not see:
+
+    * dynamic calls (`apply/3`, a module in a variable);
+    * structs in module-body code (`@default %MyStruct{}`);
+    * calls in a module created in a process spawned while a file compiles (`Module.create/3` in
+      `Task.async/1`);
+    * calls in code compiled while a file compiles without that file's name
+      (`Code.compile_string/1`).
+
+  A call belongs to the file being compiled, also when its code is located in another one: a
+  template embedded with `@file`, or a function a macro defines with `location: :keep`. Such a call
+  also keeps the file and line it is located at.
+
+  Each file's calls are written when the file finishes compiling, to
+  `_build/<env>/debt_ceiling/calls/`, with the file's SHA-256 and the package version, so a stale
+  record is found by content rather than by mtime. The previous record is removed when the file
+  starts compiling. When Mix runs the whole `compile` task, and not only `compile.elixir`, one that
+  fails leaves no record of the files it compiled, and in one that succeeds the record of a file that
+  rescues the failure of one of its own modules is marked as such. Paths are relative to the project
+  root (the umbrella's in an umbrella); files outside it are not recorded. The tracer never raises
+  into the compiler: an internal error drops the event and is noted in the record, and without a Mix
+  project it records nothing.
+  """
+
+  alias DebtCeiling.{Calls, ManyFiles}
+  alias DebtCeiling.Calls.Paths
+
+  @call_events [:remote_function, :imported_function, :remote_macro, :imported_macro]
+  @imported_events [:imported_function, :imported_macro]
+  @max_errors 10
+
+  # The process dictionary holds a stack with one state per file this process is compiling, the
+  # innermost first (code evaluated while a file compiles may start another). Events go to the
+  # innermost file, never to `env.file`, which `@file` and `location: :keep` change. A file that is
+  # not recorded has `nil` on the stack, so that every `:stop` pops its own `:start`.
+  @stack {__MODULE__, :files}
+
+  # In the process that runs a compile: until when its callbacks wait for records (`await_stop/3`).
+  @deadline {__MODULE__, :deadline}
+
+  @doc false
+  @spec trace(tuple() | atom(), Macro.Env.t()) :: :ok
+  def trace(event, env) do
+    handle(event, env)
+    :ok
+  catch
+    kind, reason ->
+      note_error(event, kind, reason)
+      :ok
+  end
+
+  defp handle(:start, %Macro.Env{file: file}) do
+    Process.put(@stack, [nil | stack()])
+    put_current(start(file))
+  end
+
+  defp handle(:stop, _env) do
+    case stack() do
+      [state | rest] ->
+        Process.put(@stack, rest)
+        stop(state, rest)
+
+      [] ->
+        :ok
+    end
+  end
+
+  # Every module that opens and compiles completely is reported by both events, so a difference at
+  # the file's `:stop` means that a module failed.
+  defp handle(:defmodule, _env), do: count_open(1)
+  defp handle({:on_module, _bytecode, _ignore}, _env), do: count_open(-1)
+
+  defp handle({kind, meta, module, fun, arity}, env) when kind in @call_events do
+    cond do
+      fun == :behaviour_info and arity == 1 -> :ok
+      env.function == {:__info__, 1} -> :ok
+      true -> add(env, kind, meta, {module, fun, arity})
+    end
+  end
+
+  defp handle({:import, meta, module, _opts}, env), do: add(env, :import, meta, {module, :import})
+
+  # With no enclosing function, a struct expansion comes from a typespec (or a module attribute).
+  defp handle({:struct_expansion, _meta, _module, _keys}, %Macro.Env{function: nil}), do: :ok
+
+  defp handle({:struct_expansion, meta, module, _keys}, env),
+    do: add(env, :struct_expansion, meta, {module, :struct})
+
+  defp handle(_event, _env), do: :ok
+
+  # The old record goes first, so an interrupted compile or a failed write never leaves one behind.
+  #
+  # The hash is taken here, just after the compiler read the file. A save between the two gives a
+  # record of the old calls under the new content's hash; Mix sees the newer mtime and compiles the
+  # file again next time, which replaces the record.
+  defp start(file) do
+    root = Paths.root()
+
+    with dir when is_binary(dir) <- Paths.calls_dir(),
+         {:ok, rel} <- Paths.relative(file, root),
+         _ = File.rm(Calls.record_path(dir, rel)),
+         shared = after_compile(root, dir, rel),
+         {:ok, content} <- ManyFiles.read(file) do
+      %{
+        shared: shared,
+        file: file,
+        root: root,
+        dir: dir,
+        rel: rel,
+        sha256: Calls.hash(content),
+        open: 0,
+        count: 0,
+        events: [],
+        errors: []
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  # What the callback of a file and its `:stop` event tell each other, in an `:atomics`: the result of the
+  # compile (`result/1`), 1 once the event is over, and 1 before that if the record is not complete. Almost
+  # every record is, so that the callbacks, which run one after the other, need not read them all again.
+  @result 1
+  @stopped 2
+  @incomplete 3
+
+  # For how long the callbacks of a compile wait, in all.
+  @wait_ms 1_000
+
+  # Only the result of the whole compile says what a record is worth. One callback for each file: files
+  # compile in processes of their own, which share nothing that says the first has registered. Mix runs
+  # the callbacks once `compile.elixir` returns. When that task is run directly, as a code reloader does,
+  # they wait for the next whole `compile` in the VM and get its result, which is not theirs.
+  #
+  # The compile can be over before the file's `:stop` event has written the record, and Mix may end the VM
+  # right after the callbacks. So the callback waits for that event, but not for long. The result is kept
+  # where a record that comes later still finds it: whichever comes last, the callback or the record,
+  # settles it.
+  defp after_compile(root, dir, rel) do
+    shared = :atomics.new(3, [])
+    compiler = self()
+    started_at = System.monotonic_time()
+
+    if Paths.mix_project?() do
+      Mix.Task.Compiler.after_compiler(:elixir, fn compiled ->
+        :atomics.put(shared, @result, result(compiled))
+        await_stop(shared, compiler, started_at)
+        settle(shared, root, dir, rel)
+        compiled
+      end)
+    end
+
+    shared
+  end
+
+  # Until the file's `:stop` event is over, or the process that compiled the file, without which no record
+  # comes.
+  defp await_stop(shared, compiler, started_at) do
+    if not stopped?(shared, compiler),
+      do: await_stop_until(shared, compiler, deadline(started_at))
+  end
+
+  defp await_stop_until(shared, compiler, deadline) do
+    if not stopped?(shared, compiler) and System.monotonic_time() < deadline do
+      Process.sleep(1)
+      await_stop_until(shared, compiler, deadline)
+    end
+  end
+
+  # A callback cannot wait for its own process.
+  defp stopped?(shared, compiler),
+    do: :atomics.get(shared, @stopped) == 1 or compiler == self() or not Process.alive?(compiler)
+
+  # One for all files of a compile, whose callbacks run in one process after all of them have started. One
+  # set before this file started is of an earlier compile.
+  defp deadline(started_at) do
+    case Process.get(@deadline) do
+      {set_at, deadline} when set_at >= started_at ->
+        deadline
+
+      _none_or_earlier ->
+        now = System.monotonic_time()
+        deadline = now + System.convert_time_unit(@wait_ms, :millisecond, :native)
+        Process.put(@deadline, {now, deadline})
+        deadline
+    end
+  end
+
+  @not_known 0
+  @failed -1
+
+  # `@failed`, or the time in seconds at which the compile that succeeded started. With `:noop` nothing was
+  # compiled: the callback is left from a compile that did not run it.
+  #
+  # With `--warnings-as-errors`, Elixir 1.18 and later save the compile, so that the next one has nothing
+  # to do, and then return an error with nothing but warnings. Its records are as good as any.
+  defp result({:noop, _diagnostics}), do: @not_known
+  defp result({:ok, _diagnostics}), do: started()
+
+  defp result({:error, diagnostics}) do
+    if diagnostics != [] and Enum.all?(diagnostics, &(&1.severity != :error)),
+      do: started(),
+      else: @failed
+  end
+
+  # Mix gives its manifest the time at which the compile started.
+  defp started do
+    times =
+      for manifest <- Mix.Tasks.Compile.Elixir.manifests(),
+          {:ok, %File.Stat{mtime: mtime}} <- [ManyFiles.stat(manifest)],
+          do: mtime
+
+    Enum.max(times, fn -> @not_known end)
+  end
+
+  # A failed compile may have expanded a macro that is not there any more, and Mix does not always
+  # compile the file again (1.17 and 1.18 do not when the cause is put back with its old mtime), so its
+  # records go, complete or not. In one that succeeded, the file rescued the failure of its module, if the
+  # record is of that compile. One written before it started stays incomplete, which costs a forced compile
+  # at most.
+  defp settle(shared, root, dir, rel) do
+    case :atomics.get(shared, @result) do
+      @not_known ->
+        :ok
+
+      @failed ->
+        Calls.delete(dir, [rel])
+
+      started ->
+        with 1 <- :atomics.get(shared, @incomplete),
+             {%{^rel => record}, [{^rel, :incomplete}]} <- Calls.load(root, [rel], dir),
+             true <- System.convert_time_unit(record.compiled_at, :native, :second) >= started,
+             do: Calls.write(dir, %{record | complete: :rescued})
+    end
+  end
+
+  defp stop(nil, _rest), do: :ok
+
+  # Code compiled under the name of a file still compiling (a macro calling `Code.compile_string/2`
+  # with `__CALLER__.file`) is part of that file: its events join the file's own, and only the
+  # outermost `:stop` writes the record. `rel` names the record, so a relative form of the name
+  # matches too.
+  defp stop(%{rel: rel} = state, rest) do
+    case Enum.find_index(rest, &match?(%{rel: ^rel}, &1)) do
+      nil ->
+        write(state)
+
+      index ->
+        Process.put(@stack, List.update_at(rest, index, &merge(&1, state)))
+        :atomics.put(state.shared, @stopped, 1)
+    end
+  end
+
+  defp merge(outer, inner) do
+    events = Enum.map(inner.events, &%{&1 | index: &1.index + outer.count})
+
+    %{
+      outer
+      | open: outer.open + inner.open,
+        count: outer.count + inner.count,
+        events: events ++ outer.events,
+        errors: Enum.take(Enum.uniq(outer.errors ++ inner.errors), @max_errors)
+    }
+  end
+
+  # A module still open here failed: the record misses its later calls, so it is not complete. A
+  # failure outside any module (a `raise` at the top level, after complete modules) is not visible
+  # here, but it fails the compile (`settle/4`).
+  defp write(state) do
+    if state.open != 0, do: :atomics.put(state.shared, @incomplete, 1)
+
+    Calls.write(state.dir, %{
+      file: state.rel,
+      sha256: state.sha256,
+      version: Calls.version(),
+      compiled_at: System.os_time(),
+      complete: state.open == 0,
+      calls: calls(state.events),
+      errors: Enum.reverse(state.errors)
+    })
+
+    settle(state.shared, state.root, state.dir, state.rel)
+    :atomics.put(state.shared, @stopped, 1)
+  end
+
+  defp stack, do: Process.get(@stack, [])
+
+  defp current, do: List.first(stack())
+
+  defp put_current(state), do: Process.put(@stack, [state | tl(stack())])
+
+  defp count_open(change) do
+    with %{open: open} = state <- current(), do: put_current(%{state | open: open + change})
+  end
+
+  defp add(env, kind, meta, callee) do
+    with %{count: count, events: events} = state <- current(),
+         false <- Calls.compiler_module?(elem(callee, 0)) do
+      line = Keyword.get(meta, :line) || env.line
+
+      event = %{
+        index: count,
+        caller: caller(env),
+        callee: callee,
+        line: line,
+        column: Keyword.get(meta, :column),
+        at: at(env.file, line, state),
+        kind: kind,
+        via_macro: Keyword.get(meta, :generated) == true or Keyword.has_key?(meta, :keep)
+      }
+
+      put_current(%{state | count: count + 1, events: [event | events]})
+    end
+  end
+
+  # Where the code is located when that is not the file being compiled: relative to the root when
+  # inside it, as given otherwise.
+  defp at(file, _line, %{file: file}), do: nil
+
+  defp at(file, line, %{root: root}) do
+    case Paths.relative(file, root) do
+      {:ok, rel} -> {rel, line}
+      :error -> {file, line}
+    end
+  end
+
+  defp caller(%Macro.Env{module: module, function: {fun, arity}}), do: {module, fun, arity}
+  defp caller(%Macro.Env{module: module}), do: {module, :body}
+
+  # Elixir may report one call site as both an imported and a remote event (1.17 does). Events of
+  # one site (caller, callee, line, column and location) are split into the imported and the remote
+  # ones and the larger group kept, so the pair counts once while a macro expanding into one call
+  # twice keeps both. Most sites have no imported event, and are not grouped.
+  defp calls(events) do
+    {imported, remote} = Enum.split_with(events, &(&1.kind in @imported_events))
+    imported_sites = MapSet.new(imported, &site/1)
+
+    {twice, once} =
+      if imported == [],
+        do: {[], remote},
+        else: Enum.split_with(remote, &(site(&1) in imported_sites))
+
+    (once ++ larger_groups(imported, twice))
+    |> Enum.sort_by(&{&1.line, &1.index})
+    |> Enum.map(&call/1)
+  end
+
+  defp larger_groups(imported, remote) do
+    remote = Enum.group_by(remote, &site/1)
+
+    imported
+    |> Enum.group_by(&site/1)
+    |> Enum.flat_map(fn {site, imported} ->
+      remote = Map.get(remote, site, [])
+      if length(remote) > length(imported), do: remote, else: imported
+    end)
+  end
+
+  defp site(event),
+    do: {event.caller, event.callee, event.line, event.column, event.at, family(event.kind)}
+
+  defp call(%{caller: caller, callee: callee, line: line, kind: kind, via_macro: macro?, at: at}) do
+    call = %{caller: caller, callee: callee, line: line, kind: kind, via_macro: macro?}
+    if at, do: Map.put(call, :at, at), else: call
+  end
+
+  defp family(kind) when kind in [:remote_function, :imported_function], do: :function
+  defp family(kind) when kind in [:remote_macro, :imported_macro], do: :macro
+  defp family(kind), do: kind
+
+  defp note_error(event, kind, reason) do
+    with %{errors: errors} = state <- current(),
+         message = error_message(event, kind, reason),
+         true <- length(errors) < @max_errors and message not in errors do
+      put_current(%{state | errors: [message | errors]})
+    end
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp error_message(event, kind, reason) do
+    name = if is_tuple(event), do: elem(event, 0), else: event
+    "#{inspect(name)}: " <> Exception.format_banner(kind, reason)
+  end
+end

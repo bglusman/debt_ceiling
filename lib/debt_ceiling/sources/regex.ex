@@ -104,7 +104,7 @@ defmodule DebtCeiling.Sources.Regex do
       end)
       |> case do
         {:ok, per_file} ->
-          {:ok, per_file |> Enum.reverse() |> Enum.concat() |> Finding.assign_fingerprints()}
+          {:ok, per_file |> Enum.reverse() |> Enum.concat()}
 
         error ->
           error

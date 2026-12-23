@@ -7,7 +7,7 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
 
       mix debt_ceiling.explain RULE
 
-  The project is compiled first when a rule's source is a module of its own (not a built-in one).
+  The project is compiled first when a rule's source is a module of its own.
 
   Exit status: 0, or 1 when the rule or the config is missing.
   """
