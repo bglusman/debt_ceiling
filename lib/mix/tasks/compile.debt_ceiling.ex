@@ -51,6 +51,10 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   does not have, `@doc debt:` on a private function (Elixir drops the docs of private functions), files
   whose calls were not recorded, and a config or baseline it cannot read.
 
+  The package's own tasks (`mix debt_ceiling` and the others that compile the project) pass the switch
+  `--debt-quiet`: their report lists the new calls, the tags without a ceiling and the overdue ones itself, so
+  the compile does not say them again. It still prints what is an error, and every problem.
+
   ## What fails a compile
 
   By default nothing does: the messages are warnings, and `mix debt_ceiling --check` decides in CI. When
@@ -110,7 +114,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     case load_config(app.root) do
       {:ok, config} ->
         manifest = Manifest.read(app.manifest)
-        app |> Check.run(config, manifest, warnings_as_errors?(args)) |> finish(app)
+        app |> Check.run(config, manifest, warnings_as_errors?(args)) |> finish(app, args)
 
       {:error, :not_found} ->
         _ = File.rm(app.manifest)
@@ -120,7 +124,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
       {:error, message} ->
         kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
         problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
-        kept |> Map.merge(problem) |> finish(app)
+        kept |> Map.merge(problem) |> finish(app, args)
     end
   end
 
@@ -140,7 +144,14 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     Keyword.get(switches, :warnings_as_errors, options[:warnings_as_errors] == true)
   end
 
-  defp finish(result, app) do
+  # The package's own tasks pass this switch: their report says the new calls, the tags without a ceiling
+  # and the overdue ones itself. An error is always printed.
+  defp quiet?(args) do
+    {switches, _args, _unknown} = OptionParser.parse(args, strict: [debt_quiet: :boolean])
+    Keyword.get(switches, :debt_quiet, false)
+  end
+
+  defp finish(result, app, args) do
     diagnostics = Enum.flat_map(result.messages, &Message.diagnostics(&1, app.root))
 
     # A manifest that cannot be written costs the next run only: every file counts as just compiled.
@@ -150,7 +161,12 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
     # Mix prints nothing for a custom compiler's diagnostics.
     shell = Mix.shell()
-    for %{print?: true, text: text} <- result.messages, do: shell.error(text)
+    quiet? = quiet?(args)
+
+    for %{print?: true, text: text} = message <- result.messages,
+        not (quiet? and message.reported? and message.severity != :error),
+        do: shell.error(text)
+
     if result.failed > 0, do: shell.error(Messages.failed(result.failed, App.siblings(app) != []))
     if result.known > 0, do: shell.info(Messages.known(result.known))
 

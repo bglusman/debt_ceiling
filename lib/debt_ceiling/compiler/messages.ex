@@ -23,7 +23,8 @@ defmodule DebtCeiling.Compiler.Messages do
     %Message{
       text: text,
       severity: if(fails?, do: :error, else: :warning),
-      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
 
@@ -85,7 +86,8 @@ defmodule DebtCeiling.Compiler.Messages do
       text:
         "debt: #{Join.callee_name(tag.target)} is tagged as debt (#{why(tag)}) and has no ceiling " <>
           "yet: #{count(sites, "call site")} in #{app}.\n  #{how}",
-      places: Enum.map(Enum.take(sites, 1), &(&1.at || {&1.file, &1.line}))
+      places: Enum.map(Enum.take(sites, 1), &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
 
@@ -112,7 +114,8 @@ defmodule DebtCeiling.Compiler.Messages do
       text:
         "debt: #{calls}, overdue since #{tag.until} (#{count(days, "day")}): " <>
           Words.reason(tag.reason) <> Words.use_instead(tag.instead),
-      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
 

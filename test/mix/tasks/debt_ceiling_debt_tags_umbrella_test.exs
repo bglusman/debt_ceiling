@@ -136,10 +136,25 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     edit.(".debt_ceiling.exs", "debt_tags:", "deadlines: [on_due: :fail], debt_tags:")
 
     assert {1, output} = run(dir, ["debt_ceiling"])
-    assert output =~ "debt: Back.Report.sum/1 calls #{@compute}, overdue since 2020-01-31"
-    assert output =~ "debt: Front.Orders.total/1 calls #{@compute}, overdue since 2020-01-31"
-    # The date is still shown.
-    assert output =~ "Old.Client.put/1 is tagged as debt (the dependency's own, due 2020-01-31)"
+    # The report says it once, with both files; the compiler's lines are not said again.
+    assert output =~
+             "#{@compute} was due 2020-01-31 (" <>
+               "#{Date.diff(Date.utc_today(), ~D[2020-01-31])} days ago): v1. 2 call sites in " <>
+               "apps/back/lib/report.ex, apps/front/lib/orders.ex. Fails the run."
+
+    refute output =~ "debt: Back.Report.sum/1 calls"
+
+    # The dependency's date is still shown.
+    assert {0, _} = run(dir, ["debt_ceiling.report", "--format", "json", "--out", "r.json"])
+
+    assert %{"rules" => [%{"findings" => findings}]} =
+             dir |> Path.join("r.json") |> File.read!() |> Jason.decode!()
+
+    assert %{"data" => %{"until" => "2020-01-31"}} =
+             Enum.find(
+               findings,
+               &(&1["key"] == ["vendor/old/lib/client.ex", "(tag)", "Old.Client.put/1"])
+             )
 
     for args <- [[], ["--check"]] do
       assert {1, output} = run(dir, ["debt_ceiling" | args])

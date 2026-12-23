@@ -49,6 +49,45 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       assert {0, ["debt: 1 known call site" <> _], _} = compile(dir)
     end
 
+    test "a compile one of the package's tasks started leaves the report to say it", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{".debt_ceiling.exs" => @hard_rule, "lib/orders.ex" => with_new_call()})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}], :owed)
+
+      # The task's own report lists the new call, the tag without a ceiling and an overdue tag.
+      assert {0, ["debt: 1 known call site" <> _], output} = compile(dir, ["--debt-quiet"])
+      refute output =~ "now calls"
+
+      write(dir, %{
+        "lib/pricing.ex" => String.replace(@pricing, "2999-06-30", "2020-01-31"),
+        ".debt_ceiling.exs" => "[rules: [debt_calls: [source: :debt_tags]]]"
+      })
+
+      File.rm_rf!(Path.join(dir, ".debt_ceiling"))
+      assert {0, lines, _} = compile(dir, ["--debt-quiet", "--force"])
+      refute Enum.any?(lines, &(&1 =~ "no ceiling yet" or &1 =~ "overdue since"))
+
+      # A plain compile still says it.
+      assert {0, lines, _} = compile(dir, ["--force"])
+      assert Enum.any?(lines, &(&1 =~ "no ceiling yet"))
+      assert Enum.any?(lines, &(&1 =~ "overdue since"))
+    end
+
+    test "a compile a task started still fails, and says why, for a new strict call", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{
+        "lib/pricing.ex" => strict(@pricing),
+        "lib/orders.ex" => with_new_call()
+      })
+
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+
+      assert {1, lines, _} = compile(dir, ["--debt-quiet", "--warnings-as-errors"])
+      assert Enum.any?(lines, &(&1 =~ "fails this compile"))
+    end
+
     test "a renamed caller keeps the ceiling", %{tmp_dir: dir} do
       shop(dir, %{"lib/pricing.ex" => strict(@pricing)})
       renamed = ["lib/orders.ex", "Shop.Orders.before/1", "Shop.Pricing.compute/2"]

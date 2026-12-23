@@ -128,7 +128,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, output} = debt(dir)
       assert rows(dir) == Map.new([@compute_tag, @round_tag, @total, @tax])
-      assert output =~ "#{@compute} is tagged as debt (pricing v1) and has no ceiling yet: 2 call"
+      assert output =~ "new #{@compute}: 3"
+      # The task's report says it; the compiler's own line is not said again.
+      refute output =~ "has no ceiling yet"
 
       File.rm!(Path.join(dir, ".debt_ceiling/debt_calls.txt"))
       config = "[rules: [debt_calls: [source: :debt_tags, count_macro_generated: false]]]"
@@ -136,7 +138,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, output} = debt(dir)
       assert rows(dir) == Map.new([@compute_tag, @round_tag, @total])
-      assert output =~ "#{@compute} is tagged as debt (pricing v1) and has no ceiling yet: 1 call"
+      assert output =~ "new #{@compute}: 2"
     end
 
     test "the JSON report names the reason, the replacement and where a call is written", %{

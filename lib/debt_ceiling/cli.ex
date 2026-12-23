@@ -36,7 +36,7 @@ defmodule DebtCeiling.CLI do
   @spec prepare_project((String.t(), [String.t()] -> term()), String.t()) :: :ok
   def prepare_project(run_task \\ &Mix.Task.run/2, root \\ root()) do
     run_task.("loadpaths", [])
-    if own_sources?(root), do: run_task.("compile", ["--no-warnings-as-errors"])
+    if own_sources?(root), do: run_task.("compile", ["--no-warnings-as-errors", "--debt-quiet"])
     :ok
   end
 
