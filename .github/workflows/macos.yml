@@ -1,0 +1,36 @@
+name: macOS
+
+# macOS has symlinked temp dirs, which git resolves in what it reports. A workflow of its own, not on pull
+# requests: GitHub often has no Mac free and cancels the job after 15 minutes, which must not fail CI. To run
+# it on a branch, start it by hand.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: macOS
+    runs-on: macos-latest
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "29"
+
+      - run: mix deps.get
+
+      - run: mix compile --warnings-as-errors
+
+      - run: mix test
