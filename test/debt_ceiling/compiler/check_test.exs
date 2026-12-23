@@ -129,10 +129,33 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config))
   end
 
-  test "a file the tracer dropped a call of is reported, and no ceiling holds on its account", %{
-    app: app,
-    config: config
-  } do
+  # Mix 1.17 does not compile such a file again when what made it fail was put back.
+  test "vouches for an incomplete record only when this run wrote it", %{app: app, config: config} do
+    record = record(app, complete: false)
+    :ok = Calls.write(app.calls_dir, record)
+    result = run(app, config)
+    manifest = %Manifest{files: result.files}
+    assert Manifest.vouches?(manifest, record)
+
+    left = record(app, complete: false, compiled_at: 7)
+    :ok = Calls.write(app.calls_dir, left)
+    assert run(app, config).files == %{}
+    refute Manifest.vouches?(%Manifest{files: run(app, config, manifest).files}, left)
+
+    # Seen by the run that wrote it.
+    seen = %Manifest{files: %{"lib/a.ex" => %{compiled_at: 7, private_tags: []}}}
+    assert Manifest.vouches?(%Manifest{files: run(app, config, seen).files}, left)
+
+    :ok = Calls.write(app.calls_dir, record(app, compiled_at: 7))
+    assert %{"lib/a.ex" => %{compiled_at: 7}} = run(app, config).files
+  end
+
+  test "a file the tracer dropped a call of is reported\
+, and no ceiling holds on its account",
+       %{
+         app: app,
+         config: config
+       } do
     # As many calls as the baseline has, at another place.
     rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.before/0", "Old"] => 2}
     :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})

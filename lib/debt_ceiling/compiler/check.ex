@@ -14,7 +14,8 @@ defmodule DebtCeiling.Compiler.Check do
   # check can decide it does, at the latest the last one compiled.
 
   alias DebtCeiling.{Baseline, Calls, Config, Join, Rule}
-  alias DebtCeiling.Compiler.{App, AppTags, Manifest, Message, Messages, NewCalls, PrivateTags}
+  alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
+  alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
 
   @type result :: %{
           messages: [Message.t()],
@@ -80,13 +81,31 @@ defmodule DebtCeiling.Compiler.Check do
         messages =
           unrecorded(stale) ++
             dropped(stale, records) ++
-            tag_messages ++ private_tags(result.files) ++ judged.messages
+            tag_messages ++
+            missing_functions(app, config, calling) ++
+            private_tags(result.files) ++ judged.messages
 
         Map.merge(result, %{judged | messages: messages})
 
       {:error, messages} ->
         %{result | messages: messages}
     end
+  end
+
+  # In an umbrella only by the apps that have or call the module, not by each app.
+  defp missing_functions(app, config, records) do
+    concerned? =
+      if App.siblings(app) == [] do
+        fn _module -> true end
+      else
+        own = for {module, _beam} <- App.modules(app), do: module
+        called = for %{calls: calls} <- records, %{callee: callee} <- calls, do: elem(callee, 0)
+        &(&1 in MapSet.new(own ++ called))
+      end
+
+    for tag <- ConfigTags.missing(app, config.debt_tags, App.undeclared(app)),
+        concerned?.(elem(tag.target, 0)),
+        do: Messages.problem(ConfigTags.text(tag))
   end
 
   # Without a rule the calls are still compared with the default rule's baseline, if there is one, but
@@ -176,13 +195,21 @@ defmodule DebtCeiling.Compiler.Check do
 
   defp compiled(records, manifest) do
     for {file, record} <- records,
-        manifest.files[file][:compiled_at] != record.compiled_at,
+        not Manifest.vouches?(manifest, record),
         into: MapSet.new(),
         do: file
   end
 
+  # An incomplete record that this run did not write was left by a compile that failed: it is not vouched
+  # for, though Mix may not compile the file again.
   defp manifest_files(app, records, manifest, compiled) do
-    Map.new(records, fn {file, record} ->
+    left = fn {file, record} ->
+      not record.complete and file in compiled and not Manifest.since_start?(record)
+    end
+
+    records
+    |> Enum.reject(left)
+    |> Map.new(fn {file, record} ->
       if file in compiled do
         tags =
           case File.read(Path.join(app.root, file)) do
@@ -321,8 +348,6 @@ defmodule DebtCeiling.Compiler.Check do
         do: {Path.basename(path, Path.extname(path)), source_paths}
   end
 
-  # An incomplete record is all there will be when the file's own app was checked after it was written:
-  # that compile succeeded. Otherwise it failed, and the file is compiled again.
-  defp accepted?(%{file: file, compiled_at: at}, manifests),
-    do: Enum.any?(manifests, fn {_path, seen} -> seen.files[file][:compiled_at] == at end)
+  defp accepted?(record, manifests),
+    do: Enum.any?(manifests, fn {_path, manifest} -> Manifest.vouches?(manifest, record) end)
 end

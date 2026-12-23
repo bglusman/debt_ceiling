@@ -76,6 +76,19 @@ defmodule DebtCeiling.Compiler.Manifest do
   def this_vm?(%__MODULE__{vm: vm}), do: vm == vm()
 
   @doc false
+  # Whether a record was written since this VM started.
+  @spec since_start?(Calls.t()) :: boolean()
+  def since_start?(%{compiled_at: at}), do: at >= vm()
+
+  @doc false
+  # Whether the app's compiler saw the record, of one of its files, after a compile that succeeded. An
+  # incomplete record is then all there will be; otherwise its compile failed, and Mix compiles the file
+  # again.
+  @spec vouches?(t(), Calls.t()) :: boolean()
+  def vouches?(%__MODULE__{files: files}, %{file: file, compiled_at: at}),
+    do: files[file][:compiled_at] == at
+
+  @doc false
   @spec write(Path.t(), t()) :: :ok | {:error, String.t()}
   def write(path, %__MODULE__{} = manifest) do
     manifest = %{manifest | vm: vm()}
