@@ -117,7 +117,7 @@ defmodule DebtCeiling.CLI do
   def load_config! do
     case Config.load(root()) do
       {:ok, config} -> config
-      {:error, :not_found} -> fail!(Runner.no_config_message())
+      {:error, :not_found} -> fail!(Runner.missing_config_message(root()))
       {:error, message} -> fail!(message)
     end
   end

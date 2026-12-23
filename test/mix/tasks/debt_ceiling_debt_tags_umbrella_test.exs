@@ -122,6 +122,24 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     assert output =~ "apps/back/lib/more.ex Back.More.one/0 #{@compute}: 0 -> 1 (line 2)"
   end
 
+  test "from an app's directory, the message names the umbrella's root", %{tmp_dir: dir} do
+    app = Path.join(dir, "apps/back")
+
+    for task <- [["debt_ceiling"], ["debt_ceiling.explain", "debt_calls"]] do
+      assert {1, output} = run(app, task)
+
+      assert output =~
+               "No .debt_ceiling.exs found in apps/back, but the project it is part of has one: run " <>
+                 "this in #{dir}."
+
+      refute output =~ "Create one"
+    end
+
+    File.rm!(Path.join(dir, ".debt_ceiling.exs"))
+    assert {1, output} = run(app, ["debt_ceiling"])
+    assert output =~ "No .debt_ceiling.exs found. Create one"
+  end
+
   test "records gone from one app: every app is compiled once more", %{tmp_dir: dir} do
     assert {0, _} = run(dir, ["debt_ceiling"])
     File.rm_rf!(Path.join(dir, "_build/dev/debt_ceiling"))

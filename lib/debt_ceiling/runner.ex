@@ -47,6 +47,7 @@ defmodule DebtCeiling.Runner do
   """
 
   alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
   alias DebtCeiling.Runner.{Base, LedgerBase}
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
@@ -66,6 +67,20 @@ defmodule DebtCeiling.Runner do
   @doc false
   @spec no_config_message() :: String.t()
   def no_config_message, do: @no_config
+
+  @doc false
+  # What to say when `root` has no config. In an umbrella the config is at its root, not in each app.
+  @spec missing_config_message(String.t()) :: String.t()
+  def missing_config_message(root) do
+    project = Paths.root()
+
+    with {:ok, app} <- Paths.relative(root, project),
+         true <- File.regular?(Path.join(project, ".debt_ceiling.exs")) do
+      "No .debt_ceiling.exs found in #{app}, but the project it is part of has one: run this in #{project}."
+    else
+      _ -> no_config_message()
+    end
+  end
 
   @spec run(String.t(), opts()) :: {:ok, Report.t()} | {:error, String.t()}
   def run(root, opts \\ []) do
@@ -163,7 +178,7 @@ defmodule DebtCeiling.Runner do
   defp load_config(root, nil) do
     case Config.load(root) do
       {:ok, config} -> {:ok, config}
-      {:error, :not_found} -> {:error, @no_config}
+      {:error, :not_found} -> {:error, missing_config_message(root)}
       {:error, message} -> {:error, message}
     end
   end
