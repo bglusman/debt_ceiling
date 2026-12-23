@@ -4,10 +4,9 @@ defmodule DebtCeiling.Format.JSON do
 
   Output is deterministic: objects are written with keys in alphabetical order. A finding's `data` is
   converted so that JSON can hold it: keys and atoms become strings, and values JSON cannot encode
-  (tuples, structs, PIDs, references, functions) are rendered with `inspect/1`, at any depth, but a
-  date is written as `"2027-06-30"`. A
-  key that is not a string, and whose name another key of the same map has, gets a leading `:`, so both
-  are kept.
+  (tuples, structs, PIDs, references, functions) are rendered with `inspect/1`, at any depth, but a date
+  or time is written as ISO 8601 (`"2027-06-30"`). A key that is not a string, and whose name another key
+  of the same map has, gets a leading `:`, so both are kept.
 
   A ledger finding's `state` is `"new"` when its fingerprint is among the outcome's new findings,
   `"changed"` when it is among the changed ones (present on both sides with different data) and not
@@ -15,9 +14,16 @@ defmodule DebtCeiling.Format.JSON do
   entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
   against the base branch, otherwise the committed row.
 
-  `overdue` is the report's (see `DebtCeiling.Report`): each entry is `{"tag", "until", "days", "reason",
-  "call_sites", "files", "on_due"}`, with every file. The findings of those calls are marked: their `data`
-  has an `overdue` object with `until`, `days`, `reason` and `on_due`.
+  `today` is the date the run took for today. `overdue` is the report's (see `DebtCeiling.Report`): each
+  entry is `{"tag", "tag_file", "tag_line", "until", "days", "reason", "call_sites", "files", "on_due"}`,
+  with every file. It is empty, too, when the calls were not counted: no rule on `:debt_tags` ran, or that
+  rule has an `error`.
+
+  In the findings of a rule on `:debt_tags`, a call of an overdue tag (kind `"debt_call"`) has
+  `"overdue": true` in its `data`. The tag's own finding (kind `"debt_tag"`) has there, while it is called,
+  `overdue` with `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` is `"tag"` or
+  `"deadlines"`, for where `on_due` was set, and `invalid_deadline` with `{"problems", "on_due"}` when the
+  tag has problems that may hide a deadline.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "status"}`: `baseline_total` is null when the
@@ -40,6 +46,7 @@ defmodule DebtCeiling.Format.JSON do
       "mode" => to_string(r.mode),
       "base" => base(r.base),
       "lifecycle" => lifecycle(r.lifecycle),
+      "today" => r.today && Date.to_iso8601(r.today),
       "overdue" => Enum.map(r.overdue, &overdue/1),
       "written" =>
         Enum.map(r.written, fn {rule, old, new} ->
@@ -53,6 +60,8 @@ defmodule DebtCeiling.Format.JSON do
   defp overdue(entry) do
     %{
       "tag" => text(entry.tag),
+      "tag_file" => text(entry.tag_file),
+      "tag_line" => entry.tag_line,
       "until" => Date.to_iso8601(entry.until),
       "days" => entry.days,
       "reason" => text(entry.reason),
@@ -161,10 +170,8 @@ defmodule DebtCeiling.Format.JSON do
   defp json_value(value) when is_binary(value), do: text(value)
   defp json_value(value) when is_atom(value), do: Atom.to_string(value)
 
-  # Any other date struct may not be one that can be written.
-  defp json_value(%Date{calendar: Calendar.ISO, year: y, month: m, day: d} = date)
-       when is_integer(y) and is_integer(m) and is_integer(d),
-       do: if(Calendar.ISO.valid_date?(y, m, d), do: Date.to_iso8601(date), else: inspect(date))
+  defp json_value(%struct{} = time) when struct in [Date, Time, NaiveDateTime, DateTime],
+    do: if(iso?(time), do: struct.to_iso8601(time), else: inspect(time))
 
   defp json_value(%_{} = struct), do: inspect(struct)
 
@@ -179,6 +186,27 @@ defmodule DebtCeiling.Format.JSON do
     do: if(List.improper?(list), do: inspect(list), else: Enum.map(list, &json_value/1))
 
   defp json_value(other), do: inspect(other)
+
+  # A source may return a struct with anything in its fields, which could not be written.
+  defp iso?(%{calendar: Calendar.ISO} = time),
+    do: iso_date?(time) and iso_time?(time) and iso_offset?(time)
+
+  defp iso?(_time), do: false
+
+  defp iso_date?(%{year: y, month: m, day: d}),
+    do: Enum.all?([y, m, d], &is_integer/1) and Calendar.ISO.valid_date?(y, m, d)
+
+  defp iso_date?(_time), do: true
+
+  defp iso_time?(%{hour: h, minute: m, second: s, microsecond: {us, digits}}),
+    do:
+      Enum.all?([h, m, s, us, digits], &is_integer/1) and
+        Calendar.ISO.valid_time?(h, m, s, {us, digits})
+
+  defp iso_time?(time), do: not is_map_key(time, :hour)
+
+  defp iso_offset?(%{utc_offset: utc, std_offset: std}), do: is_integer(utc) and is_integer(std)
+  defp iso_offset?(_time), do: true
 
   defp key(k) when is_binary(k), do: text(k)
   defp key(k) when is_atom(k), do: Atom.to_string(k)

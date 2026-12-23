@@ -188,10 +188,17 @@ defmodule DebtCeiling.Format.JSONTest do
       reason: "pricing v1",
       call_sites: 9,
       files: files,
-      on_due: :fail
+      on_due: :fail,
+      tag_file: "lib/pricing.ex",
+      tag_line: 3
     }
 
-    report = %Report{root: "/p", mode: :check, overdue: [entry, %{entry | reason: nil}]}
+    report = %Report{
+      root: "/p",
+      mode: :check,
+      today: ~D[2027-07-12],
+      overdue: [entry, %{entry | reason: nil}]
+    }
 
     expected = %{
       "tag" => "MyApp.Pricing.compute/2",
@@ -200,25 +207,56 @@ defmodule DebtCeiling.Format.JSONTest do
       "reason" => "pricing v1",
       "call_sites" => 9,
       "files" => files,
-      "on_due" => "fail"
+      "on_due" => "fail",
+      "tag_file" => "lib/pricing.ex",
+      "tag_line" => 3
     }
+
+    assert decode(report)["today"] == "2027-07-12"
 
     assert decode(report)["overdue"] == [expected, %{expected | "reason" => nil}]
     assert decode(%{report | overdue: []})["overdue"] == []
   end
 
-  test "a date in a finding's data is written as ISO 8601" do
-    odd = %{~D[2027-06-30] | calendar: Some.Calendar}
-    f = finding("lib/n.ex", data: %{until: ~D[2027-06-30], odd: %{odd | month: 13}})
+  test "dates and times in a finding's data are written as ISO 8601" do
+    data = %{
+      date: ~D[2027-06-30],
+      time: ~T[10:20:30],
+      naive: ~N[2027-06-30 10:20:30.5],
+      utc: ~U[2027-06-30 10:20:30Z]
+    }
+
+    # Structs that hold no date or time are shown, never a crash.
+    odd = %{
+      month: %{data.date | month: 13},
+      year: %{data.date | year: "2027"},
+      calendar: %{data.date | calendar: Some.Calendar},
+      hour: %{data.time | hour: 25},
+      microsecond: %{data.time | microsecond: nil},
+      naive: %{data.naive | day: 40},
+      offset: %{data.utc | utc_offset: nil}
+    }
+
+    f = finding("lib/n.ex", data: Map.put(data, :odd, odd))
     o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
     [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
-    assert %{"until" => "2027-06-30", "odd" => text} = hd(rule["findings"])["data"]
-    assert is_binary(text)
+    {odd, data} = Map.pop!(hd(rule["findings"])["data"], "odd")
+
+    assert data == %{
+             "date" => "2027-06-30",
+             "time" => "10:20:30",
+             "naive" => "2027-06-30T10:20:30.5",
+             "utc" => "2027-06-30T10:20:30Z"
+           }
+
+    assert map_size(odd) == 7
+    assert Enum.all?(Map.values(odd), &(is_binary(&1) and &1 =~ ~r/[^-0-9:.TZ]/))
   end
 
   test "nil base and a bare report" do
     d = decode(%Report{root: "/p", mode: :local})
     assert d["base"] == nil
+    assert d["today"] == nil
     assert d["rules"] == []
     assert d["written"] == []
   end

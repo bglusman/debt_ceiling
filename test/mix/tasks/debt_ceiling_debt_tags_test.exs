@@ -386,7 +386,10 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, _} = run(dir, ["debt_ceiling.report", "--format", "json", "--out", "r.json"])
 
+      today = Date.to_iso8601(Date.utc_today())
+
       assert %{
+               "today" => ^today,
                "overdue" => [first, second],
                "rules" => [%{"status" => "fail"} = rule]
              } =
@@ -394,6 +397,8 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert %{"tag" => "Shop.Pricing.quote/2", "on_due" => "fail", "call_sites" => 1} = first
       assert %{"tag" => @compute, "on_due" => "warn", "files" => ["lib/orders.ex"]} = second
+      assert %{"tag_file" => ".debt_ceiling.exs", "tag_line" => nil} = first
+      assert %{"tag_file" => "lib/pricing.ex", "tag_line" => 3} = second
 
       # The findings are marked as well.
       marked =
