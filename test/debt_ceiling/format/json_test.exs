@@ -107,8 +107,10 @@ defmodule DebtCeiling.Format.JSONTest do
     n = Enum.find(ledger["findings"], &(&1["file"] == "lib/n.ex"))
 
     assert Map.keys(n) |> Enum.sort() ==
-             ~w(data file fingerprint key kind line message rule scope state violation)
+             ~w(count data file fingerprint key kind line message rule scope state violation)
 
+    assert n["count"] == 1
+    assert hd(ceiling["findings"])["count"] == 1
     assert n["scope"] == "Foo.Bar.baz/2"
     assert n["key"] == ["lib/n.ex"]
     assert n["data"]["pair"] == "{1, 2}"
@@ -123,6 +125,21 @@ defmodule DebtCeiling.Format.JSONTest do
     assert ceiling["base_total"] == 2
     assert hd(ceiling["findings"])["state"] == nil
     assert hd(ceiling["findings"])["scope"] == nil
+  end
+
+  test "a finding's count is its own, not 1" do
+    outcome = %Outcome{
+      rule: :r,
+      policy: :ceiling,
+      tier: :hard,
+      status: :pass,
+      total: 42,
+      findings: [finding("lib/a.ex", count: 42), finding("lib/b.ex", count: 0)]
+    }
+
+    report = decode(%Report{root: "/p", mode: :check, outcomes: [outcome]})
+    assert [%{"findings" => findings, "total" => 42}] = report["rules"]
+    assert Enum.map(findings, & &1["count"]) == [42, 0]
   end
 
   test "an atom key and a string key of the same name are both kept" do

@@ -34,7 +34,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
                Overdue debt
                  #{@compute} was due 2999-06-30 (12 days ago): pricing v1. 2 call sites in lib/orders.ex. Use Shop.Pricing.quote/2.
 
-               ok debt_calls: 4 (baseline 4)
+               ok debt_calls: 2 (baseline 2)
                """
       end
     end
@@ -51,7 +51,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
       # The first run still writes the baseline.
       assert {1, output} = debt(dir)
       assert output =~ "Overdue debt\n  #{@compute} was due 2020-01-31 ("
-      assert output =~ "FAIL debt_calls: 4\n"
+      assert output =~ "FAIL debt_calls: 2\n"
 
       assert output =~
                "  note: #{@compute} (lib/pricing.ex:3) is overdue (on_due: :fail): remove its " <>
@@ -60,7 +60,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
       refute output =~ "Ask."
       refute output =~ "note: #{@round}"
       assert output =~ " in lib/orders.ex. Fails the run. Use Shop.Pricing.quote/2.\n"
-      assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 4)"
+      assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 2)"
       assert {1, _} = debt(dir, ["--check"])
 
       # One of the two calls is paid off.
@@ -69,21 +69,21 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
       assert {1, output} = debt(dir, ["--check"])
       assert output =~ "uncommitted fall in #{@compute}"
       assert {1, output} = debt(dir)
-      assert output =~ "Updated .debt_ceiling/debt_calls.txt (4 -> 3)"
+      assert output =~ "Updated .debt_ceiling/debt_calls.txt (2 -> 1)"
 
       # An update records what it counts, and says that the deadline is still missed.
       write(dir, %{"lib/orders.ex" => @orders})
       assert {0, output} = run(dir, ["debt_ceiling.update"])
       assert output =~ "Overdue debt\n"
-      assert output =~ "REVIEW debt_calls: 4"
+      assert output =~ "REVIEW debt_calls: 2"
       assert output =~ "note: #{@compute} (lib/pricing.ex:3) is overdue (on_due: :fail)"
       refute output =~ "Fails the run."
-      assert output =~ "Updated .debt_ceiling/debt_calls.txt (3 -> 4)"
+      assert output =~ "Updated .debt_ceiling/debt_calls.txt (1 -> 2)"
 
       write(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\nend\n"})
       assert {0, output} = debt(dir)
       refute output =~ "Overdue"
-      assert output =~ "Updated .debt_ceiling/debt_calls.txt (4 -> 2)"
+      assert output =~ "Updated .debt_ceiling/debt_calls.txt (2 -> 0)"
       assert {0, _} = debt(dir, ["--check"])
     end
 
@@ -167,7 +167,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
         "note: the tag of #{@compute} (lib/pricing.ex:3) has problems: until must be a Date"
 
       assert {0, output} = debt(dir)
-      assert output =~ "REVIEW debt_calls: 4\n"
+      assert output =~ "REVIEW debt_calls: 2\n"
       assert output =~ note <> "\n"
       # Without a call it can be no missed deadline, but it is wrong all the same.
       assert output =~ "note: the tag of #{@round} (lib/pricing.ex:6) has problems: until must be"
@@ -176,7 +176,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
       config = "[rules: [debt_calls: [source: :debt_tags]], deadlines: [on_due: :fail]]"
       write(dir, %{".debt_ceiling.exs" => config})
       assert {1, output} = debt(dir, ["--check"])
-      assert output =~ "FAIL debt_calls: 4 (baseline 4)\n"
+      assert output =~ "FAIL debt_calls: 2 (baseline 2)\n"
 
       assert output =~
                note <> "; with on_due: :fail, mix debt_ceiling fails until they are fixed\n"
@@ -202,7 +202,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
       write(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\nend\n"})
       assert {0, output} = debt(dir)
-      assert output =~ "ok debt_calls: 2"
+      assert output =~ "ok debt_calls: 0"
     end
   end
 end

@@ -88,6 +88,54 @@ returns replace the rule's), `policies/0` (the policies the source makes sense u
 one is a config error), `version/0` (see ledger sources below), `needs/0` and `explain/1`. Each has its
 own documentation in `DebtCeiling.Source`.
 
+## A source that measures
+
+Each finding adds `count:` to its key's row (1 unless you say otherwise), and a ceiling's total is the sum.
+A source that measures puts the measure there. This one counts the lines of each file above `max`, so a
+file that grows by ten lines is a rise of ten, and a file that shrinks is a fall:
+
+```elixir
+if Code.ensure_loaded?(DebtCeiling.Source) do
+  defmodule MyApp.Debt.LinesOverLimit do
+    @behaviour DebtCeiling.Source
+
+    @impl true
+    def id, do: :lines_over_limit
+    @impl true
+    def default_policy, do: :ceiling
+    @impl true
+    def option_keys, do: [:max]
+
+    @impl true
+    def findings(ctx, opts) do
+      max = Keyword.get(opts, :max, 600)
+
+      {:ok,
+       for file <- ctx.files,
+           lines = ctx.root |> Path.join(file) |> File.stream!() |> Enum.count(),
+           lines > max do
+         DebtCeiling.Finding.new(
+           rule: ctx.rule.name,
+           kind: :lines_over_limit,
+           file: file,
+           message: "#{lines - max} lines over #{max}",
+           count: lines - max
+         )
+       end}
+    end
+  end
+end
+```
+
+The count is a non-negative integer; anything else fails the rule, like a bad key. A finding with `count: 0`
+keeps its key's row in the baseline, with 0: the key then has a ceiling of 0 and a first finding with a count
+is a rise. (The built-in debt tags source does this for a tag nobody calls.) The ledger and signal policies
+ignore `count:`. In the reports a rise lists the findings of its key and how many there are, which is not
+the row's count where the two differ.
+
+A baseline with a row of 0 is an error for alpha.1, which reads counts of 1 and more: it names the line and
+says to run `mix debt_ceiling.update`. It is never read as a pass.
+
 ## A signal source
 
 A source that judges each finding itself (a size, a date) uses the `:signal` policy. A finding is a

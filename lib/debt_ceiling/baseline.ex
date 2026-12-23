@@ -5,14 +5,15 @@ defmodule DebtCeiling.Baseline do
   # The file is built to merge cleanly: a static two-line header (`# rule:` and `# version:`), then one
   # sorted line per key, the key columns and the count separated by tabs. The total is the sum of the rows
   # and is computed on read, so there is no total line for two branches to conflict on. A rule at zero debt
-  # keeps a header-only file.
+  # keeps a header-only file. A row with the count 0 is kept: only a finding with `count: 0` makes one (a
+  # debt tag with no calls), and it keeps its key's ceiling at 0. A key without findings has no row.
 
   alias DebtCeiling.{AtomicFile, Finding}
 
   @enforce_keys [:rule]
   defstruct [:rule, rows: %{}]
 
-  @type t :: %__MODULE__{rule: atom(), rows: %{[String.t()] => pos_integer()}}
+  @type t :: %__MODULE__{rule: atom(), rows: %{[String.t()] => non_neg_integer()}}
 
   @version 1
   @conflict_markers ["<<<<<<<", "=======", ">>>>>>>"]
@@ -31,14 +32,24 @@ defmodule DebtCeiling.Baseline do
   @spec path(String.t(), atom()) :: String.t()
   def path(root, rule), do: Path.join(root, relative_path(rule))
 
-  @doc "Counts findings by their `key`."
+  @doc """
+  Sums the findings' `count` by their `key`.
+
+  A key whose findings all have the count 0 keeps a row of 0.
+  """
   @spec from_findings(atom(), [Finding.t()]) :: t()
   def from_findings(rule, findings) do
-    %__MODULE__{rule: rule, rows: Enum.frequencies_by(findings, & &1.key)}
+    rows =
+      Enum.reduce(findings, %{}, fn %Finding{key: key, count: count}, rows ->
+        Map.update(rows, key, count, &(&1 + count))
+      end)
+
+    %__MODULE__{rule: rule, rows: rows}
   end
 
   @doc """
-  The file's text: header, then rows sorted by key. Rows with a zero count are omitted.
+  The file's text: header, then rows sorted by key. A row with the count 0 is written: a version of this
+  package before alpha.2 reads such a file as an error, never as a pass.
 
   Call `validate/1` first: a key the format cannot carry produces a file `parse/2` rejects or misreads.
   """
@@ -46,7 +57,6 @@ defmodule DebtCeiling.Baseline do
   def format(%__MODULE__{rule: rule, rows: rows}) do
     body =
       rows
-      |> Enum.reject(fn {_key, count} -> count == 0 end)
       |> Enum.sort()
       |> Enum.map(fn {key, count} -> Enum.join(key ++ [count], "\t") <> "\n" end)
 
@@ -56,7 +66,7 @@ defmodule DebtCeiling.Baseline do
   @doc """
   Checks that every row can be written and read back.
 
-  A count must be a non-negative integer (a zero row is dropped by `format/1`).
+  A count must be a non-negative integer.
 
   A key is a non-empty list of strings. A key column may not contain a tab, newline or carriage
   return, and its first column may not start with `#` (a comment) or a merge-conflict marker.
@@ -64,7 +74,6 @@ defmodule DebtCeiling.Baseline do
   @spec validate(t()) :: :ok | {:error, String.t()}
   def validate(%__MODULE__{rule: rule, rows: rows}) do
     rows
-    |> Enum.reject(fn {_key, count} -> count === 0 end)
     |> Enum.sort()
     |> Enum.find_value(:ok, fn {key, count} ->
       case row_problem(key, count) do
@@ -74,7 +83,7 @@ defmodule DebtCeiling.Baseline do
     end)
   end
 
-  defp row_problem(key, count) when is_integer(count) and count > 0 do
+  defp row_problem(key, count) when is_integer(count) and count >= 0 do
     if problem = key_problem(key), do: "key #{inspect(key)} #{problem}"
   end
 
@@ -109,7 +118,7 @@ defmodule DebtCeiling.Baseline do
 
   Blank lines, a missing trailing newline, CRLF line ends and `#` comment lines are accepted. Returns
   `{:error, :conflict}` when any line starts with a merge-conflict marker, and `{:error, message}` for a
-  header naming another rule, an unsupported version, a malformed or zero count, or a duplicate key.
+  header naming another rule, an unsupported version, a malformed count, or a duplicate key.
   """
   @spec parse(String.t(), atom()) :: {:ok, t()} | {:error, :conflict} | {:error, String.t()}
   def parse(text, rule) do
@@ -173,9 +182,9 @@ defmodule DebtCeiling.Baseline do
       columns ->
         {key, [count]} = Enum.split(columns, -1)
 
-        if count =~ ~r/\A[1-9][0-9]*\z/,
+        if count =~ ~r/\A(0|[1-9][0-9]*)\z/,
           do: {:ok, key, String.to_integer(count)},
-          else: {:error, "count must be a positive integer, got #{inspect(count)}"}
+          else: {:error, "count must be a non-negative integer, got #{inspect(count)}"}
     end
   end
 

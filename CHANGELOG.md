@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.0-alpha.2 (unreleased)
+
+- A finding has a `count` (default 1, a non-negative integer): what it adds to its key's row in a ceiling's
+  baseline. A source that measures can use it (see the custom sources guide); a bad count is an error of the
+  rule. JSON findings carry `count`, and a rise that lists findings says how many there are where that is not
+  the row's count.
+- A debt tag's own `(tag)` row now counts 0, not 1, so a total is the number of calls, and "(the tag counts
+  as one)" is gone from messages and reports. The row still gives a tag nobody calls the ceiling 0: its first
+  call is a rise, a tag that vanished is "gone" at 0 calls too, and `--check` asks for a committed row of a
+  vanished tag to be dropped.
+- The baseline file keeps a row with the count 0 when a finding with count 0 made it, and reads it back. The
+  version stays 1. alpha.1 reads such a file as an error ("count must be a positive integer"), never as a pass.
+- Upgrading from alpha.1: the `(tag)` rows of an alpha.1 file say 1, and are taken as 0 on both sides of a
+  comparison, so a new call in the same pull request as the upgrade is a rise. The file itself falls by one per
+  tag: `mix debt_ceiling --check` says "uncommitted fall" until `mix debt_ceiling` writes it again.
+
 ## 0.1.0-alpha.1 (2026-12-23)
 
 First release.

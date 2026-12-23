@@ -64,7 +64,7 @@ defmodule Mix.Tasks.DebtCeiling.AppsPathTest do
     assert {0, _} = run(dir, ["debt_ceiling"])
 
     assert rows(dir, :debt_calls) == %{
-             ["services/core/lib/core.ex", "(tag)", "Core.Pricing.compute/1"] => 1,
+             ["services/core/lib/core.ex", "(tag)", "Core.Pricing.compute/1"] => 0,
              ["services/core/lib/caller.ex", "Core.Caller.run/0", "Core.Pricing.compute/1"] => 1
            }
 

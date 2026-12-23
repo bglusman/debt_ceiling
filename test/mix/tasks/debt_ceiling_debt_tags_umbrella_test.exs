@@ -16,13 +16,13 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
   @fetch "Old.Client.fetch/3"
 
   @rows %{
-    ["apps/back/lib/pricing.ex", "(tag)", @compute] => 1,
+    ["apps/back/lib/pricing.ex", "(tag)", @compute] => 0,
     ["apps/back/lib/report.ex", "Back.Report.sum/1", @compute] => 1,
     ["apps/front/lib/orders.ex", "Front.Orders.total/1", @compute] => 1,
-    [".debt_ceiling.exs", "(tag)", @fetch] => 1,
+    [".debt_ceiling.exs", "(tag)", @fetch] => 0,
     ["apps/front/lib/orders.ex", "Front.Orders.load/1", @fetch] => 1,
     # A dependency's own tag counts once it is called; `Old.Client.ping/1` is not.
-    ["vendor/old/lib/client.ex", "(tag)", "Old.Client.put/1"] => 1,
+    ["vendor/old/lib/client.ex", "(tag)", "Old.Client.put/1"] => 0,
     ["apps/front/lib/orders.ex", "Front.Orders.save/1", "Old.Client.put/1"] => 1
   }
 
@@ -98,9 +98,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
 
   test "one count over all apps, with paths from the umbrella's root", %{tmp_dir: dir} do
     assert {0, output} = run(dir, ["debt_ceiling"])
-    assert output =~ "new #{@compute}: 3"
+    assert output =~ "new #{@compute}: 2"
     # One tag for the function with default arguments, though `back` cannot see that it has them.
-    assert output =~ "new #{@fetch}: 2"
+    assert output =~ "new #{@fetch}: 1"
     assert rows(dir) == @rows
 
     # The compiler has the same count: no call is new to it.
@@ -118,7 +118,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     })
 
     assert {1, output} = run(dir, ["debt_ceiling", "--check"])
-    assert output =~ "rose #{@compute}: 4 (baseline 3, the tag counts as one): v1."
+    assert output =~ "rose #{@compute}: 3 (baseline 2): v1."
     assert output =~ "apps/back/lib/more.ex Back.More.one/0 #{@compute}: 0 -> 1 (line 2)"
   end
 

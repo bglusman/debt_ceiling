@@ -20,7 +20,7 @@ defmodule DebtCeiling.BaselineTest do
             rows <-
               StreamData.map_of(
                 StreamData.list_of(key_column(), min_length: 1, max_length: 4),
-                StreamData.integer(1..1000),
+                StreamData.integer(0..1000),
                 max_length: 8
               )
           ) do
@@ -45,9 +45,11 @@ defmodule DebtCeiling.BaselineTest do
     assert Baseline.parse(text, :r) == {:ok, baseline(%{})}
   end
 
-  test "format omits zero-count rows" do
-    assert Baseline.format(baseline(%{["a"] => 0, ["b"] => 1})) ==
-             "# rule: r\n# version: 1\nb\t1\n"
+  test "a row with the count 0 is written and read back" do
+    text = Baseline.format(baseline(%{["a"] => 0, ["b"] => 1}))
+    assert text == "# rule: r\n# version: 1\na\t0\nb\t1\n"
+    assert Baseline.parse(text, :r) == {:ok, baseline(%{["a"] => 0, ["b"] => 1})}
+    assert Baseline.total(baseline(%{["a"] => 0})) == 0
   end
 
   test "format sorts rows and ignores insertion order" do
@@ -74,7 +76,7 @@ defmodule DebtCeiling.BaselineTest do
   end
 
   test "a malformed count names the line number" do
-    for bad <- ["a\tx", "a\t0", "a\t-1", "a\t1.5", "a\t", "a", "a\t 2"] do
+    for bad <- ["a\tx", "a\t00", "a\t-1", "a\t1.5", "a\t", "a", "a\t 2"] do
       assert {:error, msg} = Baseline.parse("# rule: r\n# version: 1\n#{bad}\n", :r)
       assert msg =~ "line 3", "expected line number for #{inspect(bad)}: #{msg}"
     end
@@ -117,6 +119,17 @@ defmodule DebtCeiling.BaselineTest do
     assert Baseline.from_findings(:r, []) == baseline(%{})
   end
 
+  test "from_findings sums the findings' counts, and a count of 0 keeps its row" do
+    f = fn key, count ->
+      Finding.new(rule: :r, kind: :k, file: "a", message: "m", key: key, count: count)
+    end
+
+    findings = [f.(["a"], 30), f.(["a"], 12), f.(["tag"], 0), f.(["b"], 0), f.(["b"], 2)]
+
+    assert Baseline.from_findings(:r, findings) ==
+             baseline(%{["a"] => 42, ["tag"] => 0, ["b"] => 2})
+  end
+
   test "validate rejects keys that cannot be formatted" do
     for key <- [
           ["a\tb"],
@@ -132,7 +145,7 @@ defmodule DebtCeiling.BaselineTest do
     end
 
     assert Baseline.validate(baseline(%{["a", "#b"] => 1})) == :ok
-    assert Baseline.validate(baseline(%{["a\tb"] => 0})) == :ok
+    assert {:error, _} = Baseline.validate(baseline(%{["a\tb"] => 0}))
   end
 
   test "validate rejects a key that is not a non-empty list of strings, without raising" do

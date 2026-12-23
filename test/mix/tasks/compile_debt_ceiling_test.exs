@@ -27,7 +27,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       tmp_dir: dir
     } do
       shop(dir, %{".debt_ceiling.exs" => @hard_rule})
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}], :owed)
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}], :owed)
 
       assert {0, lines, _} = compile(dir)
       assert lines == ["debt: 1 known call site of tagged code in files just compiled"]
@@ -39,7 +39,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
       warning = """
       debt: Shop.Orders.tax/1 now calls Shop.Pricing.compute/2 (pricing v1, due 2999-06-30).
-        Use Shop.Pricing.quote/2. This raises its ceiling 2 -> 3 (the tag counts as one); CI refuses the rise.\
+        Use Shop.Pricing.quote/2. This raises its ceiling 1 -> 2; CI refuses the rise.\
       """
 
       assert {0, [^warning, "debt: 1 known call site" <> _], _} = compile(dir)
@@ -53,7 +53,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       tmp_dir: dir
     } do
       shop(dir, %{".debt_ceiling.exs" => @hard_rule, "lib/orders.ex" => with_new_call()})
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}], :owed)
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}], :owed)
 
       # The task's own report lists the new call, the tag without a ceiling and an overdue tag.
       assert {0, ["debt: 1 known call site" <> _], output} = compile(dir, ["--debt-quiet"])
@@ -82,7 +82,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
         "lib/orders.ex" => with_new_call()
       })
 
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
 
       assert {1, lines, _} = compile(dir, ["--debt-quiet", "--warnings-as-errors"])
       assert Enum.any?(lines, &(&1 =~ "fails this compile"))
@@ -91,14 +91,14 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
     test "a renamed caller keeps the ceiling", %{tmp_dir: dir} do
       shop(dir, %{"lib/pricing.ex" => strict(@pricing)})
       renamed = ["lib/orders.ex", "Shop.Orders.before/1", "Shop.Pricing.compute/2"]
-      baseline(dir, [{@tag_row, 1}, {renamed, 1}])
+      baseline(dir, [{@tag_row, 0}, {renamed, 1}])
 
       # Not even a strict tag fails the compile for it.
       assert {0, [line], _} = compile(dir, ["--warnings-as-errors"])
       assert line =~ "debt: Shop.Orders.total/1 now calls Shop.Pricing.compute/2 ("
 
       assert line =~
-               "Its ceiling of 2 holds; run mix debt_ceiling to update .debt_ceiling/debt_calls"
+               "Its ceiling of 1 holds; run mix debt_ceiling to update .debt_ceiling/debt_calls"
     end
 
     test "a tag without a ceiling gets one message for all its calls and never fails", %{
@@ -121,11 +121,11 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
         "lib/legacy/old.ex" => String.replace(@orders, "Shop.Orders", "Shop.Legacy")
       })
 
-      baseline(dir, [{@tag_row, 1}])
+      baseline(dir, [{@tag_row, 0}])
 
       assert {0, [line], _} = compile(dir)
       assert line =~ "debt: Shop.Orders.total/1 now calls"
-      assert line =~ "This raises its ceiling 1 -> 2 (the tag counts as one)."
+      assert line =~ "This raises its ceiling 0 -> 1."
     end
 
     test "a config tag covers a dependency and wins over a doc tag", %{tmp_dir: dir} do
@@ -187,7 +187,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       })
 
       baseline(dir, [
-        {@tag_row, 1},
+        {@tag_row, 0},
         {@total_row, 1},
         {["lib/orders.ex", "Shop.Orders.tax/1", "Shop.Pricing.compute/2"], 1},
         {["lib/cart.ex", "Shop.Cart.total/1", "Shop.Pricing.compute/2"], 1}
@@ -243,11 +243,11 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       assert rest =~ "2 call sites in shop."
 
       one = ["lib/orders.ex", "Shop.Orders.one/1", "Shop.Pricing.compute/2"]
-      baseline(dir, [{@tag_row, 1}, {one, 1}])
+      baseline(dir, [{@tag_row, 0}, {one, 1}])
 
       assert {0, [line], _} = compile(dir)
       assert line =~ "debt: Shop.Orders.two/1 now calls Shop.Pricing.compute/2 (v1)."
-      assert line =~ "This raises its ceiling 2 -> 3 (the tag counts as one)."
+      assert line =~ "This raises its ceiling 1 -> 2."
 
       # The same call with one more argument is the same debt.
       write(dir, %{
@@ -309,21 +309,21 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
     test "count by their baseline rows, and the message says so", %{tmp_dir: dir} do
       with_support(dir, %{})
-      baseline(dir, [{@tag_row, 1}, {@support_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@support_row, 1}])
 
       # From nothing, and again.
       for _run <- 1..2 do
         assert {1, [raised, _failed], _} = compile(dir, @strict_args)
 
         assert raised =~
-                 "This raises its ceiling 2 -> 3 (the tag counts as one). 1 of its calls is counted from the baseline, as its " <>
+                 "This raises its ceiling 1 -> 2. 1 of its calls is counted from the baseline, as its " <>
                    "file is not compiled in this environment."
       end
 
       # The test environment has the call itself.
       for _run <- 1..2 do
         assert {1, [raised, _failed | _], _} = compile(dir, @strict_args, "test")
-        assert raised =~ ~r/This raises its ceiling 2 -> 3 \(the tag counts as one\)\.\z/
+        assert raised =~ ~r/This raises its ceiling 1 -> 2\.\z/
       end
     end
 
@@ -331,13 +331,13 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       with_support(dir, %{"test/support/case.ex" => "defmodule Shop.Case do\nend\n"})
 
       baseline(dir, [
-        {@tag_row, 1},
+        {@tag_row, 0},
         {["lib/gone.ex", "Shop.Gone.total/1", "Shop.Pricing.compute/2"], 1}
       ])
 
       for env <- [nil, nil, "test", "test"] do
         assert {0, [holds], _} = compile(dir, @strict_args, env)
-        assert holds =~ ~r/Its ceiling of 2 holds; run mix debt_ceiling to update \S+\z/
+        assert holds =~ ~r/Its ceiling of 1 holds; run mix debt_ceiling to update \S+\z/
       end
     end
 
@@ -346,11 +346,11 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
     } do
       with_support(dir, %{})
       gone = ["lib/gone.ex", "Shop.Gone.total/1", "Shop.Pricing.compute/2"]
-      baseline(dir, [{@tag_row, 1}, {@support_row, 1}, {gone, 1}])
+      baseline(dir, [{@tag_row, 0}, {@support_row, 1}, {gone, 1}])
 
       for _run <- 1..2 do
         assert {0, [holds], _} = compile(dir, @strict_args)
-        assert holds =~ "Its ceiling of 3 holds; "
+        assert holds =~ "Its ceiling of 2 holds; "
         assert holds =~ "1 of its calls is counted from the baseline"
       end
     end

@@ -36,11 +36,11 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaReplacedTest do
       })
 
       legacy_rows = [
-        {["aold/lib/legacy.ex", "(tag)", "Legacy.go/0"], 1},
+        {["aold/lib/legacy.ex", "(tag)", "Legacy.go/0"], 0},
         {["apps/front/lib/orders.ex", "Front.Orders.run1/0", "Legacy.go/0"], 1}
       ]
 
-      baseline(dir, [{@tag_row, 1} | legacy_rows])
+      baseline(dir, [{@tag_row, 0} | legacy_rows])
       assert {0, _, _} = compile(dir)
 
       write(dir, %{
@@ -52,7 +52,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaReplacedTest do
       assert File.dir?(Path.join(dir, "_build/dev/lib/aold"))
 
       # Nor without a ceiling, and nor from nothing.
-      baseline(dir, [{@tag_row, 1}])
+      baseline(dir, [{@tag_row, 0}])
       assert {0, [], _} = compile(dir, ["--warnings-as-errors"])
       File.rm_rf!(Path.join(dir, "_build"))
       for _run <- 1..2, do: assert({0, [], _} = compile(dir, ["--warnings-as-errors"]))
@@ -67,9 +67,9 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaReplacedTest do
       })
 
       baseline(dir, [
-        {@tag_row, 1},
+        {@tag_row, 0},
         {@front_row, 1},
-        {["apps/vault/lib/legacy.ex", "(tag)", "Legacy.go/0"], 1}
+        {["apps/vault/lib/legacy.ex", "(tag)", "Legacy.go/0"], 0}
       ])
 
       assert {0, _, _} = compile(dir)
@@ -101,8 +101,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaReplacedTest do
       })
 
       baseline(dir, [
-        {@tag_row, 1},
-        {["znew/lib/legacy.ex", "(tag)", "Legacy.go/0"], 1},
+        {@tag_row, 0},
+        {["znew/lib/legacy.ex", "(tag)", "Legacy.go/0"], 0},
         {["apps/front/lib/orders.ex", "Front.Orders.run1/0", "Legacy.go/0"], 1}
       ])
 
@@ -115,7 +115,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaReplacedTest do
       })
 
       new = "debt: Back.Run.run1/0 now calls Legacy.go/0 (old).\n  "
-      raised = new <> "This raises its ceiling 2 -> 3 (the tag counts as one)."
+      raised = new <> "This raises its ceiling 1 -> 2."
 
       assert {1,
               [

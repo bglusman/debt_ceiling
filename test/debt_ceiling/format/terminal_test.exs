@@ -388,6 +388,40 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert render.([at.("lib/a.ex", 3, ["cycle"])], [{["cycle"], 0, 1}]) =~ "\n  cycle: 0 -> 1\n"
   end
 
+  test "findings of a measuring rule are not shown as the total" do
+    measured = fn line, count ->
+      finding(:debt, "lib/a.ex", "m", key: ["lib/a.ex"], count: count) |> Map.put(:line, line)
+    end
+
+    render = fn findings, rose ->
+      o = %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        violation: true,
+        total: Enum.sum(Enum.map(findings, & &1.count)),
+        findings: findings,
+        rose: rose
+      }
+
+      Terminal.render(%Report{root: "/p", mode: :check, outcomes: [o]}, ansi: false)
+      |> IO.iodata_to_binary()
+    end
+
+    # Two findings, 130 over the limit: the row says 130, the findings say they are two.
+    out = render.([measured.(3, 100), measured.(40, 30)], [{["lib/a.ex"], 20, 130}])
+    assert out =~ "\n  lib/a.ex: 20 -> 130 (2 findings, lines 3, 40)\n"
+    assert out =~ "FAIL debt: 130"
+
+    # Findings that each count 1 read as before.
+    assert render.([measured.(3, 1), measured.(40, 1)], [{["lib/a.ex"], 0, 2}]) =~
+             "\n  lib/a.ex: 0 -> 2 (lines 3, 40)\n"
+
+    assert render.([measured.(nil, 5)], [{["lib/a.ex"], 0, 5}]) =~
+             "\n  lib/a.ex: 0 -> 5 (1 finding)\n"
+  end
+
   test "a finding whose message is the rule's own leaves it to the rule's line" do
     render = fn violation ->
       o = %Outcome{
@@ -589,13 +623,13 @@ defmodule DebtCeiling.Format.TerminalTest do
     out = text(report(outcomes: [o.("MyApp.Pricing.quote/2")]))
 
     assert out =~
-             "\n  rose MyApp.Pricing.compute/2: 4 (baseline 2, the tag counts as one): pricing v1. Use MyApp.Pricing.quote/2.\n"
+             "\n  rose MyApp.Pricing.compute/2: 4 (baseline 2): pricing v1. Use MyApp.Pricing.quote/2.\n"
 
     refute out =~ "note: MyApp.Pricing.compute/2 rose"
     # A group that is no tag's has nothing to add.
     assert out =~ "\n  rose Other.f/0: 1 (baseline 0)\n"
 
     assert text(report(outcomes: [o.(nil)])) =~
-             "(baseline 2, the tag counts as one): pricing v1.\n"
+             "(baseline 2): pricing v1.\n"
   end
 end

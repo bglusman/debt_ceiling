@@ -30,7 +30,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaNoDocsTest do
 
   test "missing docs of an app that is not declared are told once", %{tmp_dir: dir} do
     umbrella(dir, undeclared(mix_exs(:vault, @last, ", docs: false")))
-    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
 
     # Nothing of vault is there yet when attic is checked, so vault says it.
     disabled =

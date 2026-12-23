@@ -33,8 +33,8 @@ defmodule DebtCeiling.Test.DebtTagsCase do
 
   @compute "Shop.Pricing.compute/2"
   @round "Shop.Pricing.round/1"
-  @compute_tag {["lib/pricing.ex", "(tag)", @compute], 1}
-  @round_tag {["lib/pricing.ex", "(tag)", @round], 1}
+  @compute_tag {["lib/pricing.ex", "(tag)", @compute], 0}
+  @round_tag {["lib/pricing.ex", "(tag)", @round], 0}
   @total {["lib/orders.ex", "Shop.Orders.total/1", @compute], 1}
   @tax {["lib/orders.ex", "Shop.Orders.tax/1", @compute], 1}
 

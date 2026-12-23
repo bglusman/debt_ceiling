@@ -33,7 +33,10 @@ defmodule DebtCeiling.Format.JSON do
 
   Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_fall"`,
   `"no_baseline"`, `"overdue"`, `"error"` and `"violation"` (see `DebtCeiling.Outcome`); it is empty for a
-  rule that passes. Each finding has `"violation"`, true where a signal source judged it over its limit.
+  rule that passes. Each finding has `"violation"`, true where a signal source judged it over its limit, and
+  `"count"`, what it adds to its key's row in a ceiling's baseline (1, unless the source says otherwise; a debt
+  tag's own finding has 0). A ceiling's `"total"` is the sum of the counts, so it is not the number of
+  findings where they differ.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "base", "status"}`: `baseline_total` is null when the
@@ -168,6 +171,7 @@ defmodule DebtCeiling.Format.JSON do
       "message" => text(f.message),
       "fingerprint" => f.fingerprint,
       "violation" => f.violation,
+      "count" => f.count,
       "data" => json_value(f.data),
       "state" => state
     }

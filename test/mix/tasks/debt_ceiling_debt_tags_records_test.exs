@@ -107,7 +107,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
       write(dir, %{"mix.exs" => vm <> no_tracer})
       File.rm_rf!(Path.join(dir, "_build"))
       assert {1, output} = debt(dir, ["--check"])
-      assert output =~ "rose #{@round}: 3 (baseline 2, the tag counts as one): rounds twice."
+      assert output =~ "rose #{@round}: 2 (baseline 1): rounds twice."
       assert rows(dir) == rows
     end
 

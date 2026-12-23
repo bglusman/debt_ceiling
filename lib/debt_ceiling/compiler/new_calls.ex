@@ -14,7 +14,7 @@ defmodule DebtCeiling.Compiler.NewCalls do
   @type new :: %{
           tag: Tag.t(),
           sites: [Join.site(), ...],
-          ceiling: pos_integer(),
+          ceiling: non_neg_integer(),
           assumed: non_neg_integer(),
           verdict: verdict()
         }
@@ -92,8 +92,7 @@ defmodule DebtCeiling.Compiler.NewCalls do
               do: count
         )
 
-      # The tag's own row counts too.
-      total = 1 + Map.get(counted, callee, 0) + assumed
+      total = Map.get(counted, callee, 0) + assumed
       verdict = verdict(ceiling, total, project.late[callee], project)
       %{tag: tag, sites: sites, ceiling: ceiling, assumed: assumed, verdict: verdict}
     end

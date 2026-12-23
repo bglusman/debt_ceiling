@@ -10,9 +10,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, output} = debt(dir)
       assert rows(dir) == Map.new([@compute_tag, @round_tag, @total, @tax])
-      assert output =~ "new #{@compute}: 3"
-      assert output =~ "new #{@round}: 1"
-      assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 4). Commit this change."
+      assert output =~ "new #{@compute}: 2"
+      assert output =~ "new #{@round}: 0"
+      assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 2). Commit this change."
       assert compiles(output) == 1
 
       assert {0, output} = debt(dir, ["--check"])
@@ -37,8 +37,8 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       for args <- [[], ["--check"]] do
         assert {1, output} = debt(dir, args)
-        assert output =~ "FAIL debt_calls: 4 (baseline 4)"
-        assert output =~ "rose #{@round}: 2 (baseline 1, the tag counts as one): rounds twice."
+        assert output =~ "FAIL debt_calls: 2 (baseline 2)"
+        assert output =~ "rose #{@round}: 1 (baseline 0): rounds twice."
         assert output =~ "lib/orders.ex Shop.Orders.tax/1 #{@round}: 0 -> 1 (line 3)"
         assert rows(dir) == before
       end
@@ -46,6 +46,87 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       # An agreed rise.
       assert {0, _} = run(dir, ["debt_ceiling.update"])
       assert {0, _} = debt(dir, ["--check"])
+    end
+
+    test "a tag nobody calls has the ceiling 0, so its first call is a rise", %{tmp_dir: dir} do
+      shop(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\nend\n"})
+
+      assert {0, output} = debt(dir)
+      assert output =~ "ok debt_calls: 0"
+      assert rows(dir) == Map.new([@compute_tag, @round_tag])
+      assert {0, _} = debt(dir, ["--check"])
+
+      write(dir, %{"lib/orders.ex" => @orders})
+
+      for args <- [[], ["--check"]] do
+        assert {1, output} = debt(dir, args)
+        assert output =~ "rose #{@compute}: 2 (baseline 0): pricing v1."
+        assert output =~ "lib/orders.ex Shop.Orders.total/1 #{@compute}: 0 -> 1 (line 2)"
+      end
+
+      # A tag that was removed is gone, though it had no calls: its row of 0 is dropped.
+      write(dir, %{
+        "lib/pricing.ex" =>
+          String.replace(@pricing, ~r/  @doc debt: \[reason: "rounds twice"\]\n/, "")
+      })
+
+      write(dir, %{"lib/orders.ex" => "defmodule Shop.Orders do\nend\n"})
+      assert {1, output} = debt(dir, ["--check"])
+      assert output =~ "uncommitted fall in #{@round}"
+      assert {0, output} = debt(dir)
+      assert output =~ "gone #{@round} (baseline 0)"
+      assert rows(dir) == Map.new([@compute_tag])
+    end
+
+    # Files of alpha.1 have 1 in a tag's own row. A total that is one too high would hide a new call.
+    test "a baseline of alpha.1 is a fall to write again, and hides no new call", %{tmp_dir: dir} do
+      shop(dir)
+      assert {0, _} = debt(dir)
+      new = rows(dir)
+
+      old =
+        Map.new(new, fn
+          {[_file, "(tag)", _callee] = key, 0} -> {key, 1}
+          other -> other
+        end)
+
+      alpha1 = fn rows ->
+        :ok = Baseline.write(dir, %Baseline{rule: :debt_calls, rows: rows})
+      end
+
+      # The upgrade alone: `--check` asks for the file to be written again, and a run does it.
+      alpha1.(old)
+      assert {1, output} = debt(dir, ["--check"])
+      assert output =~ "uncommitted fall"
+      assert rows(dir) == old
+      assert {0, output} = debt(dir)
+      assert output =~ "Updated .debt_ceiling/debt_calls.txt (4 -> 2)"
+      assert rows(dir) == new
+      assert {0, _} = debt(dir, ["--check"])
+
+      # The upgrade and one new call: the call is a rise, as the fall of the tags' rows does not pay for it.
+      alpha1.(old)
+
+      write(dir, %{
+        "lib/orders.ex" =>
+          String.replace(
+            @orders,
+            "  def tax",
+            "  def more(x), do: Shop.Pricing.compute(x, 4)\n  def tax"
+          )
+      })
+
+      for args <- [["--check"], []] do
+        assert {1, output} = debt(dir, args)
+        assert output =~ "rose #{@compute}: 3 (baseline 2)"
+        assert output =~ "lib/orders.ex Shop.Orders.more/1 #{@compute}: 0 -> 1"
+        assert rows(dir) == old
+      end
+
+      # The compiler counts the same.
+      assert {0, output} = run(dir, ["compile", "--force"])
+      assert output =~ "now calls #{@compute}"
+      assert output =~ "raises its ceiling 2 -> 3"
     end
 
     test "a tag added later seeds its own ceiling and is listed", %{tmp_dir: dir} do
@@ -66,7 +147,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert output =~ "no committed baseline for Shop.Pricing.quote/2"
 
       assert {0, output} = debt(dir)
-      assert output =~ "new Shop.Pricing.quote/2: 2"
+      assert output =~ "new Shop.Pricing.quote/2: 1"
       assert rows(dir)[["lib/cart.ex", "Shop.Cart.price/1", "Shop.Pricing.quote/2"]] == 1
     end
 
@@ -95,10 +176,10 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert rows(dir) ==
                Map.new([
-                 {[".debt_ceiling.exs", "(tag)", @compute], 1},
-                 {[".debt_ceiling.exs", "(tag)", "Base.encode16/2"], 1},
-                 {[".debt_ceiling.exs", "(tag)", "URI"], 1},
-                 {["lib/link.ex", "(tag)", "Shop.Link"], 1},
+                 {[".debt_ceiling.exs", "(tag)", @compute], 0},
+                 {[".debt_ceiling.exs", "(tag)", "Base.encode16/2"], 0},
+                 {[".debt_ceiling.exs", "(tag)", "URI"], 0},
+                 {["lib/link.ex", "(tag)", "Shop.Link"], 0},
                  {["lib/link.ex", "Shop.Link.host/1", "URI"], 1},
                  @round_tag,
                  @total,
@@ -128,7 +209,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, output} = debt(dir)
       assert rows(dir) == Map.new([@compute_tag, @round_tag, @total, @tax])
-      assert output =~ "new #{@compute}: 3"
+      assert output =~ "new #{@compute}: 2"
       # The task's report says it; the compiler's own line is not said again.
       refute output =~ "has no ceiling yet"
 
@@ -138,7 +219,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       assert {0, output} = debt(dir)
       assert rows(dir) == Map.new([@compute_tag, @round_tag, @total])
-      assert output =~ "new #{@compute}: 2"
+      assert output =~ "new #{@compute}: 1"
     end
 
     test "the JSON report names the reason, the replacement and where a call is written", %{
@@ -272,7 +353,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert {0, output} = run(dir, ["run", "--no-compile", "--no-start", "-e", code])
       assert compiles(output) == 1
       refute output =~ "compiling again"
-      assert output =~ "total: 4"
+      assert output =~ "total: 2"
     end
   end
 

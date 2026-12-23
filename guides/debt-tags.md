@@ -84,12 +84,12 @@ report then names it below a failure, as it does when a tag is gone.
 ## What the rule counts
 
 Each tagged function or module has a ceiling of its own: moving a call from one to another is a rise. The
-baseline has a row for each file, caller and tagged function, and a `(tag)` row for the tag itself, so a
-total is the calls plus one (the tag counts as one):
+baseline has a row for each file, caller and tagged function, and a `(tag)` row for the tag itself, which
+counts 0, so a total is the number of calls:
 
 ```
 lib/my_app/orders.ex	MyApp.Orders.total/1	MyApp.Pricing.compute/2	1
-lib/my_app/pricing.ex	(tag)	MyApp.Pricing.compute/2	1
+lib/my_app/pricing.ex	(tag)	MyApp.Pricing.compute/2	0
 ```
 
 When a tag is removed or renamed, its calls are no longer counted, though they may still be there. The
@@ -102,8 +102,8 @@ note: gone MyApp.Pricing.compute/2 (base 3): its tag was removed or renamed, or 
 For a function of a dependency, a group like this is an error when the function is still called and the
 module cannot be found, for example because its `.beam` file is gone from `_build`.
 
-Because of the `(tag)` row, the first new call of a function nobody calls is a rise too. A new tag starts
-with the calls it has, and the report lists it. The policy is always `:ceiling`. The one option is
+Because of the `(tag)` row, a function nobody calls has a ceiling of 0, and its first new call is a rise
+too. A new tag starts with the calls it has, and the report lists it. The policy is always `:ceiling`. The one option is
 `count_macro_generated: false`, which leaves out calls a macro generates with `generated: true` or
 `location: :keep`.
 
@@ -163,16 +163,16 @@ The compiler warns when code starts to call tagged code:
 
 ```
 debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-  Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.
+  Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.
 ```
 
-The ceiling numbers are the baseline's, in which the tag counts as one, so they are one more than the
-calls: a function with one caller has a ceiling of 2. In a report the group line says it too:
+The ceiling numbers are the calls the baseline has: a function with one caller has a ceiling of 1, and one
+that nobody calls has 0. In a report the group line says the same:
 
 ```
-FAIL debt_calls: 3 (baseline 2)
+FAIL debt_calls: 2 (baseline 1)
   lib/my_app/cart.ex MyApp.Cart.price/1 MyApp.Pricing.compute/2: 0 -> 1 (line 2)
-  rose MyApp.Pricing.compute/2: 3 (baseline 2, the tag counts as one): pricing v1. Use MyApp.Pricing.quote/2.
+  rose MyApp.Pricing.compute/2: 2 (baseline 1): pricing v1. Use MyApp.Pricing.quote/2.
 ```
 
 These lines come from a plain `mix compile`. When `mix debt_ceiling` and its other tasks compile the

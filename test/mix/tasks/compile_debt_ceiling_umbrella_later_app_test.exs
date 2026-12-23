@@ -7,16 +7,16 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
     @report String.replace(@caller, "Front.Orders", "Back.Report")
     @new "debt: Back.Report.total/1 now calls #{@callee} (v1).\n  "
     @undecided @new <>
-                 "Whether this raises its ceiling of 2 is not decided until " <>
+                 "Whether this raises its ceiling of 1 is not decided until " <>
                  "apps/front/lib/orders.ex compiles." <> @remedy
-    @raised @new <> "This raises its ceiling 2 -> 3 (the tag counts as one)."
+    @raised @new <> "This raises its ceiling 1 -> 2."
     @holds @new <>
-             "Its ceiling of 2 holds; run mix debt_ceiling to update " <>
+             "Its ceiling of 1 holds; run mix debt_ceiling to update " <>
              ".debt_ceiling/debt_calls.txt."
 
     setup %{tmp_dir: dir} do
       umbrella(dir, %{"apps/back/lib/pricing.ex" => @strict})
-      baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
       assert {0, _, _} = compile(dir)
       write(dir, %{"apps/back/lib/report.ex" => @report})
       :ok
@@ -63,7 +63,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
       "apps/front/lib/orders.ex" => "defmodule Front.Orders do\nend\n"
     })
 
-    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
     assert {0, [@undecided, @holds], _} = compile(dir, ["--warnings-as-errors"])
     assert {0, [@holds], _} = compile(dir, ["--warnings-as-errors"])
   end
@@ -71,7 +71,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
   describe "a new strict call while a later app's calls are not known" do
     setup %{tmp_dir: dir} do
       umbrella(dir, %{"apps/back/lib/pricing.ex" => @strict})
-      baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
       assert {0, _, _} = compile(dir)
       :ok
     end
@@ -142,7 +142,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
       "apps/latest/lib/latest.ex" => "defmodule Latest do\nend\n"
     })
 
-    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
     assert {0, _, _} = compile(dir)
 
     write(dir, %{
@@ -159,7 +159,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
   describe "warnings as errors for some apps only" do
     setup %{tmp_dir: dir} do
       umbrella(dir, %{"apps/back/lib/pricing.ex" => @strict})
-      baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
       assert {0, _, _} = compile(dir)
 
       write(dir, %{
@@ -203,7 +203,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
         })
       )
 
-      baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
     end
 
     test "are waited for only until that app was checked", %{tmp_dir: dir} do
@@ -255,7 +255,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
       """
     })
 
-    baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+    baseline(dir, [{@tag_row, 0}, {@front_row, 1}])
     assert {0, _, _} = compile(dir, ["--warnings-as-errors"])
 
     # Mix compiles front again only if back was compiled in a later second than front: on a fast machine

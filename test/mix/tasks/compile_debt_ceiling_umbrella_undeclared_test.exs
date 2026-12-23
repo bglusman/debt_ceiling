@@ -22,13 +22,13 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaUndeclaredTest do
       })
 
       baseline(dir, [
-        {@tag_row, 1},
+        {@tag_row, 0},
         {@front_row, 1},
-        {["apps/vault/lib/old.ex", "(tag)", "Old.go/0"], 1}
+        {["apps/vault/lib/old.ex", "(tag)", "Old.go/0"], 0}
       ])
 
       assert {0, _, _} = compile(dir)
-      raised = @old_new <> "This raises its ceiling 1 -> 2 (the tag counts as one)."
+      raised = @old_new <> "This raises its ceiling 0 -> 1."
       assert {1, [^raised, _failed], _} = compile(dir, ["--warnings-as-errors"])
       %{raised: raised}
     end
@@ -38,7 +38,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaUndeclaredTest do
 
       undecided =
         @old_new <>
-          "Whether this raises its ceiling of 1 is not decided until apps/vault/lib/old.ex compiles." <>
+          "Whether this raises its ceiling of 0 is not decided until apps/vault/lib/old.ex compiles." <>
           @remedy
 
       assert {0, [^undecided], _} = compile(dir, ["--warnings-as-errors"])
@@ -60,7 +60,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaUndeclaredTest do
 
       undecided =
         @old_new <>
-          "Whether this raises its ceiling of 1 is not decided until vault compiles." <> @remedy
+          "Whether this raises its ceiling of 0 is not decided until vault compiles." <> @remedy
 
       assert {0, [^undecided], _} = compile(dir, ["--warnings-as-errors"])
       assert {0, [], _} = compile(dir, ["--warnings-as-errors"])
@@ -162,8 +162,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaUndeclaredTest do
         # Two has the dependency through one; four has it in no way.
         legacy(dir, apps ++ [{:four, [], false}], config, source, "Legacy.get(1, [])")
         three = ["apps/three/lib/three.ex", "Three.run/0", "Legacy.get/3"]
-        baseline(dir, [{[tag_file, "(tag)", "Legacy.get/3"], 1}, {three, 1}])
-        assert_decided(dir, "One.run/0", "This raises its ceiling 2 -> 3 (the tag counts as one)")
+        baseline(dir, [{[tag_file, "(tag)", "Legacy.get/3"], 0}, {three, 1}])
+        assert_decided(dir, "One.run/0", "This raises its ceiling 1 -> 2")
       end
 
       # Mix compiles `other` before `mid`, and after it when it depends on `xx`.
@@ -175,7 +175,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaUndeclaredTest do
         } do
           {config, source, tag_file} = @case
           legacy(dir, @apps, config, source, "Legacy.get(1, [])")
-          tag = {[tag_file, "(tag)", "Legacy.get/3"], 1}
+          tag = {[tag_file, "(tag)", "Legacy.get/3"], 0}
           other = {["apps/other/lib/other.ex", "Other.run/0", "Legacy.get/3"], 1}
 
           baseline(dir, [tag, other])
@@ -184,7 +184,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaUndeclaredTest do
             assert_decided(
               dir,
               "Mid.run/0",
-              "This raises its ceiling 2 -> 3 (the tag counts as one)"
+              "This raises its ceiling 1 -> 2"
             )
 
           order = ~r/==> (mid|other)$/m |> Regex.scan(output) |> Enum.map(&List.last/1)
@@ -199,7 +199,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaUndeclaredTest do
           for _run <- 1..2 do
             assert {0, lines, _} = compile(dir, ["--warnings-as-errors"])
 
-            assert Enum.count(lines, &String.starts_with?(&1, moved <> "Its ceiling of 3 holds")) ==
+            assert Enum.count(lines, &String.starts_with?(&1, moved <> "Its ceiling of 2 holds")) ==
                      1
           end
         end

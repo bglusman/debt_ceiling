@@ -218,6 +218,61 @@ defmodule DebtCeiling.Policy.CeilingTest do
       }
     end
 
+    # A debt tag's own finding: it has the count 0, so its row is a ceiling of 0.
+    defp tag_finding(group),
+      do:
+        Finding.new(
+          rule: :r,
+          kind: :tag,
+          file: "lib/a.ex",
+          key: ["(tag)", group],
+          count: 0,
+          message: "m"
+        )
+
+    test "a group that has only a row of 0 has the ceiling 0: its first finding is a rise, not new" do
+      zero = rows(%{{"(tag)", "A"} => 0})
+
+      for {committed, base} <- [{zero, nil}, {zero, zero}, {:missing, zero}] do
+        out =
+          Ceiling.evaluate(
+            grouped(),
+            [tag_finding("A")] ++ calls(%{{"b", "A"} => 1}),
+            committed,
+            base
+          )
+
+        assert %Outcome{status: :fail, violation: true, total: 1} = out
+        assert [%{group: "A", status: :rose, total: 1}] = out.groups
+      end
+    end
+
+    test "a tag with no calls and a row of 0 passes, and one that is new is new" do
+      zero = rows(%{{"(tag)", "A"} => 0})
+      fs = [tag_finding("A")]
+
+      assert %Outcome{status: :pass, total: 0, baseline_total: 0, groups: [g]} =
+               Ceiling.evaluate(grouped(), fs, zero, zero)
+
+      assert %{total: 0, baseline_total: 0, base_total: 0, status: :pass} = g
+
+      new = Ceiling.evaluate(grouped(), fs, :missing, rows(%{}))
+      assert [%{group: "A", total: 0, status: :new}] = new.groups
+      assert new.notes == ["no baseline yet", "new A: 0"]
+    end
+
+    test "a group whose tag vanished is gone even when its total was 0" do
+      zero = rows(%{{"(tag)", "A"} => 0})
+
+      for {committed, base, side} <- [{zero, nil, "baseline"}, {zero, zero, "base"}] do
+        out = Ceiling.evaluate(grouped(), [], committed, base)
+        assert [%{group: "A", total: 0, status: :gone}] = out.groups
+        assert [note] = out.notes
+        assert note =~ "gone A (#{side} 0)"
+        assert out.status == :pass
+      end
+    end
+
     test "a group's rise fails while the rule's total is unchanged (a call moved between groups)" do
       committed = rows(%{{"a", "A"} => 2, {"a", "B"} => 1})
 

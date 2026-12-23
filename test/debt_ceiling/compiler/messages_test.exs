@@ -47,21 +47,21 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     test "the full warning, exactly" do
       assert text(new(tag())) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-               Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.\
+               Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.\
              """
     end
 
     test "without until: and instead:" do
       assert text(new(tag(until: nil, instead: nil))) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1).
-               This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.\
+               This raises its ceiling 14 -> 15; CI refuses the rise.\
              """
     end
 
     test "CI refuses the rise only for a hard rule" do
       for tier <- [:reviewed, :advisory, nil] do
         assert text(new(tag(instead: nil)), %{@rule | tier: tier}) =~
-                 ~r/\n  This raises its ceiling 14 -> 15 \(the tag counts as one\)\.\z/
+                 ~r/\n  This raises its ceiling 14 -> 15\.\z/
       end
     end
 
@@ -74,12 +74,12 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
     test "a rise that is larger if files that changed keep their calls" do
       assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15})) =~
-               "\n  This raises its ceiling 14 -> 15 or more (the tag counts as one); CI refuses the rise."
+               "\n  This raises its ceiling 14 -> 15 or more; CI refuses the rise."
     end
 
     test "calls counted from the baseline are named as such" do
       assert text(new(tag(instead: nil), assumed: 1)) =~
-               "14 -> 15 (the tag counts as one); CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
+               "14 -> 15; CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
                  "file is not compiled in this environment."
 
       assert text(new(tag(instead: nil), assumed: 2, verdict: :holds)) =~

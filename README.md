@@ -88,7 +88,7 @@ has a ceiling on its callers. When someone adds a call, the compiler says so at 
 
 ```
 debt: MyApp.Cart.price/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-  Use MyApp.Pricing.quote/2. This raises its ceiling 2 -> 3 (the tag counts as one); CI refuses the rise.
+  Use MyApp.Pricing.quote/2. This raises its ceiling 2 -> 3; CI refuses the rise.
 ```
 
 The installer sets up the compiler and tracer that this needs. By hand, and for the limits (what is not

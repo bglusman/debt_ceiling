@@ -69,13 +69,13 @@ defmodule DebtCeiling.E2EInstallTest do
              "debt: Shop.Pricing.compute/1 is tagged as debt (pricing v1) and has no ceiling yet"
 
     assert {output, 0} = mix_alone(dir, ["debt_ceiling"])
-    assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 2)"
+    assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 1)"
     refute File.exists?(Path.join(dir, "_build/test"))
 
     # In the environment of the guide's `def cli`.
     write(dir, %{"mix.exs" => readme_mix_exs(true)})
     assert {output, 0} = mix_alone(dir, ["debt_ceiling", "--check"])
-    assert output =~ "ok debt_calls: 2 (baseline 2)"
+    assert output =~ "ok debt_calls: 1 (baseline 1)"
     assert File.dir?(Path.join(dir, "_build/test/debt_ceiling"))
 
     assert {output, 0} = mix_alone(dir, ["compile", "--warnings-as-errors"], "prod")

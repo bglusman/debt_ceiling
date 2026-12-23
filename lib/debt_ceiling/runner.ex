@@ -334,8 +334,8 @@ defmodule DebtCeiling.Runner do
       {:error, "#{inspect(source)}.findings/2 failed: #{Exception.format_banner(kind, value)}"}
   end
 
-  # Every finding leaves here with a key the policies can count (a non-empty list of strings) and a
-  # fingerprint (one the source gave is kept), whatever the policy.
+  # Every finding leaves here with a key the policies can count (a non-empty list of strings), a count
+  # (a non-negative integer) and a fingerprint (one the source gave is kept), whatever the policy.
   defp check_findings({:ok, findings}, source), do: check_findings({:ok, findings, []}, source)
 
   defp check_findings({:ok, findings, notes}, source) when is_list(findings) do
@@ -352,6 +352,11 @@ defmodule DebtCeiling.Runner do
         {:error,
          "#{inspect(source)}.findings/2 returned a finding whose line is not a number: " <>
            inspect(bad.line)}
+
+      bad = Enum.find(findings, &(not count?(&1.count))) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned a finding whose count is not a non-negative " <>
+           "integer: #{inspect(bad.count)}"}
 
       not (is_list(notes) and not List.improper?(notes) and Enum.all?(notes, &is_binary/1)) ->
         {:error,
@@ -379,6 +384,8 @@ defmodule DebtCeiling.Runner do
 
   defp key?([_ | _] = key), do: not List.improper?(key) and Enum.all?(key, &is_binary/1)
   defp key?(_key), do: false
+
+  defp count?(count), do: is_integer(count) and count >= 0
 
   defp line?(line), do: is_nil(line) or (is_integer(line) and line >= 0)
 

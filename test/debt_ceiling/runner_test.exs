@@ -188,6 +188,51 @@ defmodule DebtCeiling.RunnerTest do
     end
   end
 
+  describe "finding counts" do
+    test "a count that is not a non-negative integer fails the rule, not the run", %{repo: repo} do
+      config(repo, debt: [], led: [policy: :ledger], sig: [policy: :signal])
+
+      for count <- [-1, 1.5, "3", nil, :many] do
+        findings = [[file: "lib/a.ex", count: count]]
+
+        GitRepo.write(
+          repo,
+          "stub_findings.exs",
+          inspect(%{debt: findings, led: findings, sig: findings})
+        )
+
+        for mode <- [:local, :check, :update] do
+          report = run!(repo, mode: mode)
+
+          for rule <- [:debt, :led, :sig] do
+            assert %Outcome{error: error, status: status} = outcome(report, rule)
+            assert status in [:fail, :review]
+
+            assert error ==
+                     "DebtCeiling.Test.StubSource.findings/2 returned a finding whose count is " <>
+                       "not a non-negative integer: #{inspect(count)}"
+          end
+
+          assert report.written == []
+        end
+      end
+    end
+
+    test "a ceiling counts the sum of the counts, and writes it", %{repo: repo} do
+      config(repo, debt: [])
+
+      GitRepo.write(
+        repo,
+        "stub_findings.exs",
+        inspect(%{debt: [[file: "lib/a.ex", count: 30], [file: "lib/a.ex", count: 12]]})
+      )
+
+      report = run!(repo, mode: :update)
+      assert %Outcome{total: 42, status: :pass} = outcome(report, :debt)
+      assert committed(repo, :debt).rows == %{["lib/a.ex"] => 42}
+    end
+  end
+
   describe "configured paths" do
     defp config_with_paths(repo, top, rules) do
       rules =

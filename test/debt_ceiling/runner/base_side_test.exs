@@ -331,7 +331,7 @@ defmodule DebtCeiling.Runner.BaseSideTest do
             {"# rule: hard\n<<<<<<< HEAD\nlib/a.ex\t1\n=======\n>>>>>>> x\n",
              "it has merge conflict markers"},
             {"# rule: hard\n# version: 0\nlib/a.ex\t1\n", "unsupported version"},
-            {"lib/a.ex\tzero\n", "count must be a positive integer"}
+            {"lib/a.ex\tzero\n", "count must be a non-negative integer"}
           ] do
         File.rm_rf!(Path.join(repo, ".debt_ceiling"))
         GitRepo.git(repo, ["checkout", "-q", "--orphan", "base-#{:erlang.phash2(broken)}"])

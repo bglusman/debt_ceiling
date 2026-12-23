@@ -89,7 +89,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsNoDocsTest do
       })
 
       assert {0, output} = debt(dir)
-      assert output =~ "new Old.Client.put/1: 2"
+      assert output =~ "new Old.Client.put/1: 1"
       before = rows(dir)
 
       write(dir, %{"vendor/old/mix.exs" => dep.("docs: false")})

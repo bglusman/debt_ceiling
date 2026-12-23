@@ -155,7 +155,8 @@ rule's **total**: a total above the baseline's total is a violation, and the mes
 rows rose. Per-key rows explain a rise and are kept current by local runs; they are not separate gates, so
 moving occurrences between files or renaming a file passes, and adding one does not (a documented
 property, not a bug). A per-file cap such as "at most 600 lines per module" is a signal with a threshold,
-not a ceiling. Used for "one way to do X" rules, Credo issues and debt-tag call sites.
+not a ceiling. Used for "one way to do X" rules, Credo issues and debt-tag call sites. A source that measures
+(lines over a limit, say) gives its findings a `count`, which the row sums.
 
 **Ledger.** Findings are compared one by one, by fingerprint, between the base side and HEAD, and
 reported as new, changed (same fingerprint, different data), resolved, or already on the base. Only new
@@ -449,8 +450,12 @@ A rule from a pack can be overridden or disabled by name. Unknown keys are an er
 `.debt_ceiling/<rule>.txt`, one per ceiling rule, built to merge cleanly: a static header (`# rule:` and
 `# version:` lines only), then one line per key, sorted, tab-separated key columns then the count
 (`path<TAB>count`; for `debt_calls` `path<TAB>caller<TAB>callee<TAB>count`). The total is the sum of the
-rows, computed on read, so there is no total line for two PRs to conflict on. A rule at zero keeps its file
-with only the header, so "zero debt" stays distinguishable from "rule deleted". A merge conflict is resolved
+rows, computed on read, so there is no total line for two PRs to conflict on. A finding has a `count` (1 by
+default), which a row sums; a row of 0 is kept when a finding with `count: 0` made it (a debt tag nobody
+calls, whose first call is then a rise, not a new group), and there is no row for a key without findings.
+The version stays 1: alpha.1 reads a file without 0 rows, and fails the rule on one with them ("count must be
+a positive integer"), which is an error and never a pass. A rule at zero keeps its file with only the header,
+so "zero debt" stays distinguishable from "rule deleted". A merge conflict is resolved
 by `mix debt_ceiling.update`, and `--base` still guards the result. Ledgers have no file.
 
 ### 6.8 Packs and examples

@@ -22,7 +22,7 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
 
     falling =
       for {target, others, package} <- read.other_arities,
-          [_ | _] = falls <- [falls([target | others], target, counted, ceilings)],
+          [_ | _] = falls <- [falls([target | others], counted, ceilings)],
           do: {falls, others, package}
 
     uncounted = uncounted(read.outlines, falling, opts)
@@ -70,12 +70,11 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
     end
   end
 
-  # The config's tag has a row of its own.
-  defp falls(targets, tagged, counted, ceilings) do
+  defp falls(targets, counted, ceilings) do
     for target <- targets,
         name = Join.callee_name(target),
         before = ceilings[name],
-        now = Map.get(counted, target, 0) + if(target == tagged, do: 1, else: 0),
+        now = Map.get(counted, target, 0),
         before > now,
         do: "#{name} would fall from #{before} to #{now}"
   end

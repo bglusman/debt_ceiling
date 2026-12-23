@@ -23,7 +23,10 @@ defmodule DebtCeiling.Policy.Ceiling do
   A rule's baseline: the count of each key (`[file]` by default, or a composite key's columns), as
   read from `.debt_ceiling/<rule>.txt`. The total is the sum of the rows.
   """
-  @type baseline :: %DebtCeiling.Baseline{rule: atom(), rows: %{[String.t()] => pos_integer()}}
+  @type baseline :: %DebtCeiling.Baseline{
+          rule: atom(),
+          rows: %{[String.t()] => non_neg_integer()}
+        }
 
   @doc """
   Judges `findings` against the committed baseline and the base branch's baseline.
@@ -38,8 +41,10 @@ defmodule DebtCeiling.Policy.Ceiling do
   branch (and its rows are known), and otherwise the keys whose count exceeds the committed row.
 
   A rule with `group_by:` is judged per group (see `DebtCeiling.Outcome`): a group above its committed
-  or base total is a violation, and one either side lacks is new, not a violation. One that has no
-  findings left is gone: listed with a note, and never a violation. A base given as a
+  or base total is a violation, and one either side lacks is new, not a violation. A group that a side
+  has only as rows with the count 0 (a debt tag nobody calls) has the ceiling 0 there: its first
+  finding with a count is a rise. One that has no findings left is gone, even when its total was 0:
+  listed with a note, and never a violation. A base given as a
   total is compared with the rule's total, its rows being unknown, and so is a base baseline with any
   row too short for the group column. Committed rows without the group column belong to no group.
   Call `check_keys/2` first: a finding key without the column is not counted in any group.
@@ -198,7 +203,13 @@ defmodule DebtCeiling.Policy.Ceiling do
 
     base_notes =
       for {g, _rose, _, base_rose?} <- judged,
-          note = group_base_note(g, base_rose?, is_map(base_groups)),
+          note =
+            group_base_note(
+              g,
+              base_rose?,
+              is_map(base_groups),
+              is_map_key(counted_groups, g.group)
+            ),
           do: note
 
     no_baseline = if committed == :missing, do: [@no_baseline_yet], else: []
@@ -252,15 +263,19 @@ defmodule DebtCeiling.Policy.Ceiling do
     committed_rose? = is_integer(baseline_total) and total > baseline_total
     base_rose? = is_integer(base_total) and total > base_total
 
+    # A group with findings of the count 0 only has a total of 0 and is still there: new when a side lacks
+    # it, never gone.
+    found? = rows != %{}
+
     status =
       cond do
         committed_rose? or base_rose? ->
           :rose
 
-        total > 0 and (base_total == :missing or (base_total == nil and baseline_total == nil)) ->
+        found? and (base_total == :missing or (base_total == nil and baseline_total == nil)) ->
           :new
 
-        total == 0 and last_total(baseline_total, base_total) > 0 ->
+        not found? and had?(baseline_total, base_total) ->
           :gone
 
         true ->
@@ -293,24 +308,24 @@ defmodule DebtCeiling.Policy.Ceiling do
     {group, rose, committed_rose?, base_rose?}
   end
 
-  defp group_base_note(g, true, _base_rows?),
+  defp group_base_note(g, true, _base_rows?, _found?),
     do: "#{g.group} rose from #{g.base_total} to #{g.total} against the base branch"
 
   # A group the base rows lack; a rule the base side lacks has its own note.
-  defp group_base_note(%{base: :missing, total: total} = g, false, true) when total > 0,
-    do: "new #{g.group}: #{total}"
+  defp group_base_note(%{base: :missing} = g, false, true, true),
+    do: "new #{g.group}: #{g.total}"
 
-  defp group_base_note(_g, false, _base_rows?), do: nil
+  defp group_base_note(_g, false, _base_rows?, _found?), do: nil
 
-  # A group's total on the side it is compared with: the base's groups, or the committed baseline when
-  # there are none. 0 when that side lacks the group.
-  defp last_total(baseline_total, nil), do: baseline_total || 0
-  defp last_total(_baseline_total, :missing), do: 0
-  defp last_total(_baseline_total, base_total), do: base_total
+  # Whether the side a group is compared with has it, at any total: the base's groups, or the committed
+  # baseline when there are none.
+  defp had?(baseline_total, nil), do: baseline_total != nil
+  defp had?(_baseline_total, :missing), do: false
+  defp had?(_baseline_total, base_total) when is_integer(base_total), do: true
 
   # A group that vanished may be debt paid off or debt that is no longer looked for. A debt tag's own row
-  # keeps its group as long as the tag is there, so for that source it is the latter, unless the tag is
-  # in a dependency's code: that one has a row only while it is called.
+  # keeps its group as long as the tag is there, at 0 when nobody calls it, so for that source it is the
+  # latter, unless the tag is in a dependency's code: that one has a row only while it is called.
   defp gone_note(%{group: name} = g, source) do
     side =
       if g.base == :known, do: "base #{g.base_total}", else: "baseline #{g.baseline_total}"

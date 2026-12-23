@@ -3,10 +3,11 @@ defmodule DebtCeiling.Runner.Ceiling do
   # A ceiling rule's run: reads the committed baseline, judges the counts in the run's mode (see
   # `DebtCeiling.Runner`) and writes the baseline where the mode allows.
 
-  alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
+  alias DebtCeiling.{Baseline, Finding, Join, Outcome, Rule}
   alias DebtCeiling.Policy.Ceiling, as: CeilingPolicy
   alias DebtCeiling.Policy.Tier
   alias DebtCeiling.Runner.Base
+  alias DebtCeiling.Sources.DebtTags
 
   @doc false
   # Judges a ceiling rule in `mode` and writes its baseline where the mode allows. `findings` is the
@@ -26,7 +27,7 @@ defmodule DebtCeiling.Runner.Ceiling do
     {base_total, base_error} =
       case base_total do
         {:error, message} -> {nil, message}
-        total -> {total, nil}
+        total -> {as_judged(rule, total), nil}
       end
 
     {outcome, written} =
@@ -62,6 +63,12 @@ defmodule DebtCeiling.Runner.Ceiling do
     {base_failed(outcome, rule, base_error), written}
   end
 
+  # What a baseline is judged as. A debt tag's own row counts 0 whatever the file says: a file of alpha.1
+  # has 1 there, and a total that is one too high would hide the first new call of the tag. The file
+  # itself is compared as it is, so that a run writes it again, and `--check` calls it a fall.
+  defp as_judged(%Rule{source: DebtTags}, %Baseline{} = baseline), do: Join.zero_tags(baseline)
+  defp as_judged(_rule, baseline), do: baseline
+
   # A finding key without the `group_by:` column fails the rule like a failing source.
   defp check_keys(rule, {:ok, findings}) do
     with :ok <- CeilingPolicy.check_keys(rule, findings), do: {:ok, findings}
@@ -91,7 +98,7 @@ defmodule DebtCeiling.Runner.Ceiling do
   # or, with a base, against the base side) or an error (a base baseline git cannot read, like a
   # failing source, which never reaches here), so a missing file is not seeded above a base total.
   defp local(rule, findings, committed, base_total, base_error, root) do
-    outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
+    outcome = CeilingPolicy.evaluate(rule, findings, as_judged(rule, committed), base_total)
     counted = Baseline.from_findings(rule.name, findings)
 
     case committed do
@@ -112,7 +119,7 @@ defmodule DebtCeiling.Runner.Ceiling do
   # The one place that decides a `--check` failure about the committed file, whatever the tier: an
   # uncommitted fall, or no committed baseline (which would let the next branch seed a higher one).
   defp check(rule, findings, committed, base_total) do
-    outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
+    outcome = CeilingPolicy.evaluate(rule, findings, as_judged(rule, committed), base_total)
 
     # Counts a local run could not write fail here too, so they cannot pass CI and then break every
     # later local run.
@@ -162,22 +169,38 @@ defmodule DebtCeiling.Runner.Ceiling do
             do: [{:uncommitted_fall, fall_message(rule.name)}],
             else: []
 
-        short ++ for g <- outcome.groups, problem = group_problem(rule.name, g), do: problem
+        # A tag's own row of alpha.1 says 1: the file is to be written again.
+        old_tags =
+          if rule.source == DebtTags and Join.old_tag_rows?(old),
+            do: [{:uncommitted_fall, fall_message(rule.name)}],
+            else: []
+
+        found =
+          for f <- outcome.findings, f.key != [], into: MapSet.new(), do: Enum.at(f.key, column)
+
+        short ++
+          old_tags ++
+          for g <- outcome.groups,
+              problem = group_problem(rule.name, g, g.group in found),
+              do: problem
     end
   end
 
-  defp group_problem(name, %{baseline_total: nil, total: total} = g) when total > 0,
+  # `found?`: the group has findings, which may all count 0 (a tag nobody calls: a total of 0 that is
+  # still a group).
+  defp group_problem(name, %{baseline_total: nil} = g, true),
     do:
       {:no_baseline,
        "no committed baseline for #{g.group}: run mix debt_ceiling and commit #{path(name)}"}
 
-  defp group_problem(name, %{baseline_total: before, total: total} = g)
-       when is_integer(before) and before > total,
+  # A group the committed file has with nothing left in it, even at 0, is to be dropped.
+  defp group_problem(name, %{baseline_total: before, total: total} = g, found?)
+       when is_integer(before) and (before > total or not found?),
        do:
          {:uncommitted_fall,
           "uncommitted fall in #{g.group}: run mix debt_ceiling and commit #{path(name)}"}
 
-  defp group_problem(_name, _group), do: nil
+  defp group_problem(_name, _group, _found?), do: nil
 
   defp path(name), do: Baseline.relative_path(name)
 
