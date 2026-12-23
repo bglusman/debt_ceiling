@@ -207,8 +207,8 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
     test "is undecided without a record", %{one: one, config: config} do
       assert verdict(one, config) ==
-               {"Whether this raises its ceiling of 3 is not decided until apps/two/lib/b.ex compiles.",
-                1}
+               {"Whether this raises its ceiling of 3 is not decided until apps/two/lib/b.ex compiles. If it stays " <>
+                  "undecided, add the :debt_ceiling compiler and the tracer to that app.", 1}
     end
 
     test "holds with an incomplete record only if that app was checked with it", %{
@@ -258,7 +258,8 @@ defmodule DebtCeiling.Compiler.CheckTest do
       }
 
       :ok = Calls.write(one.calls_dir, record(one, other))
-      undecided = %{["apps/one/lib/a.ex", "A.run/0", "Old"] => true}
+      tag = %DebtCeiling.Tags.Tag{target: Old, reason: "r"}
+      undecided = %{["apps/one/lib/a.ex", "A.run/0", "Old"] => {true, tag}}
       left = fn -> Manifest.read(one.manifest).undecided end
 
       :ok = Manifest.write(one.manifest, %Manifest{undecided: undecided})
@@ -274,7 +275,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
       :ok =
         Manifest.write(one.manifest, %Manifest{
-          undecided: Map.new(undecided, &{elem(&1, 0), false})
+          undecided: Map.new(undecided, &{elem(&1, 0), {false, tag}})
         })
 
       assert %{failed: 0, messages: [_]} = Check.run(two, config, %Manifest{}, true)

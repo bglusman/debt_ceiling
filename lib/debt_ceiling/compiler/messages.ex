@@ -52,7 +52,8 @@ defmodule DebtCeiling.Compiler.Messages do
 
       {:undecided, files} ->
         "Whether this raises its ceiling of #{ceiling} is not decided until #{some(files)} " <>
-          if(length(files) == 1, do: "compiles.", else: "compile.")
+          if(length(files) == 1, do: "compiles.", else: "compile.") <>
+          " If it stays undecided, add the :debt_ceiling compiler and the tracer to that app."
 
       {:unknown, files} ->
         "Whether its ceiling of #{ceiling} holds is not known: not every call in #{some(files)} is " <>

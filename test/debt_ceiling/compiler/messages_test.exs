@@ -92,7 +92,8 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
       assert text(new(tag(), verdict: {:undecided, files})) =~
                "\n  Use MyApp.Pricing.quote/2. Whether this raises its ceiling of 14 is not decided until " <>
-                 "apps/a/lib/a.ex, apps/b/lib/b.ex compile."
+                 "apps/a/lib/a.ex, apps/b/lib/b.ex compile. If it stays undecided, add the :debt_ceiling " <>
+                 "compiler and the tracer to that app."
 
       assert text(new(tag(instead: nil), verdict: {:undecided, ["lib/a.ex"]})) =~
                "\n  Whether this raises its ceiling of 14 is not decided until lib/a.ex compiles."
