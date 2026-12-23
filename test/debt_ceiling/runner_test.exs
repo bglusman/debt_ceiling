@@ -243,6 +243,29 @@ defmodule DebtCeiling.RunnerTest do
       assert %Outcome{status: :pass, error: nil} = outcome(report, :other)
     end
 
+    test "an unreadable directory fails the rule and leaves the baseline, whatever the source", %{
+      repo: repo
+    } do
+      GitRepo.write(repo, "lib/a.ex", "")
+      GitRepo.write(repo, "lib/sub/b.ex", "")
+      config(repo, hard: [], adv: [tier: :advisory])
+      baseline(repo, :hard, %{"lib/a.ex" => 2})
+      stub(repo, %{hard: %{"lib/a.ex" => 1}})
+      before = baseline_text(repo, :hard)
+      File.chmod!(Path.join(repo, "lib/sub"), 0o000)
+      on_exit(fn -> File.chmod(Path.join(repo, "lib/sub"), 0o755) end)
+
+      if File.ls(Path.join(repo, "lib/sub")) == {:error, :eacces} do
+        for mode <- [:local, :check, :update] do
+          report = run!(repo, mode: mode)
+          assert %Outcome{status: :fail, error: error, total: nil} = outcome(report, :hard)
+          assert error =~ "cannot read lib/sub: permission denied"
+          assert report.written == []
+          assert baseline_text(repo, :hard) == before
+        end
+      end
+    end
+
     test "the default paths may be missing", %{repo: repo} do
       config(repo, debt: [])
       baseline(repo, :debt, %{})

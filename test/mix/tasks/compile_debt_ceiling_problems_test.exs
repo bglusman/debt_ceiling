@@ -56,6 +56,22 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
     end
   end
 
+  describe "an unreadable directory" do
+    test "is said, and nothing is judged, not even a crash of the compile", %{tmp_dir: dir} do
+      shop(dir, %{"lib/sub/c.ex" => "defmodule Shop.C do\nend\n"})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      assert {0, _, _} = compile(dir)
+      File.chmod!(Path.join(dir, "lib/sub"), 0o000)
+      on_exit(fn -> File.chmod(Path.join(dir, "lib/sub"), 0o755) end)
+
+      if File.ls(Path.join(dir, "lib/sub")) == {:error, :eacces} do
+        write(dir, %{"lib/orders.ex" => with_new_call()})
+        assert {0, [problem], _} = compile(dir)
+        assert problem =~ "cannot read lib/sub: permission denied"
+      end
+    end
+  end
+
   describe "a project compiled without docs" do
     @no_docs "debt: docs are disabled for shop; debt tags cannot be read. Turn docs on in its " <>
                "elixirc_options for this environment, or comment out the :debt_tags rule in " <>

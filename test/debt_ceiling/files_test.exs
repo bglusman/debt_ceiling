@@ -143,11 +143,8 @@ defmodule DebtCeiling.FilesTest do
 
     File.mkdir_p!(Path.join(dir, "lib/empty"))
     File.ln_s!("../other", Path.join(dir, "lib/link"))
-    File.ln_s!("../../other", Path.join(dir, "lib/deep/link.ex"))
     File.ln_s!("../other/e.ex", Path.join(dir, "lib/file_link.ex"))
     File.ln_s!("nowhere", Path.join(dir, "lib/dangling.ex"))
-    # A link to a directory above it goes on until the system refuses.
-    File.ln_s!(".", Path.join(dir, "other/more/loop"))
 
     expected =
       Path.join(dir, "lib/**/*.ex")
@@ -158,8 +155,60 @@ defmodule DebtCeiling.FilesTest do
 
     assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), "**/*.ex") == expected
     assert "lib/link/more/f.ex" in expected
-    assert "lib/link/more/loop/loop/f.ex" in expected
-    assert "lib/deep/link.ex/e.ex" in expected
+  end
+
+  test "a link to a directory that was walked is not followed: no file is listed twice", %{
+    tmp_dir: dir
+  } do
+    for f <- ["lib/a.ex", "lib/sub/b.ex", "other/e.ex"], do: touch(dir, f)
+    File.ln_s!("..", Path.join(dir, "lib/up"))
+    File.ln_s!(".", Path.join(dir, "lib/sub/self"))
+    File.ln_s!("../sub", Path.join(dir, "lib/again"))
+    File.ln_s!("../other", Path.join(dir, "lib/o1"))
+    File.ln_s!("../other", Path.join(dir, "lib/o2"))
+
+    for glob <- ["**/*.ex", "**/*.{ex,exs}"] do
+      assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), glob) ==
+               ["lib/a.ex", "lib/o1/e.ex", "lib/sub/b.ex"]
+    end
+  end
+
+  describe "a directory that cannot be read" do
+    setup %{tmp_dir: dir} do
+      for f <- ["lib/a.ex", "lib/sub/b.ex", "lib/sub/deeper/c.md", "lib/other/d.ex"],
+          do: touch(dir, f)
+
+      File.chmod!(Path.join(dir, "lib/sub"), 0o000)
+      on_exit(fn -> File.chmod(Path.join(dir, "lib/sub"), 0o755) end)
+      %{running_as_root?: File.ls(Path.join(dir, "lib/sub")) != {:error, :eacces}}
+    end
+
+    test "is an error naming it, for each glob, not no files", %{tmp_dir: dir} = ctx do
+      unless ctx.running_as_root? do
+        for glob <- ["**/*.ex", "**/*.{ex,exs}", "**/*.md"] do
+          error =
+            assert_raise Files.Error, fn ->
+              Files.for_rule(config(dir, paths: ["lib"]), rule([]), glob)
+            end
+
+          assert error.message =~ "cannot read lib/sub: permission denied"
+        end
+      end
+    end
+
+    test "is not looked at when the glob cannot match in it", %{tmp_dir: dir} = ctx do
+      unless ctx.running_as_root? do
+        assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), "*.ex") == ["lib/a.ex"]
+      end
+    end
+
+    test "as a configured path too", %{tmp_dir: dir} = ctx do
+      unless ctx.running_as_root? do
+        assert_raise Files.Error, ~r{cannot read lib/sub}, fn ->
+          Files.for_rule(config(dir, paths: ["lib/sub"]), rule([]))
+        end
+      end
+    end
   end
 
   test "\".\" selects from the project root", %{tmp_dir: dir} do

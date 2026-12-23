@@ -110,7 +110,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     case load_config(app.root) do
       {:ok, config} ->
         manifest = Manifest.read(app.manifest)
-        app |> Check.run(config, manifest, warnings_as_errors?(args)) |> finish(app)
+        check(app, config, manifest, warnings_as_errors?(args))
 
       {:error, :not_found} ->
         _ = File.rm(app.manifest)
@@ -118,10 +118,22 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       # The files stay as they were seen last, so those just compiled count as such next time.
       {:error, message} ->
-        kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
-        problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
-        kept |> Map.merge(problem) |> finish(app)
+        problem(app, message)
     end
+  end
+
+  # A directory of the app that cannot be read is said, not a crash of the compile; its files are not
+  # counted, so nothing is judged.
+  defp check(app, config, manifest, warnings_as_errors?) do
+    app |> Check.run(config, manifest, warnings_as_errors?) |> finish(app)
+  rescue
+    e in DebtCeiling.Files.Error -> problem(app, e.message)
+  end
+
+  defp problem(app, message) do
+    kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
+    problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
+    kept |> Map.merge(problem) |> finish(app)
   end
 
   # A config may read a file: it is evaluated in the root, as the other tasks do, though Mix compiles an
