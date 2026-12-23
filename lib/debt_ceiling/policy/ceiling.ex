@@ -300,7 +300,9 @@ defmodule DebtCeiling.Policy.Ceiling do
 
     why =
       if source == DebtCeiling.Sources.DebtTags,
-        do: "its tag was removed or renamed (or is a dependency's, no longer called)",
+        do:
+          "its tag was removed or renamed, or is not compiled in this environment (or is a " <>
+            "dependency's, no longer called)",
         else: "nothing is counted in it any more"
 
     "gone #{name} (#{side}): #{why}"

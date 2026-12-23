@@ -296,8 +296,8 @@ defmodule DebtCeiling.Policy.CeilingTest do
       out = Ceiling.evaluate(rule, [], rows(%{{"a", "S.f/2"} => 3}), nil)
 
       assert out.notes == [
-               "gone S.f/2 (baseline 3): its tag was removed or renamed (or is a dependency's, no " <>
-                 "longer called)"
+               "gone S.f/2 (baseline 3): its tag was removed or renamed, or is not compiled in this " <>
+                 "environment (or is a dependency's, no longer called)"
              ]
     end
 

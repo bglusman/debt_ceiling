@@ -384,7 +384,8 @@ def cli do
 end
 ```
 
-A `MIX_ENV` in the environment wins over that: if your CI sets one for all its jobs, use it here too.
+A `MIX_ENV` in the environment wins over that: if your CI sets one for all its jobs, use it here too. When
+a count differs from the baseline, the report ends with the environment it was counted in.
 
 ### What the rule counts
 
@@ -401,7 +402,7 @@ When a tag is removed or renamed, its calls are no longer counted, though they m
 report says so, also under `--base`, and does not fail for it:
 
 ```
-note: gone MyApp.Pricing.compute/2 (base 3): its tag was removed or renamed (or is a dependency's, no longer called)
+note: gone MyApp.Pricing.compute/2 (base 3): its tag was removed or renamed, or is not compiled in this environment (or is a dependency's, no longer called)
 ```
 
 Because of the `(tag)` row, the first new call of a function nobody calls is a rise too. A new tag starts
