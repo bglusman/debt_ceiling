@@ -14,9 +14,11 @@ defmodule DebtCeiling.CLI do
   compiled when a rule in `.debt_ceiling.exs` is on a source module of the project's own (one in `lib/`
   is not there on a fresh checkout, and a stale one would run old code). The built-in sources do not
   need that to be configured (`run_report!/1` compiles for the one that reads compiled code). The config
-  is parsed, not evaluated (the run evaluates it once): any `source:` whose value is not a built-in one,
-  written literally, compiles the project. A config that does not parse compiles nothing; the run
-  reports it.
+  is parsed first: any `source:` whose value is not a built-in one, written literally, compiles the
+  project. When it names none that way (it may build the rules from another file), it is evaluated, and
+  a source it resolves to that is not loaded, or is not a dependency's, compiles the project; the load
+  that follows reuses that evaluation unless the project was compiled. A config that does not parse or
+  evaluate compiles nothing; the run reports it.
 
   Warnings are not errors in that compile, whatever the project's `elixirc_options`: a new call of a
   strict debt tag would fail it before `mix debt_ceiling.update` could record an agreed rise.
@@ -55,8 +57,13 @@ defmodule DebtCeiling.CLI do
   # code may be stale). One of a dependency, whose code is there, needs nothing from the project.
   defp resolved_own_source?(root) do
     case Config.own_source_modules(root) do
-      {:ok, modules} -> Enum.any?(modules, &project_module?/1)
-      :error -> false
+      {:ok, modules} ->
+        own? = Enum.any?(modules, &project_module?/1)
+        if own?, do: Config.forget_evaluated()
+        own?
+
+      :error ->
+        false
     end
   end
 

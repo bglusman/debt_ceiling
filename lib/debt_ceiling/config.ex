@@ -42,6 +42,8 @@ defmodule DebtCeiling.Config do
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
 
+  @evaluated {__MODULE__, :evaluated}
+
   # The sources of this package, by the short name a config may use.
   @builtin_sources %{
     pattern: DebtCeiling.Sources.Pattern,
@@ -134,9 +136,27 @@ defmodule DebtCeiling.Config do
 
   defp eval(path) do
     case File.read(path) do
-      {:ok, text} -> eval_string(text, path)
+      {:ok, text} -> evaluated(path, text) || eval_string(text, path)
       {:error, reason} -> {:error, "cannot read #{@file_name}: #{:file.format_error(reason)}"}
     end
+  end
+
+  # What `own_source_modules/1` evaluated, for the load that follows it: the config is evaluated once.
+  # Used once, and only for the same text.
+  defp evaluated(path, text) do
+    case Process.delete(@evaluated) do
+      {^path, ^text, keyword} -> {:ok, keyword}
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # Forgets what `own_source_modules/1` evaluated (the project is compiled after it, and the config
+  # may read the compiled code).
+  @spec forget_evaluated() :: :ok
+  def forget_evaluated do
+    Process.delete(@evaluated)
+    :ok
   end
 
   @doc """
@@ -292,8 +312,11 @@ defmodule DebtCeiling.Config do
 
   defp string_list(keyword, key, default) do
     case Keyword.get(keyword, key, default) do
+      nil when key == :exclude ->
+        {:ok, []}
+
       list when is_list(list) ->
-        if Enum.all?(list, &is_binary/1),
+        if Enum.all?(list, &text?/1),
           do: {:ok, list},
           else: {:error, "#{inspect(key)} must be a list of strings"}
 
@@ -301,6 +324,9 @@ defmodule DebtCeiling.Config do
         {:error, "#{inspect(key)} must be a list of strings"}
     end
   end
+
+  # A path or a glob is text that is shown in output and written to files: not any bytes.
+  defp text?(value), do: is_binary(value) and String.valid?(value)
 
   defp atom_list(keyword, key) do
     case Keyword.get(keyword, key, []) do
@@ -466,6 +492,7 @@ defmodule DebtCeiling.Config do
          {:ok, paths} <- optional_string_list(name, spec, :paths, nil),
          :ok <- check_inside(paths || [], :paths, what),
          {:ok, exclude} <- optional_string_list(name, spec, :exclude, []),
+         exclude = exclude || [],
          :ok <- check_inside(exclude, :exclude, what),
          :ok <- validate_globs(exclude, what),
          # Policy options the source does not declare are the policy's alone: checked here, kept out
@@ -573,9 +600,11 @@ defmodule DebtCeiling.Config do
   def own_source_modules(root) do
     path = Path.join(root, @file_name)
 
-    with true <- File.regular?(path),
-         {:ok, keyword} <- eval(path),
+    with {:ok, text} <- File.read(path),
+         {:ok, keyword} <- eval_string(text, path),
          true <- Keyword.keyword?(keyword) do
+      Process.put(@evaluated, {path, text, keyword})
+
       rules = Keyword.get(keyword, :rules, [])
       rules = if Keyword.keyword?(rules), do: rules, else: []
 
@@ -656,7 +685,7 @@ defmodule DebtCeiling.Config do
         {:ok, nil}
 
       list when is_list(list) ->
-        if Enum.all?(list, &is_binary/1),
+        if Enum.all?(list, &text?/1),
           do: {:ok, list},
           else: {:error, "rule #{inspect(name)}: #{inspect(key)} must be a list of strings"}
 

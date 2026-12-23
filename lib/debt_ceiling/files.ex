@@ -16,7 +16,8 @@ defmodule DebtCeiling.Files do
   @doc """
   Sorted project-relative paths under the rule's paths that match `glob`, minus the excludes.
 
-  Dot files and dot directories are skipped when walking a directory (as `Path.wildcard/2` does); a
+  Dot files and dot directories are skipped when walking a directory (as `Path.wildcard/2` does), and
+  so are `deps` and `_build` directly under the project root, which a path of `.` would reach; a
   file named directly in `paths` is always considered.
   """
   @spec for_rule(Config.t(), Rule.t(), String.t()) :: [String.t()]
@@ -147,10 +148,17 @@ defmodule DebtCeiling.Files do
 
   defp names(directory, root) do
     case File.ls(directory) do
-      {:ok, names} -> Enum.sort(names)
+      {:ok, names} -> names |> without_build_output(directory, root) |> Enum.sort()
       {:error, :enoent} -> []
       {:error, reason} -> unreadable(directory, root, reason)
     end
+  end
+
+  # `paths: ["."]` selects the project, not the code of its dependencies and its build.
+  defp without_build_output(names, directory, root) do
+    if Path.expand(directory) == Path.expand(root),
+      do: Enum.reject(names, &(&1 in ["deps", "_build"])),
+      else: names
   end
 
   # A link to nothing is not a file; what cannot be looked at otherwise is not known to be none.
@@ -309,4 +317,5 @@ defmodule DebtCeiling.Files do
   end
 
   defp to_regex(<<c::utf8, rest::binary>>, d), do: Regex.escape(<<c::utf8>>) <> to_regex(rest, d)
+  defp to_regex(_not_utf8, _depth), do: raise(ArgumentError, "not valid UTF-8")
 end

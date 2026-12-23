@@ -592,4 +592,52 @@ defmodule DebtCeiling.ConfigTest do
       end
     end
   end
+
+  describe "a value that is not what it should be is an error, never a crash" do
+    test "a nil exclude is none", %{tmp_dir: dir} do
+      assert {:ok, %Config{exclude: []}} = Config.from_keyword([exclude: nil], dir)
+
+      assert {:ok, %Config{rules: [%{exclude: []}]}} =
+               Config.from_keyword([rules: [a: [pattern: {:module, Foo}, exclude: nil]]], dir)
+    end
+
+    test "text that is not UTF-8 is not a path or a glob", %{tmp_dir: dir} do
+      bad = <<255, 254>>
+      rule = [pattern: {:module, Foo}]
+
+      for keyword <- [
+            [exclude: [bad]],
+            [paths: [bad]],
+            [rules: [a: rule ++ [exclude: [bad]]]],
+            [rules: [a: rule ++ [paths: [bad]]]],
+            [rules: [a: rule ++ [allowed_in: [bad]]]]
+          ] do
+        assert {:error, message} = Config.from_keyword(keyword, dir)
+        assert is_binary(message) and String.valid?(message)
+      end
+    end
+
+    test "whatever a key is given", %{tmp_dir: dir} do
+      values = [nil, 1, :a, "x", %{}, {1}, [nil], [1], [:a], ["a\0b"], [<<255>>], [[]], [%{}]]
+
+      for key <- [:exclude, :paths, :packs, :warnings, :deadlines, :debt_tags, :rules],
+          value <- values do
+        assert match?(
+                 {tag, _} when tag in [:ok, :error],
+                 Config.from_keyword([{key, value}], dir)
+               )
+      end
+
+      for key <- [:paths, :exclude, :allowed_in, :regex, :pattern, :policy, :group_by],
+          value <- values,
+          source <- [
+            [pattern: {:module, Foo}],
+            [source: :regex, regex: "x"],
+            [source: :debt_tags]
+          ] do
+        keyword = [rules: [r: [{key, value} | source]]]
+        assert match?({tag, _} when tag in [:ok, :error], Config.from_keyword(keyword, dir))
+      end
+    end
+  end
 end

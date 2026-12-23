@@ -228,6 +228,14 @@ defmodule DebtCeiling.FilesTest do
     assert Files.for_rule(config(dir, paths: ["."]), rule([])) == ["a.ex", "lib/b.ex"]
   end
 
+  test "\".\" skips the dependencies and the build of the project, not a directory of that name below",
+       %{tmp_dir: dir} do
+    for f <- ["a.ex", "lib/deps/b.ex", "deps/dep/lib/c.ex", "_build/dev/d.ex"], do: touch(dir, f)
+
+    assert Files.for_rule(config(dir, paths: ["."]), rule([])) == ["a.ex", "lib/deps/b.ex"]
+    assert Files.for_rule(config(dir, paths: ["deps"]), rule([])) == ["deps/dep/lib/c.ex"]
+  end
+
   test "a file named directly is considered even when hidden or in a dot directory", %{
     tmp_dir: dir
   } do
