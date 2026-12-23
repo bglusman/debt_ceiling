@@ -15,10 +15,10 @@ defmodule DebtCeiling.CLI do
   is not there on a fresh checkout, and a stale one would run old code). The built-in sources do not
   need that to be configured (`run_report!/1` compiles for the one that reads compiled code). The config
   is parsed first: any `source:` whose value is not a built-in one, written literally, compiles the
-  project. When it names none that way (it may build the rules from another file), it is evaluated, and
-  a source it resolves to that is not loaded, or is not a dependency's, compiles the project; the load
-  that follows reuses that evaluation unless the project was compiled. A config that does not parse or
-  evaluate compiles nothing; the run reports it.
+  project. When the rules are not written out as a list (the config may build them from another file), it
+  is evaluated, and a source it resolves to that is not loaded, or is not a dependency's, compiles the
+  project; the run then evaluates it once more. A config that does not parse or evaluate compiles
+  nothing; the run reports it.
 
   Warnings are not errors in that compile, whatever the project's `elixirc_options`: a new call of a
   strict debt tag would fail it before `mix debt_ceiling.update` could record an agreed rise.
@@ -32,35 +32,72 @@ defmodule DebtCeiling.CLI do
     :ok
   end
 
-  # Literal `source:` values first (no evaluation); a config that names none that way (it may
-  # build its rules from another file) is evaluated, and the sources it resolves to are asked.
+  # Literal `source:` values first (no evaluation). A config whose rules are not written out as a list
+  # (it may build them from another file) is evaluated, and the sources it resolves to are asked. That
+  # evaluation is one more than the run's, so a config that writes its rules out is not evaluated.
   defp own_sources?(root) do
-    literal_own_source?(root) or resolved_own_source?(root)
-  end
+    case parse(root) do
+      {:ok, ast} ->
+        literal_own_source?(ast) or (not literal_rules?(ast) and resolved_own_source?(root))
 
-  defp literal_own_source?(root) do
-    with {:ok, text} <- File.read(Path.join(root, ".debt_ceiling.exs")),
-         {:ok, ast} <- Code.string_to_quoted(text) do
-      {_ast, own?} =
-        Macro.prewalk(ast, false, fn
-          {:source, value} = node, own? -> {node, own? or not builtin_source?(value)}
-          node, own? -> {node, own?}
-        end)
-
-      own?
-    else
-      _ -> false
+      :error ->
+        false
     end
   end
+
+  defp parse(root) do
+    with {:ok, text} <- File.read(Path.join(root, ".debt_ceiling.exs")),
+         {:ok, ast} <- Code.string_to_quoted(text) do
+      {:ok, ast}
+    else
+      _ -> :error
+    end
+  end
+
+  defp literal_own_source?(ast) do
+    {_ast, own?} =
+      Macro.prewalk(ast, false, fn
+        {:source, value} = node, own? -> {node, own? or not builtin_source?(value)}
+        node, own? -> {node, own?}
+      end)
+
+    own?
+  end
+
+  # The config ends in a keyword list whose `rules:` is a list of rules written out: its `source:` values
+  # are all there is to read.
+  defp literal_rules?(ast) do
+    case last_expression(ast) do
+      config when is_list(config) ->
+        Enum.all?(config, fn
+          {:rules, rules} -> literal_rules_list?(rules)
+          {key, _value} -> is_atom(key)
+          _ -> false
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp last_expression({:__block__, _, [_ | _] = expressions}), do: List.last(expressions)
+  defp last_expression(ast), do: ast
+
+  defp literal_rules_list?(rules) when is_list(rules) do
+    Enum.all?(rules, fn
+      {name, spec} -> is_atom(name) and (is_list(spec) or spec == false)
+      _ -> false
+    end)
+  end
+
+  defp literal_rules_list?(_), do: false
 
   # A source module that is not loaded (a fresh checkout) or is one of the project's own (the loaded
   # code may be stale). One of a dependency, whose code is there, needs nothing from the project.
   defp resolved_own_source?(root) do
     case Config.own_source_modules(root) do
       {:ok, modules} ->
-        own? = Enum.any?(modules, &project_module?/1)
-        if own?, do: Config.forget_evaluated()
-        own?
+        Enum.any?(modules, &project_module?/1)
 
       :error ->
         false

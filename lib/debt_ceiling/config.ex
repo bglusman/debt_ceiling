@@ -42,8 +42,6 @@ defmodule DebtCeiling.Config do
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
 
-  @evaluated {__MODULE__, :evaluated}
-
   # The sources of this package, by the short name a config may use.
   @builtin_sources %{
     pattern: DebtCeiling.Sources.Pattern,
@@ -136,27 +134,9 @@ defmodule DebtCeiling.Config do
 
   defp eval(path) do
     case File.read(path) do
-      {:ok, text} -> evaluated(path, text) || eval_string(text, path)
+      {:ok, text} -> eval_string(text, path)
       {:error, reason} -> {:error, "cannot read #{@file_name}: #{:file.format_error(reason)}"}
     end
-  end
-
-  # What `own_source_modules/1` evaluated, for the load that follows it: the config is evaluated once.
-  # Used once, and only for the same text.
-  defp evaluated(path, text) do
-    case Process.delete(@evaluated) do
-      {^path, ^text, keyword} -> {:ok, keyword}
-      _ -> nil
-    end
-  end
-
-  @doc false
-  # Forgets what `own_source_modules/1` evaluated (the project is compiled after it, and the config
-  # may read the compiled code).
-  @spec forget_evaluated() :: :ok
-  def forget_evaluated do
-    Process.delete(@evaluated)
-    :ok
   end
 
   @doc """
@@ -607,8 +587,6 @@ defmodule DebtCeiling.Config do
     with {:ok, text} <- File.read(path),
          {:ok, keyword} <- eval_string(text, path),
          true <- Keyword.keyword?(keyword) do
-      Process.put(@evaluated, {path, text, keyword})
-
       rules = Keyword.get(keyword, :rules, [])
       rules = if Keyword.keyword?(rules), do: rules, else: []
 
