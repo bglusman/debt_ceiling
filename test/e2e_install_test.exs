@@ -1,5 +1,5 @@
 defmodule DebtCeiling.E2EInstallTest do
-  # The README's setup, copied from it as it stands, in a project that has the package as a dependency.
+  # The docs' setup, copied from them as they stand, in a project that has the package as a dependency.
   use ExUnit.Case, async: true
 
   import DebtCeiling.Test.MixProject
@@ -14,17 +14,21 @@ defmodule DebtCeiling.E2EInstallTest do
 
   @root Path.expand("..", __DIR__)
 
-  # The README's functions of `mix.exs`, with the dependency's version replaced by a path to this package,
-  # and "# ..." by what a project has there. `def cli`, which the README has for who counts in `:test`, is
+  # The guides' functions of `mix.exs` (the dependency from the configuration guide, the rest from the
+  # debt tags guide), with the dependency's version replaced by a path to this package,
+  # and "# ..." by what a project has there. `def cli`, which the debt tags guide has for who counts in `:test`, is
   # there on request.
   defp readme_mix_exs(cli? \\ false) do
-    readme = File.read!(Path.join(@root, "README.md"))
-    [deps] = Regex.run(~r/```elixir\n(def deps do\n.*?)```/s, readme, capture: :all_but_first)
+    configuration = File.read!(Path.join(@root, "guides/configuration.md"))
+    debt_tags = File.read!(Path.join(@root, "guides/debt-tags.md"))
+
+    [deps] =
+      Regex.run(~r/```elixir\n(def deps do\n.*?)```/s, configuration, capture: :all_but_first)
 
     [project] =
-      Regex.run(~r/```elixir\n(def project do\n.*?)```/s, readme, capture: :all_but_first)
+      Regex.run(~r/```elixir\n(def project do\n.*?)```/s, debt_tags, capture: :all_but_first)
 
-    [cli] = Regex.run(~r/```elixir\n(def cli do\n.*?)```/s, readme, capture: :all_but_first)
+    [cli] = Regex.run(~r/```elixir\n(def cli do\n.*?)```/s, debt_tags, capture: :all_but_first)
 
     [version] = Regex.run(~r/"~> [^"]+"/, deps)
     deps = replace(deps, version, "path: #{inspect(@root)}")
@@ -68,7 +72,7 @@ defmodule DebtCeiling.E2EInstallTest do
     assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 2)"
     refute File.exists?(Path.join(dir, "_build/test"))
 
-    # In the environment of the README's `def cli`.
+    # In the environment of the guide's `def cli`.
     write(dir, %{"mix.exs" => readme_mix_exs(true)})
     assert {output, 0} = mix_alone(dir, ["debt_ceiling", "--check"])
     assert output =~ "ok debt_calls: 2 (baseline 2)"
