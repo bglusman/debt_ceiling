@@ -499,10 +499,15 @@ Measured on 2026-12-23 with Elixir 1.20.5 and OTP 29.2 on an Apple M5 Max (18 co
 work, so differences of a few percent are noise.
 
 - A full compile takes 5 to 9% more CPU time. On 18 cores that did not show in the Phoenix app's time; the
-  generated project, which is little but calls, took about 10% longer. Expect more of it on a machine with
-  few cores, such as a CI runner. The aim is under 5%, and this is not there yet.
-- Every other `mix compile` takes 0.1 to 0.4 seconds more, by the number of files. It checks all calls each
-  time, also when nothing was compiled, so that a changed baseline, config or tag is never missed.
+  generated project, which is little but calls, took about 10% longer, and 11% longer with 4 schedulers, as
+  on a CI runner (20.9 to 23.2 seconds). The aim is under 5%, and this is not there yet.
+- Every other `mix compile` takes 0.1 to 0.4 seconds more, by the number of files, and about 1 second more
+  CPU time. It checks all calls each time, also when nothing was compiled, so that a changed baseline, config
+  or tag is never missed.
+- `mix debt_ceiling --check` took 1.0 / 1.3 seconds in the generated project when nothing was left to compile.
+- After an upgrade of this package, run `mix compile --force` once: Mix does not compile the project again by
+  itself, and the calls that another version recorded are not counted. Until then each compile says so.
+  `mix debt_ceiling` does it by itself, for the environment it runs in.
 - Production pays nothing: neither is there.
 
 `mix help compile.debt_ceiling` has the setup and every message.
