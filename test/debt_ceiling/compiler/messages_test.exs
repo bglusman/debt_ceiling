@@ -292,6 +292,14 @@ defmodule DebtCeiling.Compiler.MessagesTest do
                "lib/3.ex and 1 more (e1). This"
   end
 
+  test "dropped/1 does not call a module without debug info a bug" do
+    text =
+      Messages.dropped([{"lib/a.ex", ["A uses apply/3, and the module has no debug info (x)"]}]).text
+
+    assert text =~ "Compile with debug info"
+    refute text =~ "bug in debt_ceiling"
+  end
+
   test "other_version/1 has no list of files: it is most often all of them" do
     assert Messages.other_version(3).text ==
              "debt: the calls in 3 files are not counted, as another version of debt_ceiling recorded " <>

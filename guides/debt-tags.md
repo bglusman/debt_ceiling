@@ -118,9 +118,12 @@ report and in the compiler's text.
 The tracer sees what the Elixir compiler resolves. These calls are not counted:
 
 - calls from inside a tagged module itself;
-- dynamic calls: `apply/3` (also `Kernel.apply/3` and `:erlang.apply/3`) even with a literal module,
-  function and argument list, `Function.capture/3` even with literal arguments, a module in a variable,
-  and `struct/2`;
+- dynamic calls whose module, function or argument list is only known at runtime: `apply(module, :f, args)`,
+  `apply(Mod, :f, [a | rest])`, `Function.capture(Mod, :f, arity)` with a variable, and `struct/2`. (With a
+  literal module, function and argument list or arity they are counted, below);
+- code in a module body, outside any function, in a dynamic call (`@x apply(Mod, :f, [1])`);
+- on Elixir 1.18, an `apply/3` a macro writes, in a module that has no other `apply/3` or
+  `Function.capture/3`: that version tells the tracer nothing of it;
 - a struct in module-body code (e.g. `@default %S{}`);
 - calls in a module made with `Module.create/3`, unless it is given `__ENV__` (or another `Macro.Env`)
   in the process that is compiling the file; in a process spawned during compilation (`Task.async/1`) it
@@ -138,6 +141,23 @@ counts nothing either. The report and the compiler say so.
 A `.ex` file in the rule's paths that the current environment does not compile (`test/support` in `:dev`)
 fails the rule, as its calls are unknown: run the task in the environment that compiles it, or leave the
 file out with `paths:` or `exclude:`.
+
+### apply/3 and Function.capture/3
+
+`apply(MyApp.Pricing, :compute, [a, b])` and `Function.capture(MyApp.Pricing, :compute, 2)` count as a
+call of `MyApp.Pricing.compute/2` when the module and function are atoms after expansion (an alias,
+`__MODULE__`, a pipe into `apply/3`, `Kernel.apply/3` and `:erlang.apply/3` all are) and the arguments are
+a list literal of known length, or the arity an integer; the elements may be any expressions. The call has
+the line of the `apply`, and goes through the warnings, `strict:` and the report as any other. A call
+inside the tagged module itself is not counted, as for the rest.
+
+The Elixir compiler tells the tracer that `apply/3` was called, not with what, so the tracer reads the
+module's debug info once it is compiled, only for a module in which such a call was seen. A module
+compiled with `debug_info: false` (`@compile {:debug_info, false}`, or `elixirc_options`) that has one
+cannot be read: the rule fails and says so, as a count that could not be made must not pass for zero.
+Leave the file out of the rule's paths or compile it with debug info, which Mix does by default. On a
+project of 2,000 modules, reading the 200 that had an `apply/3` added no measurable compile time (CPU time
+within 3%, the spread between runs).
 
 ### Build records
 

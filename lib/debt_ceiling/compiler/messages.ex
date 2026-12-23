@@ -211,8 +211,7 @@ defmodule DebtCeiling.Compiler.Messages do
   def dropped([{_file, [error | _]} | _] = files) do
     problem(
       "some calls in #{count(files, "file")} are not counted, as DebtCeiling.Tracer failed on them: " <>
-        "#{some(Enum.map(files, &elem(&1, 0)))} (#{error}). This is a bug in debt_ceiling: please " <>
-        "report it at https://github.com/bglusman/debt_ceiling/issues."
+        "#{some(Enum.map(files, &elem(&1, 0)))} (#{error}). #{DebtCeiling.Calls.error_advice(error)}"
     )
   end
 

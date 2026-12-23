@@ -18,11 +18,16 @@ defmodule DebtCeiling.Tracer do
   `@behaviour` makes, structs named in typespecs, and calls to `Kernel`, `Kernel.SpecialForms`,
   `Module` and the compiler's own `:elixir_*` modules.
 
+  `apply/3` (also `Kernel.apply/3` and `:erlang.apply/3`) and `Function.capture/3` are recorded, as
+  calls of kind `:apply` and `:capture`, when the module, the function and the argument list (or arity)
+  are literal. The compiler only says that they were called, so the module's debug info is read once it
+  is compiled, and only if one was seen in it. A module without debug info is noted as an error in the
+  record, which makes it not current.
+
   It does not see:
 
-    * dynamic calls: `apply/3` (also `Kernel.apply/3` and `:erlang.apply/3`), even when the module,
-      the function and the argument list are literals, and `Function.capture/3`, even with literal
-      arguments, and a module in a variable;
+    * dynamic calls whose module, function or argument list is a variable or an expression, in a
+      module body, or (Elixir 1.18) an `apply/3` that a macro writes in a module with no other;
     * structs in module-body code (`@default %MyStruct{}`);
     * calls in a module made with `Module.create/3`, unless it is given `__ENV__` (or another
       `Macro.Env`) in the process that is compiling the file; in a process spawned while a file
@@ -52,11 +57,19 @@ defmodule DebtCeiling.Tracer do
   """
 
   alias DebtCeiling.{Calls, ManyFiles}
-  alias DebtCeiling.Calls.Paths
+  alias DebtCeiling.Calls.{Literal, Paths}
 
   @call_events [:remote_function, :imported_function, :remote_macro, :imported_macro]
   @imported_events [:imported_function, :imported_macro]
   @max_errors 10
+
+  # The calls that take a module, a function and its arguments or arity as values. The event only says
+  # one was made; what it was made with is read from the module's debug info once it is compiled.
+  @dynamic %{
+    {Kernel, :apply, 3} => :apply,
+    {:erlang, :apply, 3} => :apply,
+    {Function, :capture, 3} => :capture
+  }
 
   # The process dictionary holds a stack with one state per file this process is compiling, the
   # innermost first (code evaluated while a file compiles may start another). Events go to the
@@ -94,9 +107,15 @@ defmodule DebtCeiling.Tracer do
   # Every module that opens and compiles completely is reported by both events, so a difference at
   # the file's `:stop` means that a module failed.
   defp handle(:defmodule, _env), do: count_open(1)
-  defp handle({:on_module, _bytecode, _ignore}, env), do: finished(env.module)
+
+  defp handle({:on_module, bytecode, _ignore}, env) do
+    literal_calls(env.module, bytecode)
+    finished(env.module)
+  end
 
   defp handle({kind, meta, module, fun, arity}, env) when kind in @call_events do
+    if dynamic = @dynamic[{module, fun, arity}], do: see(env, kind, meta, dynamic)
+
     cond do
       fun == :behaviour_info and arity == 1 -> :ok
       env.function == {:__info__, 1} -> :ok
@@ -135,6 +154,7 @@ defmodule DebtCeiling.Tracer do
         rel: rel,
         sha256: Calls.hash(content),
         open: 0,
+        sites: %{},
         modules: [],
         count: 0,
         events: [],
@@ -468,6 +488,67 @@ defmodule DebtCeiling.Tracer do
          do: put_current(%{state | open: open - 1, modules: [module | modules]})
   end
 
+  # A dynamic call in a function: its module is read when it is compiled (`literal_calls/2`), and its
+  # events say where the call is written when that is not the file compiled. Code in a module body has no
+  # definition to read, and stays uncounted.
+  defp see(%Macro.Env{function: nil}, _kind, _meta, _dynamic), do: :ok
+
+  defp see(env, _kind, meta, dynamic) do
+    with %{sites: sites} = state <- current() do
+      line = Keyword.get(meta, :line)
+      key = {env.function, line, Keyword.get(meta, :column), dynamic}
+      module_sites = Map.get(sites, env.module, %{})
+      seen = %{at: at(env.file, line || env.line, state), via_macro: via_macro?(meta)}
+      module_sites = Map.put_new(module_sites, key, seen)
+      put_current(%{state | sites: Map.put(sites, env.module, module_sites)})
+    end
+  end
+
+  defp via_macro?(meta),
+    do: Keyword.get(meta, :generated) == true or Keyword.has_key?(meta, :keep)
+
+  # The module is compiled: the dynamic calls in it are counted when their module, function and
+  # arguments are literal. Only a module in which one was seen is read. Where the debug info cannot be
+  # read, the record says so: a record that said nothing would pass for one without such calls.
+  #
+  # Elixir 1.18 reports no event for an `apply/3` that a macro writes, so such a call is found in a module
+  # that has another one, and then has no location of its own.
+  defp literal_calls(module, bytecode) do
+    with %{sites: %{^module => seen}} = state <- current() do
+      put_current(%{state | sites: Map.delete(state.sites, module)})
+
+      case Literal.read(module, bytecode) do
+        {:ok, found} ->
+          Enum.each(found, &add_literal(&1, seen))
+
+        {:error, message} ->
+          note("#{inspect(module)} uses apply/3 or Function.capture/3, and #{message}")
+      end
+    end
+  end
+
+  defp add_literal(%{site: {_fun, line, column, _kind}} = found, seen) do
+    line = line || 0
+
+    with %{count: count, events: events} = state <- current(),
+         false <- Calls.compiler_module?(elem(found.callee, 0)) do
+      where = Map.get(seen, found.site, %{at: nil, via_macro: found.via_macro})
+
+      event = %{
+        index: count,
+        caller: found.caller,
+        callee: found.callee,
+        line: line,
+        column: column,
+        at: where.at,
+        kind: found.kind,
+        via_macro: where.via_macro
+      }
+
+      put_current(%{state | count: count + 1, events: [event | events]})
+    end
+  end
+
   defp add(env, kind, meta, callee) do
     with %{count: count, events: events} = state <- current(),
          false <- Calls.compiler_module?(elem(callee, 0)) do
@@ -544,13 +625,16 @@ defmodule DebtCeiling.Tracer do
   defp family(kind), do: kind
 
   defp note_error(event, kind, reason) do
+    note(error_message(event, kind, reason))
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp note(message) do
     with %{errors: errors} = state <- current(),
-         message = error_message(event, kind, reason),
          true <- length(errors) < @max_errors and message not in errors do
       put_current(%{state | errors: [message | errors]})
     end
-  catch
-    _kind, _reason -> :ok
   end
 
   defp error_message(event, kind, reason) do

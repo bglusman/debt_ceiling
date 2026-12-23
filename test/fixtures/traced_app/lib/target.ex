@@ -17,6 +17,12 @@ defmodule DebtCeiling.Fixtures.Traced.Target do
   defmacro generated(x),
     do: quote(generated: true, do: DebtCeiling.Fixtures.Traced.Target.fun(unquote(x)))
 
+  defmacro dynamic(x),
+    do: quote(do: apply(DebtCeiling.Fixtures.Traced.Target, :fun, [unquote(x)]))
+
+  defmacro dynamic_generated(x),
+    do: quote(generated: true, do: apply(DebtCeiling.Fixtures.Traced.Target, :fun, [unquote(x)]))
+
   defmacro __using__(_opts) do
     quote do
       def used, do: DebtCeiling.Fixtures.Traced.Target.fun(:used)

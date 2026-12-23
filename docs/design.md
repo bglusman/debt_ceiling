@@ -345,8 +345,9 @@ a tracer records, a compiler joins.
    sites (6.2, "Rule and tag lifecycle"), so tagging a function with 40 callers passes and is listed in the
    comment ("new debt tag `MyApp.Pricing.compute/2`: 40 call sites"); every call added after that is a rise.
    Default tier: hard.
-4. **What is not counted** (the README lists these blind spots): dynamic calls (`apply/3`, a module in a
-   variable, `struct/2`), code in dependencies, test files compiled by ExUnit, and any file outside the
+4. **What is not counted** (the README lists these blind spots): dynamic calls with a runtime module,
+   function or argument list (`apply(var, ...)`, `struct/2`; an `apply/3` or `Function.capture/3` with
+   literals is counted, read from the module's debug info after it compiles, see the debt-tags guide), code in dependencies, test files compiled by ExUnit, and any file outside the
    rule's paths (verified: under `MIX_ENV=test`, a Phoenix project also compiles `test/support`; the
    default paths exclude it).
 5. **Freshness.** Before reading the records, `mix debt_ceiling` checks that the tracer is configured for
