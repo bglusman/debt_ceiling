@@ -46,8 +46,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   or `.debt_ceiling.exs` sets `warnings: :compiler`. `mix test --warnings-as-errors` does not pass the
   switch to compilers other than Elixir's; set the option in `elixirc_options` for that.
 
-  One thing always fails it: modules of the project compiled without docs (`docs: false` in
-  `elixirc_options`), as their tags cannot be read and their calls would count as zero.
+  The tags of code compiled without docs (`docs: false` in `elixirc_options`) cannot be read; those in the
+  config still work. When a rule counts debt tags, each compile says so in one line for each such app.
 
   ## In an umbrella
 
@@ -66,8 +66,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
       failure comes first. Run `mix compile --no-warnings-as-errors` once.
     * Declare the apps an app calls (`in_umbrella: true`). One that is not declared may be compiled later,
       so the first compile can miss its tags: the calls of them are found by the next compile. For the
-      same reason a tag in such an app is undecided while its file has changed, and its missing docs are
-      only a warning for the app that calls it.
+      same reason a tag in such an app is undecided while its file has changed.
     * The doc tags of a package are read for the apps that declare it. A call from another app is counted
       by `mix debt_ceiling` only.
   """

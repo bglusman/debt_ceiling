@@ -284,22 +284,60 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       baseline(dir, [{@tag_row, 1}, {@total_row, 1}, {tax_row(), 1}])
       assert {0, [], _} = compile(dir)
     end
+  end
 
-    test "docs: false fails it", %{tmp_dir: dir} do
-      shop(dir, %{"mix.exs" => mix_exs(:shop, "", ", docs: false")})
+  describe "a project compiled without docs" do
+    @no_docs "debt: docs are disabled for shop; debt tags cannot be read"
 
-      message = "debt: docs are disabled for shop; debt tags cannot be read"
-      assert {1, [^message], _} = compile(dir)
-      assert {1, [^message], _} = compile(dir)
+    test "is told once per compile when a rule counts debt tags, and does not fail", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", docs: false"),
+        ".debt_ceiling.exs" => @hard_rule
+      })
+
+      assert {0, [@no_docs], _} = compile(dir)
+      assert {0, [@no_docs], _} = compile(dir, ["--force", "--warnings-as-errors"])
     end
 
-    test "one module compiled without docs fails it, by name", %{tmp_dir: dir} do
-      shop(dir)
+    test "is told nothing when no rule does", %{tmp_dir: dir} do
+      shop(dir, %{"mix.exs" => mix_exs(:shop, "", ", docs: false")})
+      assert {0, [], _} = compile(dir)
+      assert {0, [], _} = compile(dir)
+    end
+
+    test "still has the config's tags", %{tmp_dir: dir} do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", docs: false"),
+        ".debt_ceiling.exs" => "[debt_tags: [{{Shop.Pricing, :compute, 2}, reason: \"slow\"}]]"
+      })
+
+      assert {0, ["debt: Shop.Pricing.compute/2 is tagged as debt (slow)" <> _], _} = compile(dir)
+      baseline(dir, [{[".debt_ceiling.exs", "(tag)", "Shop.Pricing.compute/2"], 1}])
+      assert {0, ["debt: Shop.Orders.total/1 now calls Shop.Pricing" <> _], _} = compile(dir)
+    end
+
+    test "is told the modules when only some have none", %{tmp_dir: dir} do
+      shop(dir, %{".debt_ceiling.exs" => @hard_rule})
       assert {0, _, _} = compile(dir)
       write(dir, %{"lib/pricing.ex" => @pricing <> "\n"})
 
-      assert {1, [line], _} = compile(dir, ["--no-docs"])
+      assert {0, [line], _} = compile(dir, ["--no-docs"])
       assert line =~ "debt: docs are missing for Shop.Pricing in shop; debt tags cannot be read."
+    end
+
+    # `mix debt_ceiling` reads the tags with it: a count without them would be too low.
+    test "is an error for whoever counts the tags", %{tmp_dir: dir} do
+      shop(dir, %{"mix.exs" => mix_exs(:shop, "", ", docs: false")})
+      app = "DebtCeiling.Compiler.App.current()"
+
+      read =
+        "{:error, [message]} = DebtCeiling.Compiler.AppTags.read(#{app}, [], []); " <>
+          "IO.puts([to_string(message.severity), \" \", message.text])"
+
+      assert {output, 0} = mix(dir, ["run", "--no-start", "-e", read])
+      assert output =~ "error " <> @no_docs
     end
   end
 

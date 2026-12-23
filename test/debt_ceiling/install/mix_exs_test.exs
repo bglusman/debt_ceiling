@@ -108,7 +108,7 @@ defmodule DebtCeiling.Install.MixExsTest do
           {"[tracers: [Enum], debug_info: true]", [tracers: [Enum, @tracer], debug_info: true],
            [tracers: [Enum], debug_info: true]},
           {"[tracers: List.wrap(Enum)]", [tracers: [Enum, @tracer]], [tracers: [Enum]]},
-          {"[docs: true]", [docs: true, tracers: [@tracer]], [docs: true, tracers: []]}
+          {"[docs: false]", [docs: false, tracers: [@tracer]], [docs: false, tracers: []]}
         ] do
       assert {_, ^dev, _, ^prod} = wired("[app: :app, elixirc_options: #{options}]")
     end
@@ -157,10 +157,6 @@ defmodule DebtCeiling.Install.MixExsTest do
     for text <- ["", "defmodule A do", "defmodule A do\nend", "use Mix.Project", ":ok"] do
       assert {:manual, _} = wire(text), text
     end
-  end
-
-  test "changes nothing in a project compiled without docs" do
-    assert wire(file("[elixirc_options: [docs: false]]")) == :no_docs
   end
 
   describe "the dependency" do

@@ -221,10 +221,10 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       assert_creates(igniter, ".debt_ceiling.exs")
     end
 
-    test "is left alone when the project compiles without docs, which the compiler refuses" do
+    test "gets the compiler and the tracer also when it compiles without docs" do
       igniter = install(%{"mix.exs" => mix_exs(",\n      elixirc_options: [docs: false]")})
-      assert_unchanged(igniter, "mix.exs")
-      assert_has_warning(igniter, &(&1 =~ "it has `docs: false`"))
+      assert flat(igniter, "mix.exs") =~ "elixirc_options: [ docs: false, tracers: #{@tracers} ]"
+      assert igniter.warnings == []
     end
   end
 

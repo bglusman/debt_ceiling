@@ -93,10 +93,9 @@ defmodule DebtCeiling.Install.MixExs do
   # and the dependency `dep:` (source) when it is given and missing. Returns:
   #
   #   * `{:ok, text}` - the new text, or the same one when it has everything;
-  #   * `{:manual, snippet}` - a part cannot be edited safely, so nothing was: what to add;
-  #   * `:no_docs` - the project compiles without docs, which the compiler refuses.
+  #   * `{:manual, snippet}` - a part cannot be edited safely, so nothing was: what to add.
   @spec wire(String.t(), envs: [atom()], dep: String.t() | nil) ::
-          {:ok, String.t()} | {:manual, String.t()} | :no_docs
+          {:ok, String.t()} | {:manual, String.t()}
   def wire(text, opts) do
     envs = Keyword.fetch!(opts, :envs)
     parts = [dep: opts[:dep], compilers: envs, tracers: envs]
@@ -123,7 +122,6 @@ defmodule DebtCeiling.Install.MixExs do
          {:ok, _} <- Source.parse(new) do
       {:ok, new}
     else
-      :no_docs -> :no_docs
       _ -> :manual
     end
   end
@@ -167,11 +165,10 @@ defmodule DebtCeiling.Install.MixExs do
   defp add_dep(_source, :error, _dep), do: :manual
 
   defp tracers(source, options, ours) do
-    case {Source.fetch(options, :docs), Source.fetch(options, :tracers)} do
-      {{:ok, {:__block__, _, [false]}}, _} -> :no_docs
-      {_, :none} -> {:ok, Source.append(source, options, "tracers: #{ours}")}
-      {_, {:ok, _}} -> concat(source, options, :tracers, ours, &alias?(&1, @tracer))
-      {_, :unknown} -> :manual
+    case Source.fetch(options, :tracers) do
+      :none -> {:ok, Source.append(source, options, "tracers: #{ours}")}
+      {:ok, _} -> concat(source, options, :tracers, ours, &alias?(&1, @tracer))
+      :unknown -> :manual
     end
   end
 

@@ -212,12 +212,6 @@ if Code.ensure_loaded?(Igniter) do
 
           #{snippet}
           """)
-
-        :no_docs ->
-          Igniter.add_warning(igniter, """
-          #{path} was not changed: it has `docs: false` in `elixirc_options:`, and debt tags are read from
-          the docs. The rules in #{@config} work without them.
-          """)
       end
     end
 

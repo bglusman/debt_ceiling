@@ -78,13 +78,14 @@ defmodule DebtCeiling.Compiler.Check do
 
     calling = Map.values(records) ++ Map.values(context.pending.records)
 
-    case AppTags.read(app, config.debt_tags, calling) do
-      {:ok, tags, late, tag_messages} ->
+    case AppTags.read_all(app, config.debt_tags, calling) do
+      {:ok, tags, late, no_docs, tag_messages} ->
         judged = context |> Map.put(:late, late) |> judge(tags)
 
         messages =
           unrecorded(stale) ++
             dropped(stale, records) ++
+            no_docs(no_docs, context) ++
             tag_messages ++ private_tags(result.files) ++ judged.messages
 
         Map.merge(result, %{judged | messages: messages})
@@ -154,6 +155,26 @@ defmodule DebtCeiling.Compiler.Check do
       [] -> []
       files -> [Messages.dropped(Enum.sort(files))]
     end
+  end
+
+  # Missing docs hide tags, and `mix debt_ceiling` refuses to count without them. Here that is only said,
+  # and only when a rule counts the tags: the compiler warns of what it can see. Each app of an umbrella
+  # says it of itself; one without this compiler has it said by the apps that call it.
+  defp no_docs(_no_docs, %{named: %{tier: nil}}), do: []
+
+  defp no_docs(no_docs, %{app: app, pending: pending}) do
+    undeclared = App.undeclared(app)
+
+    for {name, message} <- no_docs,
+        name == to_string(app.name) or not speaks?(name, app, pending, name in undeclared),
+        do: %{message | severity: :warning}
+  end
+
+  # Whether another app's own check has run in this `mix`, or for an undeclared app may still.
+  defp speaks?(name, app, %{manifests: manifests}, undeclared?) do
+    path = Path.join(Path.dirname(app.manifest), name <> Path.extname(app.manifest))
+    manifest = manifests[path]
+    manifest != nil and (undeclared? or Manifest.this_vm?(manifest))
   end
 
   # The new calls that the umbrella's other apps left undecided in this run of Mix: their keys, their tags

@@ -339,8 +339,8 @@ These are warnings; a compile still succeeds. With `mix compile --warnings-as-er
 `warnings_as_errors: true` in `elixirc_options`, a new call that raises the ceiling fails it if its tag
 has `strict: true`, or whatever its tag if the config sets `warnings: :compiler`.
 `mix test --warnings-as-errors` does not pass the switch to the compiler, so set the option for the test
-environment if you want that. A project compiled with `docs: false` always fails, as its tags cannot be
-read.
+environment if you want that. The tags of code compiled with `docs: false` cannot be read (the config's
+still work); when a rule counts debt tags, the compiler says so.
 
 In an umbrella a ceiling is one total over all apps, so a new call may stay undecided, and fail nothing,
 until a later app is compiled: compile from the umbrella's root to have every call decided. From an app's
