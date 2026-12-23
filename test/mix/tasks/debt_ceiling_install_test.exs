@@ -436,7 +436,7 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
         assert text =~ "merge_group:"
         assert text =~ "permissions:\n  contents: read\n"
         assert text =~ "fetch-depth: 0\n"
-        assert text =~ "MIX_ENV: test\n"
+        refute text =~ "MIX_ENV"
         assert text =~ ~s(run: mix debt_ceiling --check --base "origin/$BASE"\n)
         assert text =~ "BASE: ${{ github.base_ref }}\n"
 
@@ -491,10 +491,26 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       assert text =~ ~s(otp-version: "28"\n)
     end
 
-    test "runs in an environment that has the dependency" do
-      mix_exs = String.replace(mix_exs(""), "only: [:dev, :test]", "only: [:dev]")
-      text = %{"mix.exs" => mix_exs} |> install(["--ci"]) |> content(@workflow)
-      assert text =~ "MIX_ENV: dev\n"
+    # The count is of what the environment compiles, so CI's has to be the one of a plain
+    # `mix debt_ceiling`: Mix's own choice, `preferred_envs` included, wherever that has the dependency.
+    test "sets no environment, unless the dependency is not in :dev" do
+      for {only, env} <- [
+            {"[:dev]", nil},
+            {"[:test, :dev, :ci]", nil},
+            {":test", "test"},
+            {"[:ci, :test]", "test"},
+            {"[:ci]", "ci"}
+          ] do
+        mix_exs = String.replace(mix_exs(""), "only: [:dev, :test]", "only: #{only}")
+        text = %{"mix.exs" => mix_exs} |> install(["--ci"]) |> content(@workflow)
+
+        if env,
+          do:
+            assert(
+              text =~ "    runs-on: ubuntu-24.04\n    env:\n      MIX_ENV: #{env}\n    steps:\n"
+            ),
+          else: assert(text =~ "    runs-on: ubuntu-24.04\n    steps:\n")
+      end
     end
   end
 end

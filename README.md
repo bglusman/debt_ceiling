@@ -335,8 +335,8 @@ A tracer records the calls while the project compiles, and a compiler warns abou
 `mix.exs`, only in the environments the dependency is installed in: without the condition,
 `MIX_ENV=prod mix compile` fails. Extend the list for environments of your own.
 
-In an umbrella, the dependency, the compiler and the tracer go in each app's `mix.exs`; `def cli` goes in
-the root's, and `.debt_ceiling.exs` next to that. Run the tasks from the root.
+In an umbrella, the dependency, the compiler and the tracer go in each app's `mix.exs`, and
+`.debt_ceiling.exs` goes next to the root's. Run the tasks from the root.
 
 ```elixir
 def project do
@@ -345,18 +345,6 @@ def project do
     compilers: Mix.compilers() ++ if(Mix.env() in [:dev, :test], do: [:debt_ceiling], else: []),
     elixirc_options: [
       tracers: if(Mix.env() in [:dev, :test], do: [DebtCeiling.Tracer], else: [])
-    ]
-  ]
-end
-
-# The tasks read the environment they run in: use the one CI uses.
-def cli do
-  [
-    preferred_envs: [
-      debt_ceiling: :test,
-      "debt_ceiling.update": :test,
-      "debt_ceiling.report": :test,
-      "debt_ceiling.explain": :test
     ]
   ]
 end
@@ -374,6 +362,26 @@ In `.debt_ceiling.exs`, one rule counts the calls:
 ```
 
 Run `mix debt_ceiling` and commit `.debt_ceiling/debt_calls.txt`.
+
+The rule counts what the environment it runs in compiles, so run it in the same one everywhere. That is
+`:dev` as long as nothing sets another, on your machine and in the [workflow](#ci-and---base) alike. To
+count in `:test`, for `test/support` say, choose it in `mix.exs` (the root's in an umbrella), which both
+follow:
+
+```elixir
+def cli do
+  [
+    preferred_envs: [
+      debt_ceiling: :test,
+      "debt_ceiling.update": :test,
+      "debt_ceiling.report": :test,
+      "debt_ceiling.explain": :test
+    ]
+  ]
+end
+```
+
+A `MIX_ENV` in the environment wins over that: if your CI sets one for all its jobs, use it here too.
 
 ### What the rule counts
 
@@ -489,8 +497,6 @@ on:
 jobs:
   debt:
     runs-on: ubuntu-24.04
-    env:
-      MIX_ENV: test
     steps:
       - uses: actions/checkout@v7
         with:

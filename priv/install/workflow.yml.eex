@@ -15,9 +15,9 @@ jobs:
   debt_ceiling:
     name: Debt ceiling
     runs-on: ubuntu-24.04
-    env:
+<%= if @mix_env do %>    env:
       MIX_ENV: <%= @mix_env %>
-    steps:
+<% end %>    steps:
       - uses: actions/checkout@v7
         with:
           # The base branch is compared too, so its history is needed.

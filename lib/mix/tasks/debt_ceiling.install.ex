@@ -30,7 +30,9 @@ defmodule Mix.Tasks.DebtCeiling.Install.Docs do
         to each app's `mix.exs`, with the dependency. Where it cannot edit a `mix.exs` safely, it leaves the
         file alone and prints what to add;
       * `.github/workflows/debt_ceiling.yml`, which checks pull requests and pushes to `main` or
-        `master`, if the project has a `.github` directory and no such file.
+        `master`, if the project has a `.github` directory and no such file. It runs in the environment
+        a plain `mix debt_ceiling` does, unless the dependency is not installed in `:dev`: then it sets
+        `MIX_ENV` to one that has it.
 
     Then it runs `mix debt_ceiling`, which writes today's counts to `.debt_ceiling/`. Commit all of it.
     Run again, it changes nothing that is there.
@@ -319,7 +321,16 @@ if Code.ensure_loaded?(Igniter) do
 
       paths = Versions.version_files() ++ Enum.sort(workflows)
       files = for path <- paths, {_, text} = read(igniter, path), text, do: {path, text}
-      env = if :test in envs, do: :test, else: hd(envs)
+
+      # What a rule on debt tags counts is what the environment compiles, so it has to be the one of a
+      # plain `mix debt_ceiling`. That is Mix's choice, wherever it has the dependency.
+      env =
+        cond do
+          :dev in envs -> nil
+          :test in envs -> :test
+          true -> hd(envs)
+        end
+
       assigns = files |> Versions.find() |> Map.put(:mix_env, env) |> Map.to_list()
       Igniter.copy_template(igniter, template("workflow.yml.eex"), @workflow, assigns)
     end
