@@ -174,7 +174,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   @doc false
   def diagnostics, do: Manifest.read(App.current().manifest).diagnostics
 
-  # The app's call records go too: the next compile writes them again.
+  # The app's call records go too, and those of any app that this version cannot read: the next compile
+  # writes them again.
   @impl Mix.Task.Compiler
   def clean do
     app = App.current()
@@ -182,5 +183,6 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     _ = File.rm(app.tags_cache)
     recorded = app.calls_dir |> Calls.read_all() |> Map.keys()
     Calls.delete(app.calls_dir, Enum.filter(recorded, &App.source?(app, &1)))
+    Calls.delete_unreadable(app.calls_dir)
   end
 end

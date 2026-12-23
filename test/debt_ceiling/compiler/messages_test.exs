@@ -273,6 +273,12 @@ defmodule DebtCeiling.Compiler.MessagesTest do
                "lib/3.ex and 1 more (e1). This"
   end
 
+  test "other_version/1 has no list of files: it is most often all of them" do
+    assert Messages.other_version(3).text ==
+             "debt: the calls in 3 files are not counted, as another version of debt_ceiling recorded " <>
+               "them. Run mix compile --force once in this environment."
+  end
+
   test "unrecorded/1 names the first files" do
     assert Messages.unrecorded(["lib/a.ex"]).text ==
              "debt: the calls in 1 file are not counted, as it has no current call record: lib/a.ex. " <>

@@ -53,6 +53,13 @@ defmodule DebtCeiling.CallsTest do
     end)
   end
 
+  # What a record's file has: a tag, the format, the package's version and the outline.
+  defp put_stored(ctx, rel, outline, format \\ 1, version \\ Calls.version()) do
+    File.mkdir_p!(ctx.calls)
+    term = {:debt_ceiling_calls, format, version, outline}
+    File.write!(Calls.record_path(ctx.calls, rel), :erlang.term_to_binary(term))
+  end
+
   describe "await/2" do
     test "waits for records still being written, and gives up on those that never come", ctx do
       late = record(ctx.root, "lib/a.ex", complete: false)
@@ -134,10 +141,11 @@ defmodule DebtCeiling.CallsTest do
         Calls.record_path(ctx.calls, "lib/a.ex")
         |> File.read!()
         |> :erlang.binary_to_term()
+        |> elem(3)
         |> Map.merge(Map.new([file: "lib/b.ex"] ++ overrides))
       end
 
-      File.write!(Calls.record_path(ctx.calls, "lib/b.ex"), :erlang.term_to_binary(stored.([])))
+      put_stored(ctx, "lib/b.ex", stored.([]))
       assert %{"lib/b.ex" => _} = Calls.read_all(ctx.calls)
 
       malformed = [
@@ -158,8 +166,9 @@ defmodule DebtCeiling.CallsTest do
 
       # Each where a good record of its file is read.
       for term <- malformed do
-        File.write!(Calls.record_path(ctx.calls, "lib/b.ex"), :erlang.term_to_binary(term))
+        put_stored(ctx, "lib/b.ex", term)
         assert Calls.read_all(ctx.calls) == good
+        assert Calls.stale(ctx.root, ["lib/b.ex"], ctx.calls) == [{"lib/b.ex", :missing}]
       end
 
       # A well-formed record under another file's name.
@@ -231,6 +240,23 @@ defmodule DebtCeiling.CallsTest do
     end
   end
 
+  describe "delete_unreadable/1" do
+    test "deletes corrupt records and those of another version, and nothing else", ctx do
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      put_stored(ctx, "lib/b.ex", :anything, 1, "0.0.0-other")
+      File.write!(Calls.record_path(ctx.calls, "lib/c.ex"), "corrupt")
+      kept = ["notes.txt", "notes.etf", String.duplicate("a", 64) <> ".txt"]
+      for name <- kept, do: File.write!(Path.join(ctx.calls, name), "kept")
+
+      assert Calls.delete_unreadable(ctx.calls) == :ok
+
+      assert Enum.sort(File.ls!(ctx.calls)) ==
+               Enum.sort([Path.basename(Calls.record_path(ctx.calls, "lib/a.ex")) | kept])
+
+      assert Calls.delete_unreadable(Path.join(ctx.tmp_dir, "none")) == :ok
+    end
+  end
+
   test "compiler_module?/1 names the modules whose calls are not recorded" do
     for module <- [Kernel, Kernel.SpecialForms, Module, :elixir_def, :elixir_utils],
         do: assert(Calls.compiler_module?(module))
@@ -255,6 +281,20 @@ defmodule DebtCeiling.CallsTest do
                {"lib/c.ex", :outdated},
                {"lib/d.ex", :missing}
              ]
+    end
+
+    test "a record of another version or format is outdated, whatever it holds", ctx do
+      for {format, version} <- [{1, "0.0.0-other"}, {2, Calls.version()}],
+          outline <- [:anything, record(ctx.root, "lib/a.ex")] do
+        put_stored(ctx, "lib/a.ex", outline, format, version)
+
+        assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) == {%{}, [{"lib/a.ex", :outdated}]}
+        assert Calls.read_all(ctx.calls) == %{}
+
+        # Whose it is cannot be read, and the next compile of its file writes it anew.
+        assert Calls.prune(ctx.root, ctx.calls) == []
+        assert File.exists?(Calls.record_path(ctx.calls, "lib/a.ex"))
+      end
     end
 
     test "content decides, not mtimes", ctx do

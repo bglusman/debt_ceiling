@@ -134,6 +134,25 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
     assert totals(dir) == %{"Depx.old/2" => 2}
   end
 
+  # Such a file calls no tagged code, so nothing else needs its calls.
+  test "calls at another arity are seen in a file that has no others", %{tmp_dir: dir} do
+    shop(dir, %{
+      "vendor/depx/mix.exs" => package("depx", ""),
+      "vendor/depx/lib/depx.ex" => depx(@tag_old),
+      "lib/other.ex" => "defmodule Other do\n  def f(x), do: Depx.old(x)\nend\n"
+    })
+
+    write(dir, Map.merge(config(), calls(2, 0)))
+    assert {0, _} = debt(dir)
+    assert totals(dir) == %{"Depx.old/2" => 4}
+
+    write(dir, %{"vendor/depx/mix.exs" => package("depx", "docs: false")})
+    write(dir, config(["{Depx, :old, 2}"]))
+    assert {1, output} = debt(dir)
+    assert output =~ "1 call of Depx.old/1 is not counted, and Depx.old/2 would fall from 4 to 3."
+    assert totals(dir) == %{"Depx.old/2" => 4}
+  end
+
   test "a tag of its whole module is enough", %{tmp_dir: dir} do
     shop(dir, %{
       "vendor/depx/mix.exs" => package("depx", ""),

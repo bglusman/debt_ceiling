@@ -3,10 +3,9 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
   # What a count cannot know of packages compiled without docs: whether they have debt tags, and whether a
   # function that the config tags at one arity is the same one at another (default arguments).
 
-  alias DebtCeiling.{Baseline, Context, Join}
+  alias DebtCeiling.{Baseline, Calls, Context, Join}
   alias DebtCeiling.Runner.Once
   alias DebtCeiling.Sources.DebtTags.Project
-  alias DebtCeiling.Tags.Tag
 
   @doc false
   # The notes about it. It is an error when a ceiling would fall while calls at another arity, which may
@@ -20,10 +19,7 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
     counted = counted(sites)
     ceilings = ceilings(ctx)
 
-    # All of them in one pass over the project's calls.
-    others = for {_target, others, _package} <- read.other_arities, other <- others, do: other
-    tags = Map.new(others, &{&1, %Tag{target: &1}})
-    uncounted = read.records |> Join.call_sites(tags, opts) |> counted()
+    uncounted = read.records |> Join.call_sites(Project.other_arities(read), opts) |> counted()
 
     read.other_arities
     |> Enum.map(fn {target, others, package} ->
@@ -84,8 +80,8 @@ defmodule DebtCeiling.Sources.DebtTags.Unread do
     tagged = Join.at_every_arity(config.debt_tags)
 
     packages =
-      for %{calls: calls} <- read.records,
-          %{callee: callee} <- calls,
+      for outline <- read.outlines,
+          callee <- Calls.callees(outline),
           package = unread[elem(callee, 0)],
           not is_map_key(tagged, callee) and not is_map_key(tagged, elem(callee, 0)),
           uniq: true,

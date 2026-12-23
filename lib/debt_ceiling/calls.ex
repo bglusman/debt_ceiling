@@ -31,7 +31,7 @@ defmodule DebtCeiling.Calls do
   # `compile.elixir` run directly, the tracer does not get the result.
   #
   # A record is current when `complete` is not false, it has no errors, its hash matches the file's
-  # content and its version the package's. Content, not mtime, decides, so a CI cache restored with reset
+  # content and its format and version are this package's. Content, not mtime, decides, so a CI cache restored with reset
   # mtimes stays current.
   #
   # A project has hundreds of calls for each one of tagged code, and to decode them all is most of the work of
@@ -80,8 +80,11 @@ defmodule DebtCeiling.Calls do
 
   @type stale_reason :: :missing | :outdated | :errors | :incomplete
 
-  # The package's own version, fixed when it is compiled: a record written by another version may
-  # hold calls of another shape.
+  # What a record's file has: `{@tag, @format, version, outline}`. A record of another version or format may
+  # hold calls of another shape, or lack some, so nothing else of it is read. Change the format whenever a
+  # record's shape changes. The version is the package's own, fixed when it is compiled.
+  @tag :debt_ceiling_calls
+  @format 1
   @version Mix.Project.config()[:version]
 
   # How long `await/2` waits: `@attempts` times `@pause` ms.
@@ -117,7 +120,7 @@ defmodule DebtCeiling.Calls do
   @spec write(Path.t(), t()) :: :ok | {:error, String.t()}
   def write(calls_dir, %{file: rel} = record) do
     path = record_path(calls_dir, rel)
-    binary = :erlang.term_to_binary(pack(record))
+    binary = :erlang.term_to_binary({@tag, @format, record.version, pack(record)})
 
     written =
       with {:error, _no_directory} <- AtomicFile.write(path, binary),
@@ -165,8 +168,8 @@ defmodule DebtCeiling.Calls do
 
   @doc false
   # Every readable, well-formed record in the directory, by file. Anything else (a corrupt or
-  # misplaced record) is left out, so the file it belonged to reads as stale. Outdated and incomplete
-  # records are included: `stale/3` tells them apart.
+  # misplaced record, one of another version) is left out, so the file it belonged to reads as stale. Records
+  # of other content and incomplete ones are included: `stale/3` tells them apart.
   @spec read_all(Path.t()) :: %{String.t() => t()}
   def read_all(calls_dir) do
     for {_path, {:ok, outline}} <- scan(calls_dir),
@@ -178,7 +181,7 @@ defmodule DebtCeiling.Calls do
   @doc false
   # The records of `files` (relative to `root`), by file, and the files whose record is not current, as
   # `stale/3` gives them: both from reading each record once. A stale file's record is among them unless
-  # it is `:missing`.
+  # it is `:missing`, or `:outdated` because another version of the package wrote it.
   @spec load(Path.t(), [String.t()], Path.t()) ::
           {%{String.t() => t()}, [{String.t(), stale_reason()}]}
   def load(root, files, calls_dir), do: load(root, files, calls_dir, &expand/1)
@@ -196,6 +199,7 @@ defmodule DebtCeiling.Calls do
              {:ok, record} <- unpack.(outline) do
           {rel, record, stale_reason(record, root)}
         else
+          :outdated -> {rel, nil, :outdated}
           :invalid -> {rel, nil, :missing}
         end
       end)
@@ -233,8 +237,8 @@ defmodule DebtCeiling.Calls do
   # each with the reason:
   #
   #   * `:missing`: no readable record;
-  #   * `:outdated`: the record is of other content (or the file cannot be read) or was written by
-  #     another package version;
+  #   * `:outdated`: the record is of other content (or the file cannot be read), or another version of the
+  #     package wrote it, which only compiling the file again changes;
   #   * `:errors`: the record is of this content, but the tracer failed on some of its calls (the
   #     record's `errors`), which are therefore not in it. Compiling the file again gives the same;
   #   * `:incomplete`: the record is of this content, but a module of the file failed to compile, and it is
@@ -257,18 +261,16 @@ defmodule DebtCeiling.Calls do
   end
 
   defp matches?(record, root) do
-    with true <- record.version == @version,
-         {:ok, content} <- ManyFiles.read(Path.join(root, record.file)) do
-      record.sha256 == hash(content)
-    else
-      _ -> false
+    case ManyFiles.read(Path.join(root, record.file)) do
+      {:ok, content} -> record.sha256 == hash(content)
+      {:error, _} -> false
     end
   end
 
   @doc false
   # Removes the records of files no longer under `root`, corrupt records and temporary files left by
   # an interrupted write (a minute old or more); returns the files whose records went, sorted. Other
-  # files are left alone.
+  # files are left alone, and records of another version, which do not say whose they are.
   @spec prune(Path.t(), Path.t()) :: [String.t()]
   def prune(root, calls_dir) do
     temps = temp_files(calls_dir)
@@ -285,8 +287,23 @@ defmodule DebtCeiling.Calls do
       {path, :invalid} ->
         _ = File.rm(path)
         []
+
+      {_path, :outdated} ->
+        []
     end)
     |> Enum.sort()
+  end
+
+  @doc false
+  # Removes the records that this version cannot read, corrupt or of another version, whatever file they are
+  # of. Only files with a record's name go.
+  @spec delete_unreadable(Path.t()) :: :ok
+  def delete_unreadable(calls_dir) do
+    for {path, unreadable} when unreadable in [:invalid, :outdated] <- scan(calls_dir),
+        Path.basename(path) =~ ~r/\A[0-9a-f]{64}\.etf\z/,
+        do: File.rm(path)
+
+    :ok
   end
 
   defp remove(path, rel) do
@@ -345,11 +362,12 @@ defmodule DebtCeiling.Calls do
   # own file's name.
   defp read(path) do
     with {:ok, binary} <- ManyFiles.read(path),
-         outline = decode(binary),
+         {@tag, @format, @version, outline} <- decode(binary),
          true <- Shape.outline?(outline),
          true <- Path.basename(path) == Path.basename(record_path("", outline.file)) do
       {:ok, outline}
     else
+      {@tag, _format, _version, _outline} -> :outdated
       _ -> :invalid
     end
   end

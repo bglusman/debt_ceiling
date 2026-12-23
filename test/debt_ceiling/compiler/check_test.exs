@@ -264,7 +264,14 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
   test "a record of another package version is reported", %{app: app, config: config} do
     :ok = Calls.write(app.calls_dir, record(app, version: "0.0.0-other"))
-    assert ["debt: the calls in 1 file are not counted" <> _ | _] = texts(run(app, config))
+    late = Task.async(fn -> Process.sleep(100) && Calls.write(app.calls_dir, record(app)) end)
+
+    # Without waiting for it: only a compile renews it.
+    assert ["debt: the calls in 1 file are not counted, as another version of debt_ceiling" <> _] =
+             texts(run(app, config))
+
+    assert Task.await(late) == :ok
+    assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config))
   end
 
   test "a file counts as just compiled once for each compile", %{app: app, config: config} do

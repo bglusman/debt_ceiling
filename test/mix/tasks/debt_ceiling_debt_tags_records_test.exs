@@ -44,12 +44,11 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
 
       [{path, record}] =
         for path <- Path.wildcard(calls_dir(dir) <> "/*.etf"),
-            record = :erlang.binary_to_term(File.read!(path)),
+            record = stored(path),
             record.file == "lib/orders.ex",
             do: {path, record}
 
-      old = %{record | sha256: Calls.hash("other"), calls: []}
-      File.write!(path, :erlang.term_to_binary(old))
+      store(path, %{record | sha256: Calls.hash("other"), calls: :erlang.term_to_binary([])})
 
       assert {0, output} = debt(dir)
       assert compiles(output) == 1
@@ -178,16 +177,53 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
       assert rows(ctx.tmp_dir) == rows
     end
 
+    # The rule reads the calls only of files that call tagged code, after it has looked at the rest.
+    test "with calls that cannot be read: one forced compile, and an error if that does not help",
+         ctx do
+      dir = ctx.tmp_dir
+      path = Calls.record_path(calls_dir(dir), "lib/orders.ex")
+      store(path, %{stored(path) | calls: "corrupt"})
+
+      assert {0, output} = debt(dir)
+      assert compiles(output) == 1
+      assert output =~ "1 file has no current call record; compiling again with --force"
+      assert rows(dir) == ctx.rows
+      assert {0, output} = debt(dir)
+      assert compiles(output) == 0
+
+      # A compiler that breaks it again after each compile.
+      breaking = """
+      defmodule Mix.Tasks.Compile.Breaking do
+        use Mix.Task.Compiler
+
+        def run(_args) do
+          path = "#{path}"
+          stored = :erlang.binary_to_term(File.read!(path))
+          broken = put_elem(stored, 3, %{elem(stored, 3) | calls: "corrupt"})
+          File.write!(path, :erlang.term_to_binary(broken))
+          {:noop, []}
+        end
+      end
+
+      """
+
+      mix_exs = String.replace(mix_exs(:shop), "[:debt_ceiling]", "[:breaking]")
+      write(dir, %{"mix.exs" => breaking <> mix_exs})
+      assert {1, output} = debt(dir)
+      assert output =~ "error: 1 file still has no current call record after a forced compile"
+      assert rows(dir) == ctx.rows
+    end
+
     # As a compile that failed leaves it, when Mix does not compile the file again.
     test "incomplete, whatever compile came after it, count only once a forced one gives the same",
          ctx do
       dir = ctx.tmp_dir
       path = Calls.record_path(calls_dir(dir), "lib/orders.ex")
-      record = :erlang.binary_to_term(File.read!(path))
+      record = stored(path)
       # Newer than any `mix` that reads it.
       later = System.os_time() + System.convert_time_unit(3600, :second, :native)
-      left = %{record | complete: false, calls: [], compiled_at: later}
-      File.write!(path, :erlang.term_to_binary(left))
+      calls = :erlang.term_to_binary([])
+      store(path, %{record | complete: false, calls: calls, compiled_at: later})
 
       assert {0, _} = run(dir, ["compile"])
       assert {0, output} = debt(dir)
@@ -263,7 +299,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
 
         rescued? = fn n ->
           case File.read(path.(n)) do
-            {:ok, record} -> :erlang.binary_to_term(record).complete == :rescued
+            {:ok, record} -> elem(:erlang.binary_to_term(record), 3).complete == :rescued
             {:error, _} -> false
           end
         end
@@ -298,10 +334,12 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
 
         def run(_args) do
           for path <- Path.wildcard("_build/dev/debt_ceiling/calls/*.etf") do
-            record = :erlang.binary_to_term(File.read!(path))
+            stored = :erlang.binary_to_term(File.read!(path))
+            record = elem(stored, 3)
+            broken = put_elem(stored, 3, %{record | errors: ["boom"]})
 
             if record.file == "lib/orders.ex",
-              do: File.write!(path, :erlang.term_to_binary(%{record | errors: ["boom"]}))
+              do: File.write!(path, :erlang.term_to_binary(broken))
           end
 
           {:noop, []}
@@ -321,5 +359,13 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
 
       assert rows(ctx.tmp_dir) == ctx.rows
     end
+  end
+
+  # The outline in a record's file.
+  defp stored(path), do: path |> File.read!() |> :erlang.binary_to_term() |> elem(3)
+
+  defp store(path, outline) do
+    term = path |> File.read!() |> :erlang.binary_to_term() |> put_elem(3, outline)
+    File.write!(path, :erlang.term_to_binary(term))
   end
 end
