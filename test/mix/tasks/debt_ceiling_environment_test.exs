@@ -46,8 +46,8 @@ defmodule Mix.Tasks.DebtCeiling.EnvironmentTest do
 
   defp line(env),
     do:
-      "Counted in MIX_ENV=#{env}, so run MIX_ENV=#{env} mix debt_ceiling for the same counts: what an " <>
-        "environment compiles can differ.\n"
+      "Counted in MIX_ENV=#{env}. If your own run counts differently, use MIX_ENV=#{env} mix " <>
+        "debt_ceiling.\n"
 
   test "a check in another one than the baseline's names it", %{tmp_dir: dir} do
     shop(dir)
@@ -69,24 +69,36 @@ defmodule Mix.Tasks.DebtCeiling.EnvironmentTest do
 
     assert output =~ line("test")
 
+    # Without MIX_ENV a rise is most likely just that.
     assert {output, 1} = mix(dir, ["debt_ceiling", "--check"])
     assert output =~ "rose Shop.Pricing.round/1"
+    refute output =~ "MIX_ENV"
+
+    assert {output, 1} = mix(dir, ["debt_ceiling", "--check"], "dev")
     assert output =~ line("dev")
   end
 
-  test "advice to run the task names it when MIX_ENV is set, whatever the rule", %{tmp_dir: dir} do
+  test "a tag that is gone names it also without MIX_ENV", %{tmp_dir: dir} do
+    shop(dir)
+    assert {_output, 0} = mix(dir, ["debt_ceiling"])
+    write(dir, %{"lib/pricing.ex" => String.replace(@pricing, ~r/@doc.*/, "")})
+    assert {output, 0} = mix(dir, ["debt_ceiling"])
+    assert output =~ "gone Shop.Pricing.round/1"
+    assert output =~ line("dev")
+  end
+
+  test "a rule on source files only gets the command, when MIX_ENV is set", %{tmp_dir: dir} do
     shop(dir, %{
       ".debt_ceiling.exs" => "[rules: [atoms: [pattern: {:call, String, :to_atom}]]]"
     })
 
-    line = "Counted in MIX_ENV=test, so run MIX_ENV=test mix debt_ceiling for the same counts"
     assert {output, 1} = mix(dir, ["debt_ceiling", "--check"], "test")
     assert output =~ "no committed baseline: run mix debt_ceiling"
-    assert output =~ line
-
-    # Source files are the same in every environment.
-    assert {output, 1} = mix(dir, ["debt_ceiling", "--check"])
+    assert output =~ "To run this yourself, use MIX_ENV=test mix debt_ceiling.\n"
     refute output =~ "Counted in"
+
+    assert {output, 1} = mix(dir, ["debt_ceiling", "--check"])
+    refute output =~ "MIX_ENV"
   end
 
   test "is not named when nothing was counted", %{tmp_dir: dir} do

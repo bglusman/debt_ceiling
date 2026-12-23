@@ -3,7 +3,7 @@ defmodule DebtCeiling.CLI do
   # Shared plumbing for the Mix tasks: option parsing, the project root, output and exit status.
   # All output goes through `Mix.shell/0`; every error ends the task with `exit({:shutdown, 1})`.
 
-  alias DebtCeiling.{Baseline, Build, Config, Format, Outcome, Report, Rule, Runner}
+  alias DebtCeiling.{Baseline, Build, Config, Format, Report, Rule, Runner}
 
   @doc "The project root: the current directory."
   @spec root() :: String.t()
@@ -168,36 +168,38 @@ defmodule DebtCeiling.CLI do
   end
 
   @doc """
-  Prints the terminal report, and the environment it was counted in when that may be why a count differs
-  from the baseline.
+  Prints the terminal report, and what to run for the same counts when another environment, or none in
+  `MIX_ENV`, may give others.
   """
   @spec print_report(Report.t()) :: :ok
   def print_report(%Report{} = report) do
     Mix.shell().info(IO.iodata_to_binary(Format.Terminal.render(report)))
-
-    if Enum.any?(report.outcomes, &other_environment?(&1, report.rules)) do
-      set = "MIX_ENV=#{Mix.env()}"
-
-      Mix.shell().info(
-        "Counted in #{set}, so run #{set} mix debt_ceiling for the same counts: what an environment " <>
-          "compiles can differ."
-      )
-    end
-
+    if text = environment(report), do: Mix.shell().info(text)
     :ok
   end
 
   # A rule on compiled code counts what the environment compiles. The others count the same in all, but
-  # with `MIX_ENV` set, `mix debt_ceiling` may not be there without it.
-  defp other_environment?(%Outcome{error: nil} = outcome, rules) do
-    rule = rules[outcome.rule]
+  # where `MIX_ENV` is set, the task may not be there without it.
+  defp environment(%Report{outcomes: outcomes, rules: rules}) do
+    set? = System.get_env("MIX_ENV", "") != ""
+    command = "MIX_ENV=#{Mix.env()} mix debt_ceiling"
+    counted = Enum.filter(outcomes, &(&1.error == nil))
+    {compiled, others} = Enum.split_with(counted, &compiled?(rules[&1.rule]))
 
-    if rule != nil and Rule.compiled?(rule),
-      do: outcome.status != :pass or Enum.any?(outcome.groups, &(&1.status == :gone)),
-      else: outcome.status == :fail and System.get_env("MIX_ENV", "") != ""
+    cond do
+      Enum.any?(compiled, &(gone?(&1) or (set? and &1.status != :pass))) ->
+        "Counted in MIX_ENV=#{Mix.env()}. If your own run counts differently, use #{command}."
+
+      set? and Enum.any?(others, &(&1.status == :fail)) ->
+        "To run this yourself, use #{command}."
+
+      true ->
+        nil
+    end
   end
 
-  defp other_environment?(_outcome, _rules), do: false
+  defp compiled?(rule), do: rule != nil and Rule.compiled?(rule)
+  defp gone?(outcome), do: Enum.any?(outcome.groups, &(&1.status == :gone))
 
   @doc "Prints a line for each baseline the run wrote."
   @spec print_written(Report.t()) :: :ok

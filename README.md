@@ -385,8 +385,8 @@ def cli do
 end
 ```
 
-A `MIX_ENV` in the environment wins over that: if your CI sets one for all its jobs, use it here too. When
-a count differs from the baseline, the report ends with the environment it was counted in.
+A `MIX_ENV` in the environment wins over that: if your CI sets one for all its jobs, use it here too. The
+report then names it below a failure, as it does when a tag is gone.
 
 ### What the rule counts
 
