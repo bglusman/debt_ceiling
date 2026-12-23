@@ -38,6 +38,24 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
     end
   end
 
+  describe "a build that lost a beam" do
+    test "is reported, as Mix does not compile the file again", %{tmp_dir: dir} do
+      shop(dir, %{"lib/orders.ex" => with_new_call()})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      assert {0, [_ | _], _} = compile(dir)
+
+      File.rm!(Path.join(dir, "_build/dev/lib/shop/ebin/Elixir.Shop.Pricing.beam"))
+
+      assert {0, [problem | _], output} = compile(dir)
+      assert problem =~ "the calls in 1 file are not counted, as it has no current call record"
+      assert problem =~ "lib/pricing.ex"
+      refute output =~ "Compiling"
+
+      assert {0, lines, _} = compile(dir, ["--force"])
+      refute Enum.any?(lines, &(&1 =~ "no current call record"))
+    end
+  end
+
   describe "a project compiled without docs" do
     @no_docs "debt: docs are disabled for shop; debt tags cannot be read. Turn docs on in its " <>
                "elixirc_options for this environment, or comment out the :debt_tags rule in " <>

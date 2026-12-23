@@ -88,7 +88,7 @@ defmodule DebtCeiling.Tracer do
   # Every module that opens and compiles completely is reported by both events, so a difference at
   # the file's `:stop` means that a module failed.
   defp handle(:defmodule, _env), do: count_open(1)
-  defp handle({:on_module, _bytecode, _ignore}, _env), do: count_open(-1)
+  defp handle({:on_module, _bytecode, _ignore}, env), do: finished(env.module)
 
   defp handle({kind, meta, module, fun, arity}, env) when kind in @call_events do
     cond do
@@ -129,6 +129,7 @@ defmodule DebtCeiling.Tracer do
         rel: rel,
         sha256: Calls.hash(content),
         open: 0,
+        modules: [],
         count: 0,
         events: [],
         errors: []
@@ -278,6 +279,7 @@ defmodule DebtCeiling.Tracer do
     %{
       outer
       | open: outer.open + inner.open,
+        modules: inner.modules ++ outer.modules,
         count: outer.count + inner.count,
         events: events ++ outer.events,
         errors: Enum.take(Enum.uniq(outer.errors ++ inner.errors), @max_errors)
@@ -296,6 +298,7 @@ defmodule DebtCeiling.Tracer do
       version: Calls.version(),
       compiled_at: System.os_time(),
       complete: state.open == 0,
+      modules: state.modules |> Enum.uniq() |> Enum.sort(),
       calls: calls(state.events),
       errors: Enum.reverse(state.errors)
     })
@@ -312,6 +315,12 @@ defmodule DebtCeiling.Tracer do
 
   defp count_open(change) do
     with %{open: open} = state <- current(), do: put_current(%{state | open: open + change})
+  end
+
+  # A module that compiled completely: it has a `.beam` (`Calls`).
+  defp finished(module) do
+    with %{open: open, modules: modules} = state <- current(),
+         do: put_current(%{state | open: open - 1, modules: [module | modules]})
   end
 
   defp add(env, kind, meta, callee) do

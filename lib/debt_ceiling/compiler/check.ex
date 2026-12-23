@@ -180,7 +180,7 @@ defmodule DebtCeiling.Compiler.Check do
   # could have been compiled just now: another file was, or the file is not as it was when its record was
   # missing last time.
   defp load(app, files, manifest) do
-    load = &Calls.outlines(app.root, &1, app.calls_dir)
+    load = &Calls.outlines(app.root, &1, app.calls_dir, app.ebin)
     {outlines, stale} = load.(files)
     compiled? = compiled(outlines, manifest) != MapSet.new()
 

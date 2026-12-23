@@ -244,6 +244,18 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   @doc false
+  # A module that is called, and has tags in the baseline, with no `.beam` to read them from.
+  @spec no_beams([module(), ...]) :: Message.t()
+  def no_beams(modules) do
+    problem(
+      "the .beam of #{some(Enum.map(modules, &inspect/1))} is missing, so its debt tags cannot be read, " <>
+        "and the baseline has tags of #{if match?([_], modules), do: "it", else: "them"} that are still " <>
+        "called. Compile it again: mix clean, or mix deps.compile <package> --force for a dependency",
+      :error
+    )
+  end
+
+  @doc false
   @spec problem(String.t(), :warning | :error) :: Message.t()
   def problem(text, severity \\ :warning),
     do: %Message{text: "debt: " <> text, severity: severity}

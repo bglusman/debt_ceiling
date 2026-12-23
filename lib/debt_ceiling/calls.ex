@@ -10,9 +10,14 @@ defmodule DebtCeiling.Calls do
   #       version: package version,
   #       compiled_at: when the record was written,
   #       complete: true | false | :rescued,
+  #       modules: [module],
   #       calls: [call],
   #       errors: [String.t()]
   #     }
+  #
+  # `modules` are the modules the file defined when it was compiled. A record whose module has no `.beam`
+  # in the app's ebin (`load/4` is given where it is) is not current: the build lost it, and Mix would not
+  # compile the file again by itself.
   #
   # where a call is `%{caller:, callee:, line:, kind:, via_macro:}`: the caller is `{module, fun,
   # arity}` or `{module, :body}` (module-body code), the callee `{module, fun, arity}` or `{module,
@@ -59,6 +64,7 @@ defmodule DebtCeiling.Calls do
           version: String.t(),
           compiled_at: integer(),
           complete: boolean() | :rescued,
+          modules: [module()],
           calls: [call()],
           errors: [String.t()]
         }
@@ -70,6 +76,7 @@ defmodule DebtCeiling.Calls do
           version: String.t(),
           compiled_at: integer(),
           complete: boolean() | :rescued,
+          modules: [module()],
           callees: [callee()],
           calls: binary(),
           errors: [String.t()]
@@ -84,7 +91,7 @@ defmodule DebtCeiling.Calls do
   # hold calls of another shape, or lack some, so nothing else of it is read. Change the format whenever a
   # record's shape changes. The version is the package's own, fixed when it is compiled.
   @tag :debt_ceiling_calls
-  @format 1
+  @format 2
   @version Mix.Project.config()[:version]
 
   # How long `await/2` waits: `@attempts` times `@pause` ms.
@@ -182,22 +189,26 @@ defmodule DebtCeiling.Calls do
   # The records of `files` (relative to `root`), by file, and the files whose record is not current, as
   # `stale/3` gives them: both from reading each record once. A stale file's record is among them unless
   # it is `:missing`, or `:outdated` because another version of the package wrote it.
-  @spec load(Path.t(), [String.t()], Path.t()) ::
+  # `ebin`, when given, is the directory of the `.beam` files of the files' modules.
+  @spec load(Path.t(), [String.t()], Path.t(), Path.t() | nil) ::
           {%{String.t() => t()}, [{String.t(), stale_reason()}]}
-  def load(root, files, calls_dir), do: load(root, files, calls_dir, &expand/1)
+  def load(root, files, calls_dir, ebin \\ nil), do: load(root, files, calls_dir, ebin, &expand/1)
 
   @doc false
   # `load/3` with the calls still packed. Those that `expand/1` cannot read are not among the stale ones.
-  @spec outlines(Path.t(), [String.t()], Path.t()) ::
+  @spec outlines(Path.t(), [String.t()], Path.t(), Path.t() | nil) ::
           {%{String.t() => outline()}, [{String.t(), stale_reason()}]}
-  def outlines(root, files, calls_dir), do: load(root, files, calls_dir, &{:ok, &1})
+  def outlines(root, files, calls_dir, ebin \\ nil),
+    do: load(root, files, calls_dir, ebin, &{:ok, &1})
 
-  defp load(root, files, calls_dir, unpack) do
+  defp load(root, files, calls_dir, ebin, unpack) do
+    beams = beams(ebin)
+
     loaded =
       ManyFiles.map(files, fn rel ->
         with {:ok, outline} <- read(record_path(calls_dir, rel)),
              {:ok, record} <- unpack.(outline) do
-          {rel, record, stale_reason(record, root)}
+          {rel, record, stale_reason(record, root, beams)}
         else
           :outdated -> {rel, nil, :outdated}
           :invalid -> {rel, nil, :missing}
@@ -251,14 +262,30 @@ defmodule DebtCeiling.Calls do
   @spec stale(Path.t(), [String.t()], Path.t()) :: [{String.t(), stale_reason()}]
   def stale(root, files, calls_dir), do: root |> load(files, calls_dir) |> elem(1)
 
-  defp stale_reason(record, root) do
+  # The `.beam` files in the ebin, by name; `nil` when it is not asked for.
+  defp beams(nil), do: nil
+
+  defp beams(ebin) do
+    case File.ls(ebin) do
+      {:ok, names} -> MapSet.new(names)
+      {:error, _} -> MapSet.new()
+    end
+  end
+
+  defp stale_reason(record, root, beams) do
     cond do
       not matches?(record, root) -> :outdated
+      beam_lost?(record, beams) -> :outdated
       record.errors != [] -> :errors
       record.complete == false -> :incomplete
       true -> nil
     end
   end
+
+  defp beam_lost?(_record, nil), do: false
+
+  defp beam_lost?(%{modules: modules}, beams),
+    do: Enum.any?(modules, &((Atom.to_string(&1) <> ".beam") not in beams))
 
   defp matches?(record, root) do
     case ManyFiles.read(Path.join(root, record.file)) do

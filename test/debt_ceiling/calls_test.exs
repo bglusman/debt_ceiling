@@ -26,6 +26,7 @@ defmodule DebtCeiling.CallsTest do
         version: Calls.version(),
         compiled_at: System.os_time(),
         complete: true,
+        modules: [A],
         calls: [
           %{
             caller: {A, :run, 0},
@@ -54,7 +55,7 @@ defmodule DebtCeiling.CallsTest do
   end
 
   # What a record's file has: a tag, the format, the package's version and the outline.
-  defp put_stored(ctx, rel, outline, format \\ 1, version \\ Calls.version()) do
+  defp put_stored(ctx, rel, outline, format \\ 2, version \\ Calls.version()) do
     File.mkdir_p!(ctx.calls)
     term = {:debt_ceiling_calls, format, version, outline}
     File.write!(Calls.record_path(ctx.calls, rel), :erlang.term_to_binary(term))
@@ -284,7 +285,7 @@ defmodule DebtCeiling.CallsTest do
     end
 
     test "a record of another version or format is outdated, whatever it holds", ctx do
-      for {format, version} <- [{1, "0.0.0-other"}, {2, Calls.version()}],
+      for {format, version} <- [{2, "0.0.0-other"}, {1, Calls.version()}, {3, Calls.version()}],
           outline <- [:anything, record(ctx.root, "lib/a.ex")] do
         put_stored(ctx, "lib/a.ex", outline, format, version)
 
@@ -302,6 +303,23 @@ defmodule DebtCeiling.CallsTest do
       File.touch!(Path.join(ctx.root, "lib/a.ex"), System.os_time(:second) + 100)
 
       assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == []
+    end
+
+    test "a record whose module has no beam in the ebin is outdated, only when an ebin is given",
+         ctx do
+      ebin = Path.join(ctx.tmp_dir, "ebin")
+      File.mkdir_p!(ebin)
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex"))
+      :ok = Calls.write(ctx.calls, record(ctx.root, "lib/b.ex", modules: []))
+
+      files = ["lib/a.ex", "lib/b.ex"]
+      assert Calls.stale(ctx.root, files, ctx.calls) == []
+      assert {_, [{"lib/a.ex", :outdated}]} = Calls.load(ctx.root, files, ctx.calls, ebin)
+      assert {_, [{"lib/a.ex", :outdated}]} = Calls.outlines(ctx.root, files, ctx.calls, ebin)
+      assert {_, [{"lib/a.ex", :outdated}]} = Calls.load(ctx.root, files, ctx.calls, ebin <> "x")
+
+      File.write!(Path.join(ebin, "Elixir.A.beam"), "")
+      assert {_, []} = Calls.load(ctx.root, files, ctx.calls, ebin)
     end
 
     test "a corrupt record and a missing file are stale", ctx do

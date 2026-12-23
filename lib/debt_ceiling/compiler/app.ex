@@ -10,7 +10,8 @@ defmodule DebtCeiling.Compiler.App do
   alias DebtCeiling.Calls.Paths
 
   @enforce_keys [:name, :root, :dir, :source_paths, :calls_dir, :manifest, :tags_cache]
-  defstruct @enforce_keys
+  # `ebin` is where the app's `.beam` files are (nil: not known).
+  defstruct @enforce_keys ++ [ebin: nil]
 
   @type t :: %__MODULE__{
           name: atom(),
@@ -19,7 +20,8 @@ defmodule DebtCeiling.Compiler.App do
           source_paths: [String.t()],
           calls_dir: Path.t(),
           manifest: Path.t(),
-          tags_cache: Path.t()
+          tags_cache: Path.t(),
+          ebin: Path.t() | nil
         }
 
   @doc false
@@ -39,7 +41,8 @@ defmodule DebtCeiling.Compiler.App do
       source_paths: Enum.flat_map(config[:elixirc_paths], &relative(&1, root)),
       calls_dir: calls_dir,
       manifest: files <> ".manifest",
-      tags_cache: files <> ".tags"
+      tags_cache: files <> ".tags",
+      ebin: Path.expand(Mix.Project.compile_path())
     }
   end
 

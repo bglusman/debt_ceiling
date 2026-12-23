@@ -140,15 +140,15 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     {outlines, stale} =
       for %{app: app, files: files} <- apps, reduce: {%{}, []} do
         {all_outlines, all_stale} ->
-          {outlines, stale} = load_files(app, files, &Calls.outlines/3)
+          {outlines, stale} = load_files(app, files, &Calls.outlines/4, app.ebin)
           {Map.merge(all_outlines, outlines), all_stale ++ stale}
       end
 
     if stale == [], do: {:ok, outlines}, else: {:stale, outlines, stale}
   end
 
-  defp load_files(app, files, load) do
-    load = &load.(app.root, &1, app.calls_dir)
+  defp load_files(app, files, load, ebin \\ nil) do
+    load = &load.(app.root, &1, app.calls_dir, ebin)
     {records, stale} = load.(files)
     {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
     # The compile that has just run may still be writing them.
@@ -175,7 +175,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # then shows that the record it wrote is all there will be of this version of the file. All of the app's
   # files are looked at, for the run's other rules. A record that cannot be written stays incomplete.
   defp accept_rescued(app, since) do
-    {records, stale} = load_files(app, App.files(app), &Calls.load/3)
+    {records, stale} = load_files(app, App.files(app), &Calls.load/4)
 
     for {file, :incomplete} <- stale,
         record = records[file],

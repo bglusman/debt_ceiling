@@ -2,7 +2,17 @@ defmodule DebtCeiling.Calls.Shape do
   @moduledoc false
   # Checks that a term read from a record file has the shape `DebtCeiling.Calls` documents.
 
-  @outline_keys [:callees, :calls, :compiled_at, :complete, :errors, :file, :sha256, :version]
+  @outline_keys [
+    :callees,
+    :calls,
+    :compiled_at,
+    :complete,
+    :errors,
+    :file,
+    :modules,
+    :sha256,
+    :version
+  ]
   @record_keys @outline_keys -- [:callees]
 
   @doc false
@@ -19,7 +29,8 @@ defmodule DebtCeiling.Calls.Shape do
   defp fields?(%{} = term, keys) do
     Enum.sort(Map.keys(term)) == keys and is_binary(term.file) and is_binary(term.sha256) and
       is_binary(term.version) and is_integer(term.compiled_at) and
-      term.complete in [true, false, :rescued] and list_of?(term.errors, &is_binary/1)
+      term.complete in [true, false, :rescued] and list_of?(term.errors, &is_binary/1) and
+      list_of?(term.modules, &is_atom/1)
   end
 
   defp fields?(_term, _keys), do: false

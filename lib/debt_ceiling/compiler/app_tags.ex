@@ -73,7 +73,11 @@ defmodule DebtCeiling.Compiler.AppTags do
       undeclared = App.undeclared(app)
       missing = MapSet.new(index.no_docs)
       expected = fn -> Enum.reject(baseline_tags, &covered?(&1, config_tags)) end
-      no_docs = no_docs(app, own, deps, undeclared, missing) ++ lost(app, deps, missing, expected)
+
+      no_docs =
+        no_docs(app, own, deps, undeclared, missing) ++
+          lost(app, deps, missing, expected) ++ vanished(called, beams, expected)
+
       late = late(app, tags, for({module, _, dep} <- deps, dep in undeclared, do: {module, dep}))
 
       {:ok,
@@ -183,6 +187,39 @@ defmodule DebtCeiling.Compiler.AppTags do
         |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
         |> Enum.map(fn {dep, modules} -> {dep, Messages.no_package_docs(dep, modules)} end)
     end
+  end
+
+  # The called modules that the baseline has tags of, and that have no `.beam` anywhere: a count made
+  # without them would see those tags as removed, lower the baseline and let new calls through. Nothing
+  # else says so: a dependency's beam that was deleted is not compiled again by the project's compile.
+  defp vanished(called, beams, expected) do
+    case expected.() do
+      [] ->
+        []
+
+      names ->
+        found = MapSet.new(beams, &elem(&1, 0))
+        candidates = MapSet.new(Enum.flat_map(names, &candidates/1))
+
+        lost =
+          for module <- Enum.uniq(called),
+              module in candidates,
+              module not in found,
+              Enum.any?(names, &of?(&1, module)),
+              :code.which(module) == :non_existing,
+              do: module
+
+        if lost == [], do: [], else: [{"beams", Messages.no_beams(Enum.sort(lost))}]
+    end
+  end
+
+  # The modules a tag's name may be of: `A.B.fun/1` is of `A.B.fun`, `A.B` or `A`.
+  defp candidates(":" <> _erlang), do: []
+
+  defp candidates(name) do
+    parts = name |> String.replace(~r{/\d+\z}, "") |> String.split(".")
+
+    for count <- 1..length(parts)//1, do: Module.concat(Enum.take(parts, count))
   end
 
   # Whether a tag's name is the module's or one of its functions', not that of a module nested in it.

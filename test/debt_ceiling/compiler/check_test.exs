@@ -42,6 +42,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
         version: Calls.version(),
         compiled_at: System.os_time(),
         complete: true,
+        modules: [],
         calls: [call, %{call | via_macro: true, line: 3}],
         errors: []
       },

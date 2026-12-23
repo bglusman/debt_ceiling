@@ -190,6 +190,15 @@ defmodule DebtCeiling.TracerTest do
       assert record.errors == []
     end
 
+    test "records the modules the file defined, nested ones included", ctx do
+      compile!(ctx, ["lib/target.ex", "lib/caller.ex"])
+      %{"lib/caller.ex" => record} = Calls.read_all(ctx.calls)
+
+      assert Caller in record.modules and Second.Nested in record.modules
+      assert record.modules == Enum.sort(Enum.uniq(record.modules))
+      assert Enum.all?(record.modules, &File.regular?(Path.join(ctx.tmp_dir, "ebin/#{&1}.beam")))
+    end
+
     test "ignores @behaviour's behaviour_info/1 and structs named in typespecs", ctx do
       compile!(ctx, ["lib/target.ex", "lib/caller.ex"])
       %{"lib/caller.ex" => record} = Calls.read_all(ctx.calls)
