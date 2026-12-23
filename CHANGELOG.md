@@ -13,6 +13,11 @@
   by `mix debt_ceiling.explain`, where it was one line with a literal `\n`. All other text in the report (file
   names, findings, notes, git's errors, rule names of the base side) stays on one line, with a line break or
   control character escaped, so a scanned file cannot forge a line of the report.
+- The custom sources guide says how to keep a source in a small Mix project of its own
+  (`MIX_EXS=bin/debt_ceiling/mix.exs mix debt_ceiling --check` from the repository root) so that a run does
+  not compile the app: the paths to set, where files land, that `--base` works and the installer is not
+  needed, and that debt tags cannot be counted that way. A debt tag rule that runs under another `MIX_EXS`
+  and finds the app's files not compiled now says so in its error.
 - A finding has a `count` (default 1, a non-negative integer): what it adds to its key's row in a ceiling's
   baseline. A source that measures can use it (see the custom sources guide); a bad count is an error of the
   rule. JSON findings carry `count`, and a rise that lists findings says how many there are where that is not

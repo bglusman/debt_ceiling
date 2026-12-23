@@ -43,7 +43,11 @@ jobs:
 With a merge queue, add `merge_group:` under `on:`; it gets the second check, as a push does.
 
 A rule on [debt tags](debt-tags.md) or a [source of your own](custom-sources.md) compiles the project
-first.
+first. For a large app, a source of your own can live in a [small Mix project beside
+it](custom-sources.md#a-mix-project-of-its-own) instead, and the two `mix` lines of the workflow become
+`MIX_EXS=bin/debt_ceiling/mix.exs mix deps.get` and `MIX_EXS=bin/debt_ceiling/mix.exs mix debt_ceiling
+--check` (cache `bin/debt_ceiling/_build` and `bin/debt_ceiling/deps` if you cache anything). Then the app
+is never compiled, but debt tags cannot be counted in that run.
 
 This repository checks itself the same way: see its
 [`.debt_ceiling.exs`](https://github.com/bglusman/debt_ceiling/blob/main/.debt_ceiling.exs) and
