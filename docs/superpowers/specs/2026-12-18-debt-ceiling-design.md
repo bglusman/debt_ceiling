@@ -399,8 +399,7 @@ the changed files' source for `@doc debt:` above a `defp` and warns.
 
 **Deadlines** (decided by the owner). By default a missed `until:` never fails anything; it yells:
 
-- Every call site of an overdue tag, old and new, in the files just compiled is printed with the days
-  overdue. The other call sites are in the report.
+- Every call site of an overdue tag, old and new, is printed on every compile with the days overdue.
 - The terminal report and the PR comment open with an "Overdue debt" block above every other section,
   naming each overdue tag, its date, its reason, its remaining call sites and the files holding them.
 - The JSON output marks overdue findings without changing the exit code.
@@ -416,13 +415,19 @@ deadlines: [on_due: :fail]                                                  # ev
 With `on_due: :fail`, once the date passes `mix debt_ceiling` (and `--check` in CI) fails while the tag has
 any call site left, on every PR and on a rerun of an old commit, until the call sites reach zero or someone
 moves the date in a reviewed commit. The docs say this plainly, including the merge-queue effect. Config
-tags take the same key. Dates compare with the run's date (UTC); `--today` overrides it for tests. The day
-of the deadline itself is not overdue.
+tags take the same key. Dates compare with the run's date (UTC); `--today` overrides it for tests.
 
-With `on_due: :fail` the rule fails whatever its tier. It is no violation: a local run still writes a fall.
-`mix debt_ceiling.update` writes the counts and does not fail for a date, and a compile never does. A tag
-past its date without call sites is only noted, as one that can go. An `until:` or `on_due:` that is not
-valid makes the rule `:review` while the tag has call sites, or `:fail` where `on_due: :fail` applies.
+Chosen in Task 6, open to correction:
+
+- Deadlines are for the tags the project wrote: its own modules (all apps of an umbrella) and `debt_tags:`. A
+  dependency's own `until:` is shown in the new-call warning, and makes nothing overdue.
+- The compiler prints only the call sites in files just compiled: one line for each file and tag, ten lines at
+  most, before the new calls. The report has them all.
+- The day of the deadline itself is not overdue.
+- With `on_due: :fail` the rule fails whatever its tier. It is no violation: a local run still writes a fall.
+- `mix debt_ceiling.update` writes the counts and does not fail for a date. A compile never does.
+- A tag that may hide a mistyped deadline (a bad `until:` or `on_due:`, `on_due:` without `until:`, an unknown
+  key) makes the rule `:review` while the tag has call sites, or `:fail` where `on_due: :fail` applies.
 
 ### 6.6 Configuration
 

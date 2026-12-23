@@ -253,7 +253,7 @@ source or base-side baseline could not be read.
 - `--base REF` - also compare with the base side of `REF` (see [CI](#ci-and---base)).
 - `--rule NAME` - run only this rule; repeat for more.
 - `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC), for
-  [deadlines](#deadlines).
+  [deadlines](#deadlines). The report goes by it; what the compiler prints does not.
 
 Exit status: 1 when any rule fails (a hard violation, a hard rule whose source failed, a baseline in
 conflict or unreadable, an overdue debt tag with `on_due: :fail`, or a `--check` failure), when the project had to compile and did not, or on a
@@ -434,11 +434,17 @@ Overdue debt
   MyApp.Pricing.compute/2 was due 2027-06-30 (12 days ago): pricing v1. 14 call sites in lib/my_app/cart.ex, lib/my_app/orders.ex, lib/my_app/quotes.ex and 2 more.
 ```
 
-The compiler prints each call of it in the files just compiled, old calls too:
+The compiler prints the calls of it in the files just compiled, old calls too, before the new calls. A file
+with more than one caller gets one line, and after ten lines there is only a number:
 
 ```
 debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 (12 days): pricing v1.
+debt: 10 calls of MyApp.Pricing.compute/2 in lib/my_app/cart.ex, overdue since 2027-06-30 (12 days): pricing v1.
 ```
+
+Deadlines are for the tags you write. A dependency's own `until:` is shown when you start to call its code,
+and never makes a tag overdue. To hold yourself to a date, tag the function in `debt_tags:` with an `until:`
+of your own.
 
 To fail on the date, say so in the tag, or for every tag in `.debt_ceiling.exs`. The tag's own setting wins,
 so `on_due: :warn` in a tag leaves it out of the project's rule:
@@ -472,13 +478,11 @@ An update can fail for its own reasons, such as a rise under `--base`. A compile
 
 - Today is the date in UTC, so CI and every laptop agree. West of Greenwich a tag is thus overdue some hours
   before the day ends.
-- A tag past its date without calls is paid off. The report says once that it can go, and nothing fails.
-- An `until:` or `on_due:` that is not valid (`until: "2027-06-30"`) is not taken for no deadline: the report
-  names it, and while the tag has calls the rule is `REVIEW`, or fails if `on_due: :fail` applies. The
-  same goes for a misspelt key that holds a date, such as `untill: ~D[2027-06-30]`. In `debt_tags:` each is
-  a config error.
-- A dependency's own tag counts like yours, its `on_due: :fail` too. Tag that function in `debt_tags:` to
-  decide for yourself.
+- A tag without calls is never overdue.
+- A mistyped deadline is not taken for no deadline. The report names a tag with a bad `until:`
+  (`"2027-06-30"`), a bad `on_due:`, an `on_due:` without `until:`, or an unknown key (`untill:`), and while
+  it has calls the rule is `REVIEW`, or fails if `on_due: :fail` applies. In `debt_tags:` each is a config
+  error.
 - `on_due:` works through the rule on `:debt_tags`. Without that rule, only the compiler looks at dates.
 
 `mix help compile.debt_ceiling` has the setup and every message.
