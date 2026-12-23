@@ -17,7 +17,7 @@ defmodule DebtCeiling.MixProject do
         "A ratchet for technical debt: count it today, and CI fails when it grows. " <>
           "Patterns, regexes, and calls of code tagged with @doc debt:.",
       package: package(),
-      docs: docs(),
+      docs: &docs/0,
       source_url: @source_url
     ]
   end
@@ -54,7 +54,7 @@ defmodule DebtCeiling.MixProject do
     [
       main: "readme",
       extras: [
-        "README.md",
+        {readme_for_docs(), filename: "readme", source: "README.md"},
         "guides/configuration.md",
         "guides/debt-tags.md",
         "guides/custom-sources.md",
@@ -82,5 +82,15 @@ defmodule DebtCeiling.MixProject do
         ]
       ]
     ]
+  end
+
+  # The README opens with a line for people who come to the GitHub repository for the Ruby gem. Nobody
+  # reading the Elixir package's docs needs it, so HexDocs gets the README from its title on.
+  defp readme_for_docs do
+    [_ruby_pointer, readme] = "README.md" |> File.read!() |> String.split("\n\n", parts: 2)
+    path = Path.join(Mix.Project.build_path(), "docs/README.md")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, readme)
+    Path.relative_to_cwd(path)
   end
 end

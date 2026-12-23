@@ -539,7 +539,8 @@ All **(builder's call, made)** unless marked verified; listed so the owner can c
   new default; the published Ruby gem is unaffected. The Ruby history already has tags `v0.1.1` and
   `v0.2.0`, so Elixir release tags are prefixed, `elixir-v0.1.0` and so on **(builder's call, made)**, and
   HexDocs `source_ref` points at them.
-- README's first line: "Looking for the Ruby gem? See the [`master` branch](...)."
+- README's first line: "Looking for the Ruby gem? See the [`master` branch](...)." On GitHub only: HexDocs
+  leaves it out.
 - README answers the questions the forum will ask: why not `mix credo diff`, Boundary's `dirty_xrefs`,
   Dialyxir's ignore file, `mix xref --fail-above`, Reach's baseline (it fingerprints `reach.check` findings
   and suppresses known ones, without a count that falls), credo_deprecate, or `@deprecated` (which warns at
