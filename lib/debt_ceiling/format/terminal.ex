@@ -24,7 +24,7 @@ defmodule DebtCeiling.Format.Terminal do
     ansi? = Keyword.get_lazy(opts, :ansi, &IO.ANSI.enabled?/0)
 
     sections =
-      [lifecycle(report.lifecycle), Enum.map(report.notes, &"Note: #{&1}")]
+      [lifecycle(report.lifecycle), Enum.map(report.notes, &"Note: #{oneline(&1)}")]
       |> List.flatten()
       |> Enum.concat(outcome_sections(report, ansi?))
 
@@ -123,9 +123,14 @@ defmodule DebtCeiling.Format.Terminal do
 
   defp counts(%Outcome{policy: :ledger} = o),
     do:
-      "#{o.total || length(o.findings)} findings (#{length(o.new)} new, #{length(o.resolved)} resolved)"
+      "#{Words.count(o.total || length(o.findings), "finding")} (#{length(o.new)} new, #{length(o.resolved)} resolved)"
 
-  defp counts(%Outcome{} = o), do: "#{o.total || length(o.findings)} findings"
+  defp counts(%Outcome{policy: :signal} = o) do
+    over = Enum.count(o.findings, &(&1.violation == true))
+    "#{Words.count(o.total || length(o.findings), "finding")}, #{over} over the limit"
+  end
+
+  defp counts(%Outcome{} = o), do: Words.count(o.total || length(o.findings), "finding")
 
   # `total (baseline n, base n)`, leaving out a side that has no total, and ending with `remark` when given.
   defp totals(total, baseline_total, base_total, remark \\ nil) do

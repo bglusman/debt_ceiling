@@ -239,6 +239,16 @@ defmodule DebtCeiling.Runner.ModesTest do
       end
     end
 
+    test "a local run that writes the missing baseline does not also note it is missing", %{
+      repo: repo
+    } do
+      config(repo, debt: [])
+      stub(repo, %{debt: %{"lib/a.ex" => 1}})
+
+      assert %Outcome{notes: notes} = outcome(run!(repo, mode: :local), :debt)
+      refute "no baseline yet" in notes
+    end
+
     test "a missing baseline notes it once, without \"no baseline yet\"", %{repo: repo} do
       config(repo, debt: [])
       stub(repo, %{debt: %{"lib/a.ex" => 1}})

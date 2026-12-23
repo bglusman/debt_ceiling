@@ -227,6 +227,34 @@ defmodule DebtCeiling.Format.TerminalTest do
     refute out =~ "Updated"
   end
 
+  test "a report note with a newline or escape stays on one line" do
+    out = text(report(notes: ["a\nb\e[31m"]))
+    refute out =~ "\e"
+    assert out =~ "Note: a\\nb\\x1B[31m"
+  end
+
+  test "counts say 1 finding, and a signal rule says how many are over the limit" do
+    ledger = %Outcome{rule: :rev, policy: :ledger, tier: :reviewed, status: :pass, total: 1}
+
+    signal = %Outcome{
+      rule: :zzz_pass,
+      policy: :signal,
+      tier: :advisory,
+      status: :fail,
+      total: 3,
+      findings: [
+        finding(:zzz_pass, "a.ex", "m", violation: true),
+        finding(:zzz_pass, "b.ex", "m"),
+        finding(:zzz_pass, "c.ex", "m")
+      ]
+    }
+
+    out = text(report(outcomes: [ledger, signal]))
+    assert out =~ "1 finding (0 new, 0 resolved)"
+    refute out =~ "1 findings"
+    assert out =~ "3 findings, 1 over the limit"
+  end
+
   test "newlines and control characters in finding text stay on one line" do
     o = %Outcome{
       rule: :rev,

@@ -99,7 +99,8 @@ defmodule DebtCeiling.Runner.Ceiling do
         {outcome, nil}
 
       :missing ->
-        write(outcome, counted, nil, root)
+        # The run writes the file, so "no baseline yet" is no longer true when it is reported.
+        write(drop_no_baseline_note(outcome), counted, nil, root)
 
       %Baseline{rows: rows} = old ->
         if rows != counted.rows,
@@ -197,6 +198,9 @@ defmodule DebtCeiling.Runner.Ceiling do
 
   defp unwrap({:ok, %Baseline{} = baseline}), do: baseline
   defp unwrap(:missing), do: :missing
+
+  defp drop_no_baseline_note(%Outcome{} = outcome),
+    do: %{outcome | notes: List.delete(outcome.notes, CeilingPolicy.no_baseline_yet())}
 
   defp write(%Outcome{} = outcome, %Baseline{} = counted, old_total, root) do
     case Baseline.write(root, counted) do
