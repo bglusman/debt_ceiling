@@ -224,6 +224,10 @@ defmodule DebtCeiling.Config do
   end
 
   @doc false
+  @spec default_apps_dir() :: String.t()
+  def default_apps_dir, do: @default_apps_dir
+
+  @doc false
   # The default paths: the `lib` of each app in the umbrella's `apps_dir` that has one, or `lib`. `dirs`
   # says which directories a directory has, as paths from the root, sorted: `{:ok, [path]}`, or an error
   # that ends it. The base side gives it git's tree, HEAD's the disk.

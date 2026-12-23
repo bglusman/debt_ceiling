@@ -135,7 +135,7 @@ defmodule DebtCeiling.Runner.BaseConfig do
   defp base_apps_dir(root, commit) do
     case Git.show(root, commit, "mix.exs") do
       {:ok, text} -> Config.apps_dir_of(text)
-      :missing -> {:ok, "apps"}
+      :missing -> {:ok, Config.default_apps_dir()}
       {:error, _} = error -> error
     end
   end
