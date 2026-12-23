@@ -485,6 +485,26 @@ An update can fail for its own reasons, such as a rise under `--base`. A compile
   error.
 - `on_due:` works through the rule on `:debt_tags`. Without that rule, only the compiler looks at dates.
 
+### What it costs
+
+The tracer and the compiler make compiling slower. In seconds, fastest run / median of 7 to 9 runs:
+
+| `mix compile`      | A Phoenix app, about 1,200 files: without | with        | A generated project, 2,000 files: without | with        |
+| ------------------ | ----------------------------------------- | ----------- | ----------------------------------------- | ----------- |
+| Everything         | 11.3 / 13.5                               | 11.2 / 13.0 | 7.3 / 8.6                                 | 7.9 / 9.5   |
+| One file changed   | 1.95 / 2.69                               | 2.15 / 2.66 | 0.57 / 0.66                               | 0.88 / 1.05 |
+| Nothing to compile | 1.02 / 1.21                               | 1.14 / 1.57 | 0.46 / 0.50                               | 0.74 / 0.85 |
+
+Measured on 2026-12-23 with Elixir 1.20.5 and OTP 29.2 on an Apple M5 Max (18 cores) that was busy with other
+work, so differences of a few percent are noise.
+
+- A full compile takes 5 to 9% more CPU time. On 18 cores that did not show in the Phoenix app's time; the
+  generated project, which is little but calls, took about 10% longer. Expect more of it on a machine with
+  few cores, such as a CI runner. The aim is under 5%, and this is not there yet.
+- Every other `mix compile` takes 0.1 to 0.4 seconds more, by the number of files. It checks all calls each
+  time, also when nothing was compiled, so that a changed baseline, config or tag is never missed.
+- Production pays nothing: neither is there.
+
 `mix help compile.debt_ceiling` has the setup and every message.
 
 ## Baseline files
