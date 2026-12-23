@@ -342,8 +342,9 @@ a tracer records, a compiler joins.
    with default arguments covers every arity it accepts (verified: docs list the full arity with
    `defaults: n`, calls trace the shorter one). It implements `manifests/0`, `clean/0` and
    `diagnostics/0` (for language servers), and ignores unknown arguments (verified: `mix run` passes its
-   own). When the project compiles without docs (`docs: false`), it fails loudly instead of finding no tags
-   (verified: the chunk is then missing, which would read as zero debt and lower the baseline).
+   own). When the project compiles without docs (`docs: false`), it says so once per compile, and the
+   `:debt_tags` rule fails instead of finding no tags (verified: the chunk is then missing, which would
+   read as zero debt and lower the baseline).
 3. **`debt_calls` ceilings, one per callee.** Call sites are counted per tagged callee; each tagged callee
    has its own ceiling, keyed `path<TAB>caller<TAB>callee`. One global total would let a PR remove a call to
    one tag and add a call to another; per-callee ceilings refuse that. Calls from inside the tagged module
