@@ -1,0 +1,200 @@
+defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
+  # What makes the compiler fail a build, the problems it reports, and what it gives Mix and editors.
+  use DebtCeiling.Test.CompilerCase, async: true
+
+  describe "failing a compile" do
+    test "a strict tag's new call fails it with --warnings-as-errors only", %{tmp_dir: dir} do
+      shop(dir, %{"lib/pricing.ex" => strict(@pricing), "lib/orders.ex" => with_new_call()})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+
+      assert {0, [warning, "debt: 1 known" <> _], _} = compile(dir)
+
+      # Nothing is left to compile, and it fails all the same.
+      assert {1, [^warning, failed], _} = compile(dir, ["--warnings-as-errors"])
+      assert failed =~ "debt: 1 new call of tagged code fails this compile"
+
+      # Other switches, as `mix run` passes, are ignored.
+      assert {0, [^warning], _} = compile(dir, ["--no-deps-check", "--no-start"])
+    end
+
+    test "any new call fails it with warnings: :compiler and the elixirc option", %{tmp_dir: dir} do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),
+        "lib/orders.ex" => with_new_call()
+      })
+
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+
+      assert {0, ["debt: Shop.Orders.tax/1 now calls" <> _ | _], _} = compile(dir)
+
+      write(dir, %{".debt_ceiling.exs" => "[warnings: :compiler]"})
+      assert {1, _, _} = compile(dir)
+      assert {0, _, _} = compile(dir, ["--no-warnings-as-errors"])
+
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}, {tax_row(), 1}])
+      assert {0, [], _} = compile(dir)
+    end
+
+    test "docs: false fails it", %{tmp_dir: dir} do
+      shop(dir, %{"mix.exs" => mix_exs(:shop, "", ", docs: false")})
+
+      message = "debt: docs are disabled for shop; debt tags cannot be read"
+      assert {1, [^message], _} = compile(dir)
+      assert {1, [^message], _} = compile(dir)
+    end
+
+    test "one module compiled without docs fails it, by name", %{tmp_dir: dir} do
+      shop(dir)
+      assert {0, _, _} = compile(dir)
+      write(dir, %{"lib/pricing.ex" => @pricing <> "\n"})
+
+      assert {1, [line], _} = compile(dir, ["--no-docs"])
+      assert line =~ "debt: docs are missing for Shop.Pricing in shop; debt tags cannot be read."
+    end
+  end
+
+  describe "problems" do
+    test "a tag on a private function and a tag's bad keys are reported on each compile", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{
+        "lib/pricing.ex" => """
+        defmodule Shop.Pricing do
+          @doc debt: [reason: "v1", untill: ~D[2027-06-30]]
+          def compute(a, b \\\\ 1), do: helper(a, b)
+
+          @doc debt: [reason: "v1"]
+          defp helper(a, b), do: a * b
+        end
+        """,
+        "lib/orders.ex" => "defmodule Shop.Orders do\nend\n"
+      })
+
+      expected = [
+        "debt: the tag of Shop.Pricing.compute/2 (lib/pricing.ex:3) has problems: unknown key :untill",
+        "debt: @doc debt: on the private helper/2 (lib/pricing.ex:5) has no effect: Elixir drops the " <>
+          "docs of private functions. Tag a public function or the module."
+      ]
+
+      assert {0, [problem, private], output} = compile(dir)
+      # Elixir 1.17 knows only the line of the @doc.
+      assert String.replace(problem, "pricing.ex:2)", "pricing.ex:3)") == hd(expected)
+      assert private == List.last(expected)
+      refute output =~ "Shop.Pricing.compute/1"
+
+      assert {0, [^problem, ^private], _} = compile(dir)
+    end
+
+    test "a tag on a private function is reported in files no rule counts too", %{tmp_dir: dir} do
+      private = """
+      defmodule Shop.NAME do
+        @doc debt: [reason: "v1"]
+        defp helper, do: :ok
+        def run, do: helper()
+      end
+      """
+
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, ~s(, elixirc_paths: ["lib", "support"])),
+        ".debt_ceiling.exs" => ~s([exclude: ["lib/legacy/"]]),
+        "support/case.ex" => String.replace(private, "NAME", "Case"),
+        "lib/legacy/old.ex" => String.replace(private, "NAME", "Old"),
+        "lib/orders.ex" => "defmodule Shop.Orders do\nend\n"
+      })
+
+      assert {0, [old, support], _} = compile(dir)
+      assert old =~ "debt: @doc debt: on the private helper/0 (lib/legacy/old.ex:2)"
+      assert support =~ "debt: @doc debt: on the private helper/0 (support/case.ex:2)"
+      assert {0, [^old, ^support], _} = compile(dir)
+    end
+
+    test "a config, a baseline or a tag it cannot use is reported and fails nothing", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{".debt_ceiling.exs" => "[debt_tags: [{Kernel, reason: \"r\"}]]"})
+
+      assert {0, ["debt: debt_tags[0] (Kernel): calls to Kernel are not recorded" <> _], _} =
+               compile(dir, ["--warnings-as-errors"])
+
+      write(dir, %{".debt_ceiling.exs" => "[ruels: []]"})
+      assert {0, ["debt: unknown key :ruels in config" <> _], _} = compile(dir)
+
+      write(dir, %{
+        ".debt_ceiling.exs" => "[]",
+        ".debt_ceiling/debt_calls.txt" => "<<<<<<< HEAD\n=======\n>>>>>>> b\n"
+      })
+
+      assert {0, [line], _} = compile(dir)
+
+      assert line =~
+               "debt: .debt_ceiling/debt_calls.txt has merge conflict markers; run mix debt_c"
+
+      write(dir, %{".debt_ceiling/debt_calls.txt" => "nonsense\n"})
+      assert {0, ["debt: .debt_ceiling/debt_calls.txt: line 1: " <> _], _} = compile(dir)
+    end
+
+    test "files without call records are reported, not counted as zero", %{tmp_dir: dir} do
+      without = String.replace(mix_exs(:shop), "tracers: [DebtCeiling.Tracer]", "")
+      shop(dir, %{"mix.exs" => without})
+
+      assert {0, [line], _} = compile(dir)
+
+      assert line =~
+               "debt: the calls in 2 files are not counted, as they have no current call record"
+
+      assert line =~
+               ": lib/orders.ex, lib/pricing.ex. Run mix compile --force, and check that Debt"
+    end
+  end
+
+  describe "for Mix and editors" do
+    test "returns diagnostics, keeps them for diagnostics/0, and clean/0 removes its files", %{
+      tmp_dir: dir
+    } do
+      shop(dir, %{"lib/orders.ex" => with_new_call()})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+
+      write(dir, %{
+        "check.exs" => """
+        {:ok, returned} = Mix.Task.rerun("compile", ["--return-errors"])
+        [diagnostic] = kept = Mix.Tasks.Compile.DebtCeiling.diagnostics()
+        ^kept = for %{compiler_name: "debt_ceiling"} = d <- returned, do: d
+        IO.puts("at \#{Path.relative_to_cwd(diagnostic.file)}:\#{diagnostic.position}")
+        IO.puts("severity \#{diagnostic.severity}")
+        {:noop, _} = Mix.Task.rerun("compile.debt_ceiling", [])
+
+        [manifest] = Mix.Tasks.Compile.DebtCeiling.manifests()
+        IO.puts("manifest \#{Path.relative_to_cwd(manifest)} \#{File.exists?(manifest)}")
+        true = manifest in Mix.Tasks.Compile.manifests()
+        """
+      })
+
+      assert {output, 0} = mix(dir, ["run", "--no-compile", "--no-start", "check.exs"])
+      assert output =~ "at lib/orders.ex:3\n"
+      assert output =~ "severity warning\n"
+      assert output =~ "manifest _build/dev/debt_ceiling/apps/shop.manifest true\n"
+
+      assert {_, 0} = mix(dir, ["clean"])
+      assert Path.wildcard(Path.join(dir, "_build/dev/debt_ceiling/**/*.*")) == []
+      assert {0, [_, "debt: 1 known" <> _], _} = compile(dir)
+    end
+
+    test "a deleted file's call record goes, and its calls with it", %{tmp_dir: dir} do
+      shop(dir)
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      assert {0, [_], _} = compile(dir)
+      assert length(records(dir)) == 2
+
+      File.rm!(Path.join(dir, "lib/orders.ex"))
+      write(dir, %{"lib/moved.ex" => String.replace(@orders, "Shop.Orders", "Shop.Moved")})
+
+      assert {0, [line], _} = compile(dir)
+      assert line =~ "Its ceiling of 2 holds"
+      assert length(records(dir)) == 2
+    end
+  end
+
+  defp records(dir), do: Path.wildcard(Path.join(dir, "_build/dev/debt_ceiling/calls/*.etf"))
+
+  defp tax_row, do: ["lib/orders.ex", "Shop.Orders.tax/1", "Shop.Pricing.compute/2"]
+end
