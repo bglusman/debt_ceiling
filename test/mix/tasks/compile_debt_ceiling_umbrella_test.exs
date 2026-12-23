@@ -746,26 +746,57 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
   [rules: [debt_calls: [source: DebtCeiling.Sources.DebtTags, policy: :ceiling]]]
   """
 
-  test "missing docs of an app that is not declared are told once, by that app", %{tmp_dir: dir} do
-    files = fn options ->
-      %{
-        ".debt_ceiling.exs" => @rule,
-        "apps/attic/mix.exs" => mix_exs(:attic, @shared),
-        "apps/attic/lib/attic.ex" => String.replace(@attic, "Old.go", "Vault.go"),
-        "apps/vault/mix.exs" => mix_exs(:vault, @last, options),
-        "apps/vault/lib/vault.ex" => "defmodule Vault do\n  def go, do: :ok\nend\n"
-      }
-    end
+  # Vault is compiled after the app that calls it, attic, which does not declare it.
+  defp undeclared(vault) do
+    %{
+      ".debt_ceiling.exs" => @rule,
+      "apps/attic/mix.exs" => mix_exs(:attic, @shared),
+      "apps/attic/lib/attic.ex" => String.replace(@attic, "Old.go", "Vault.go"),
+      "apps/vault/mix.exs" => vault,
+      "apps/vault/lib/vault.ex" => "defmodule Vault do\n  def go, do: :ok\nend\n"
+    }
+  end
 
-    umbrella(dir, files.(", docs: false"))
+  @missing "debt: docs are missing for Vault in vault; debt tags cannot be read. " <>
+             "Compile vault with docs (mix compile --force)"
+
+  test "missing docs of an app that is not declared are told once", %{tmp_dir: dir} do
+    umbrella(dir, undeclared(mix_exs(:vault, @last, ", docs: false")))
     baseline(dir, [{@tag_row, 1}, {@front_row, 1}])
+
+    # Nothing of vault is there yet when attic is checked, so vault says it.
     disabled = "debt: docs are disabled for vault; debt tags cannot be read"
     assert {0, [^disabled, "debt: 1 known call site" <> _], _} = compile(dir)
-    assert {0, [^disabled], _} = compile(dir)
+    assert {0, [@missing], _} = compile(dir)
 
-    # Fixed: vault is compiled after the app that calls it.
-    write(dir, files.(""))
+    # Fixed, which attic sees one compile later.
+    write(dir, undeclared(mix_exs(:vault, @last)))
+    assert {0, [@missing], _} = compile(dir)
     assert {0, [], _} = compile(dir)
+  end
+
+  test "missing docs of an app that is not declared are told in a compile of the calling app only",
+       %{tmp_dir: dir} do
+    umbrella(dir, undeclared(mix_exs(:vault, @last, ", docs: false")))
+    assert {0, _, _} = compile(dir)
+
+    attic = Path.join(dir, "apps/attic")
+    assert {0, [@missing], _} = compile(attic, ["--warnings-as-errors"])
+  end
+
+  test "missing docs of an app that is not declared are told when it no longer has the compiler",
+       %{
+         tmp_dir: dir
+       } do
+    vault = mix_exs(:vault, @last, ", docs: false")
+    umbrella(dir, undeclared(vault))
+    assert {0, _, _} = compile(dir)
+
+    write(dir, undeclared(String.replace(vault, " ++ [:debt_ceiling]", "")))
+
+    for from <- [dir, dir, Path.join(dir, "apps/attic")] do
+      assert {0, [@missing | _], _} = compile(from, ["--warnings-as-errors"])
+    end
   end
 
   test "a call into an app that the calling app does not declare is found", %{tmp_dir: dir} do

@@ -315,7 +315,24 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
       assert {0, ["debt: Shop.Pricing.compute/2 is tagged as debt (slow)" <> _], _} = compile(dir)
       baseline(dir, [{[".debt_ceiling.exs", "(tag)", "Shop.Pricing.compute/2"], 1}])
-      assert {0, ["debt: Shop.Orders.total/1 now calls Shop.Pricing" <> _], _} = compile(dir)
+
+      assert {0, [@no_docs, "debt: Shop.Orders.total/1 now calls Shop.Pricing" <> _], _} =
+               compile(dir)
+    end
+
+    # Calls are judged by a committed baseline without a rule too, so a strict one may have been missed.
+    test "is told also when there is only a baseline", %{tmp_dir: dir} do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", docs: false"),
+        "lib/pricing.ex" => strict(@pricing)
+      })
+
+      baseline(dir, [{@tag_row, 1}])
+
+      for config <- ["[]", "[warnings: :compiler]"] do
+        write(dir, %{".debt_ceiling.exs" => config})
+        assert {0, [@no_docs], _} = compile(dir, ["--warnings-as-errors"])
+      end
     end
 
     test "is told the modules when only some have none", %{tmp_dir: dir} do

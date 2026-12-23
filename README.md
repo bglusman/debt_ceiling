@@ -343,7 +343,8 @@ These are warnings; a compile still succeeds. With `mix compile --warnings-as-er
 has `strict: true`, or whatever its tag if the config sets `warnings: :compiler`.
 `mix test --warnings-as-errors` does not pass the switch to the compiler, so set the option for the test
 environment if you want that. The tags of code compiled with `docs: false` cannot be read (the config's
-still work); when a rule counts debt tags, the compiler says so.
+still work). The compiler says so, but a new call of such code does not fail it, even if its tag is strict
+and warnings are errors: `mix debt_ceiling` fails the rule instead.
 
 In an umbrella a ceiling is one total over all apps, so a new call may stay undecided, and fail nothing,
 until a later app is compiled: compile from the umbrella's root to have every call decided. From an app's

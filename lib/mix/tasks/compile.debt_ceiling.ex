@@ -47,7 +47,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   switch to compilers other than Elixir's; set the option in `elixirc_options` for that.
 
   The tags of code compiled without docs (`docs: false` in `elixirc_options`) cannot be read; those in the
-  config still work. When a rule counts debt tags, each compile says so in one line for each such app.
+  config still work. With a rule that counts debt tags, or a baseline of them, each compile says so in one
+  line for each such app. New calls of such code fail nothing, even if its tag is strict and warnings are
+  errors: `mix debt_ceiling` fails the rule instead.
 
   ## In an umbrella
 
@@ -79,7 +81,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   @recursive true
 
   # What a run's result has for the manifest.
-  @kept [:files, :missing, :undecided]
+  @kept [:files, :missing, :undecided, :no_docs]
 
   @impl Mix.Task.Compiler
   def run(args) do

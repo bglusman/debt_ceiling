@@ -24,7 +24,8 @@ defmodule DebtCeiling.Compiler.Check do
           compiled?: boolean(),
           files: %{String.t() => Manifest.file()},
           missing: %{String.t() => integer() | nil},
-          undecided: %{[String.t()] => {boolean(), Tag.t() | nil}}
+          undecided: %{[String.t()] => {boolean(), Tag.t() | nil}},
+          no_docs: [String.t()]
         }
 
   # The debt rule's source, by name: a config without such a rule gets the default name.
@@ -37,8 +38,8 @@ defmodule DebtCeiling.Compiler.Check do
 
   @doc false
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
-  # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing` and
-  # `undecided` what the manifest keeps.
+  # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing`,
+  # `undecided` and `no_docs` what the manifest keeps.
   @spec run(App.t(), Config.t(), Manifest.t(), boolean()) :: result()
   def run(%App{} = app, %Config{} = config, %Manifest{} = manifest, warnings_as_errors?) do
     {rule, tier} = rule(config)
@@ -73,7 +74,8 @@ defmodule DebtCeiling.Compiler.Check do
       compiled?: compiled != MapSet.new(),
       files: manifest_files(app, all_records, manifest, compiled),
       missing: for({file, :missing} <- all_stale, into: %{}, do: {file, mtime(app, file)}),
-      undecided: %{}
+      undecided: %{},
+      no_docs: []
     }
 
     calling = Map.values(records) ++ Map.values(context.pending.records)
@@ -81,14 +83,17 @@ defmodule DebtCeiling.Compiler.Check do
     case AppTags.read_all(app, config.debt_tags, calling) do
       {:ok, tags, late, no_docs, tag_messages} ->
         judged = context |> Map.put(:late, late) |> judge(tags)
+        no_docs = no_docs(no_docs, context)
 
         messages =
           unrecorded(stale) ++
             dropped(stale, records) ++
-            no_docs(no_docs, context) ++
+            Enum.map(no_docs, &elem(&1, 1)) ++
             tag_messages ++ private_tags(result.files) ++ judged.messages
 
-        Map.merge(result, %{judged | messages: messages})
+        result
+        |> Map.merge(%{judged | messages: messages})
+        |> Map.put(:no_docs, Enum.map(no_docs, &elem(&1, 0)))
 
       {:error, messages} ->
         %{result | messages: messages}
@@ -157,24 +162,23 @@ defmodule DebtCeiling.Compiler.Check do
     end
   end
 
-  # Missing docs hide tags, and `mix debt_ceiling` refuses to count without them. Here that is only said,
-  # and only when a rule counts the tags: the compiler warns of what it can see. Each app of an umbrella
-  # says it of itself; one without this compiler has it said by the apps that call it.
-  defp no_docs(_no_docs, %{named: %{tier: nil}}), do: []
+  # Missing docs hide tags, and `mix debt_ceiling` refuses to count without them. Here that is only said:
+  # the compiler warns of what it can see. It is not said when nothing counts the tags. In an umbrella the
+  # first check of a `mix` that needs an app's docs says it, and the later ones do not repeat it.
+  defp no_docs(no_docs, %{app: app, rule: rule, named: %{tier: tier}, pending: pending}) do
+    if tier == nil and Baseline.read(app.root, rule.name) == :missing do
+      []
+    else
+      told =
+        for {_path, manifest} <- pending.manifests,
+            Manifest.this_vm?(manifest),
+            name <- manifest.no_docs,
+            do: name
 
-  defp no_docs(no_docs, %{app: app, pending: pending}) do
-    undeclared = App.undeclared(app)
-
-    for {name, message} <- no_docs,
-        name == to_string(app.name) or not speaks?(name, app, pending, name in undeclared),
-        do: %{message | severity: :warning}
-  end
-
-  # Whether another app's own check has run in this `mix`, or for an undeclared app may still.
-  defp speaks?(name, app, %{manifests: manifests}, undeclared?) do
-    path = Path.join(Path.dirname(app.manifest), name <> Path.extname(app.manifest))
-    manifest = manifests[path]
-    manifest != nil and (undeclared? or Manifest.this_vm?(manifest))
+      for {name, message} <- no_docs,
+          name not in told,
+          do: {name, %{message | severity: :warning}}
+    end
   end
 
   # The new calls that the umbrella's other apps left undecided in this run of Mix: their keys, their tags
