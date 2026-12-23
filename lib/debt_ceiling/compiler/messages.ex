@@ -17,15 +17,20 @@ defmodule DebtCeiling.Compiler.Messages do
   @spec new_call(NewCalls.new(), rule(), boolean()) :: Message.t()
   def new_call(%{tag: tag, sites: [site | _] = sites} = new, rule, fails?) do
     text =
-      "debt: #{Join.caller_name(site.caller)} now calls #{Join.callee_name(tag.target)} " <>
+      "debt: #{Join.caller_name(site.caller)} now calls #{Join.callee_name(tag.target)}#{written_at(site)} " <>
         "(#{why(tag)}).\n  #{instead(tag)}#{effect(new, rule)}"
 
     %Message{
       text: text,
       severity: if(fails?, do: :error, else: :warning),
-      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
+
+  # A call a template or other generated code makes is written in a file that is not the caller's.
+  defp written_at(%{at: {file, line}}), do: " at #{file}:#{line}"
+  defp written_at(_site), do: ""
 
   defp why(tag), do: reason(tag) <> if(tag.until, do: ", due #{tag.until}", else: "")
 
@@ -38,10 +43,10 @@ defmodule DebtCeiling.Compiler.Messages do
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
       {:rises, total} ->
-        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} (the tag counts as one)#{refused(rule)}#{assumed(new)}"
 
       {:rises_at_least, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} or more (the tag counts as one)#{refused(rule)}#{assumed(new)}"
 
       :holds ->
         "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}." <>
@@ -85,7 +90,8 @@ defmodule DebtCeiling.Compiler.Messages do
       text:
         "debt: #{Join.callee_name(tag.target)} is tagged as debt (#{why(tag)}) and has no ceiling " <>
           "yet: #{count(sites, "call site")} in #{app}.\n  #{how}",
-      places: Enum.map(Enum.take(sites, 1), &(&1.at || {&1.file, &1.line}))
+      places: Enum.map(Enum.take(sites, 1), &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
 
@@ -102,7 +108,7 @@ defmodule DebtCeiling.Compiler.Messages do
           "#{length(sites)} calls of #{callee} in #{file}"
 
         match?([_], sites) ->
-          "#{Join.caller_name(caller)} calls #{callee}"
+          "#{Join.caller_name(caller)} calls #{callee}#{written_at(hd(sites))}"
 
         true ->
           "#{Join.caller_name(caller)} calls #{callee} (#{length(sites)} times)"
@@ -111,8 +117,9 @@ defmodule DebtCeiling.Compiler.Messages do
     %Message{
       text:
         "debt: #{calls}, overdue since #{tag.until} (#{count(days, "day")}): " <>
-          Words.reason(tag.reason),
-      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+          Words.reason(tag.reason) <> Words.use_instead(tag.instead),
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line})),
+      reported?: true
     }
   end
 
@@ -133,7 +140,7 @@ defmodule DebtCeiling.Compiler.Messages do
     {verb, whose} = if count == 1, do: {"fails", "its tag is"}, else: {"fail", "their tags are"}
 
     "debt: #{count(count, "new call")} of tagged code #{verb} this compile: warnings are errors, " <>
-      "and #{whose} strict or .debt_ceiling.exs sets warnings: :compiler" <>
+      "and #{whose} strict (its own strict: true, or strict: true in .debt_ceiling.exs)" <>
       if(umbrella?,
         do:
           "\n  If an app compiled later has just lost calls, run mix compile --no-warnings-as-errors once.",

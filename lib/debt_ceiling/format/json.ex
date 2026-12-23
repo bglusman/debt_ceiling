@@ -14,22 +14,32 @@ defmodule DebtCeiling.Format.JSON do
   entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
   against the base branch, otherwise the committed row.
 
+  `lifecycle` lists rule names as `new_rules`, `removed_rules`, `changed_rules` and `missing_base_baselines`,
+  and `changed_settings`: the top-level `"strict"`, `"deadlines"` and `"debt_tags"` that differ from the base
+  side's, which also puts the rules on debt tags in `changed_rules`.
+
   `today` is the date the run took for today. `overdue` is the report's (see `DebtCeiling.Report`): each
   entry is `{"tag", "tag_file", "tag_line", "until", "days", "reason", "call_sites", "files", "on_due"}`,
   with every file. It is empty, too, when the calls were not counted: no rule on `:debt_tags` ran, or that
   rule has an `error`.
 
-  In the findings of a rule on `:debt_tags`, a call of an overdue tag (kind `"debt_call"`) has
-  `"overdue": true` in its `data`. The tag's own finding (kind `"debt_tag"`) has there, while it is called,
-  `overdue` with `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` says
-  where `on_due` is from: `"tag"` (the tag's own), `"deadlines"` (the config's `deadlines:`) or `"default"`
-  (neither says, so it is `"warn"`), and `invalid_deadline` with `{"problems", "on_due"}` when the
-  tag has problems that may hide a deadline.
+  In the findings of a rule on `:debt_tags`, `data.overdue` is a boolean on both kinds: a call of an overdue
+  tag (kind `"debt_call"`) has `true`. The tag's own finding (kind `"debt_tag"`) has what the tag says,
+  `reason`, `instead` and `until`, and `overdue` is `true` while it is called after its date; then `deadline` is
+  `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` says where `on_due` is from: `"tag"`
+  (the tag's own), `"deadlines"` (the config's `deadlines:`) or `"default"` (neither says, so it is
+  `"warn"`). `invalid_deadline` is `{"problems", "on_due"}` when the tag has problems that may hide a
+  deadline.
+
+  Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_fall"`,
+  `"no_baseline"`, `"overdue"`, `"error"` and `"violation"` (see `DebtCeiling.Outcome`); it is empty for a
+  rule that passes. Each finding has `"violation"`, true where a signal source judged it over its limit.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
-  `{"group", "total", "baseline_total", "base_total", "status"}`: `baseline_total` is null when the
-  committed baseline lacks the group, `base_total` is null when the base side's groups are unknown and
-  `"missing"` when the base side lacks the group, and `status` is `"pass"`, `"rose"`, `"new"` or
+  `{"group", "total", "baseline_total", "base_total", "base", "status"}`: `baseline_total` is null when the
+  committed baseline lacks the group, `base_total` is a number or null, never a word, and `base` says why
+  it is null: `"known"` (it is a number), `"missing"` (the base side lacks the group) or `"unknown"` (no base,
+  or one whose groups are unknown), and `status` is `"pass"`, `"rose"`, `"new"` or
   `"gone"` (it has no findings left; the rule's `notes` say what that means).
   """
 
@@ -66,6 +76,7 @@ defmodule DebtCeiling.Format.JSON do
       "until" => Date.to_iso8601(entry.until),
       "days" => entry.days,
       "reason" => text(entry.reason),
+      "instead" => text(entry.instead),
       "call_sites" => entry.call_sites,
       "files" => Enum.map(entry.files, &text/1),
       "on_due" => to_string(entry.on_due)
@@ -73,9 +84,12 @@ defmodule DebtCeiling.Format.JSON do
   end
 
   defp lifecycle(lifecycle) do
-    Map.new([:new_rules, :removed_rules, :changed_rules, :missing_base_baselines], fn key ->
-      {to_string(key), lifecycle |> Map.get(key, []) |> Enum.map(&to_string/1)}
-    end)
+    Map.new(
+      [:new_rules, :removed_rules, :changed_rules, :missing_base_baselines, :changed_settings],
+      fn key ->
+        {to_string(key), lifecycle |> Map.get(key, []) |> Enum.map(&to_string/1)}
+      end
+    )
   end
 
   defp base(nil), do: nil
@@ -106,6 +120,7 @@ defmodule DebtCeiling.Format.JSON do
       "violation" => o.violation,
       "error" => text(o.error),
       "notes" => Enum.map(o.notes, &text/1),
+      "reasons" => Enum.map(o.reasons, &to_string/1),
       "findings" => findings(o)
     }
   end
@@ -115,7 +130,8 @@ defmodule DebtCeiling.Format.JSON do
       "group" => text(g.group),
       "total" => g.total,
       "baseline_total" => g.baseline_total,
-      "base_total" => if(g.base_total == :missing, do: "missing", else: g.base_total),
+      "base_total" => g.base_total,
+      "base" => to_string(g.base),
       "status" => to_string(g.status)
     }
   end
@@ -151,6 +167,7 @@ defmodule DebtCeiling.Format.JSON do
       "scope" => scope(f.scope),
       "message" => text(f.message),
       "fingerprint" => f.fingerprint,
+      "violation" => f.violation,
       "data" => json_value(f.data),
       "state" => state
     }
@@ -164,7 +181,8 @@ defmodule DebtCeiling.Format.JSON do
 
   defp scope(nil), do: nil
   defp scope({module, :body}), do: "#{inspect(module)} (body)"
-  defp scope({module, fun, arity}), do: "#{inspect(module)}.#{fun}/#{arity}"
+  defp scope({module, fun, arity}), do: Exception.format_mfa(module, fun, arity)
+  defp scope({module, fun}), do: "#{inspect(module)}.#{fun}"
 
   defp json_value(nil), do: nil
   defp json_value(value) when is_boolean(value) or is_number(value), do: value

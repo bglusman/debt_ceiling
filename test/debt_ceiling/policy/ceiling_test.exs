@@ -77,11 +77,13 @@ defmodule DebtCeiling.Policy.CeilingTest do
     assert out.status == :fail
     assert out.base_total == 3
     assert out.notes == ["rose from 3 to 5 against the base branch"]
+    assert out.reasons == [:rise]
   end
 
   test "a count equal to the base total passes" do
     out = Ceiling.evaluate(rule(), findings(%{"a" => 3}), baseline(%{"a" => 3}), 3)
     assert out.status == :pass
+    assert out.reasons == []
     assert out.notes == []
   end
 
@@ -197,14 +199,24 @@ defmodule DebtCeiling.Policy.CeilingTest do
         rows: Map.new(counts, fn {{file, group}, n} -> {[file, group], n} end)
       }
 
-    defp group(name, total, baseline_total, base_total, status),
-      do: %{
+    # `base_total` as the base side says it: a number, `:missing` (it lacks the group) or nil (unknown).
+    defp group(name, total, baseline_total, base_total, status) do
+      {base_total, base} =
+        case base_total do
+          :missing -> {nil, :missing}
+          nil -> {nil, :unknown}
+          total -> {total, :known}
+        end
+
+      %{
         group: name,
         total: total,
         baseline_total: baseline_total,
         base_total: base_total,
+        base: base,
         status: status
       }
+    end
 
     test "a group's rise fails while the rule's total is unchanged (a call moved between groups)" do
       committed = rows(%{{"a", "A"} => 2, {"a", "B"} => 1})

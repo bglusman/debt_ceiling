@@ -12,6 +12,13 @@ defmodule DebtCeiling.Policy.Ceiling do
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier
 
+  @no_baseline_yet "no baseline yet"
+
+  @doc false
+  # The note of a rule with no committed baseline; a run that writes one or fails for it drops the note.
+  @spec no_baseline_yet() :: String.t()
+  def no_baseline_yet, do: @no_baseline_yet
+
   @typedoc """
   A rule's baseline: the count of each key (`[file]` by default, or a composite key's columns), as
   read from `.debt_ceiling/<rule>.txt`. The total is the sum of the rows.
@@ -98,12 +105,13 @@ defmodule DebtCeiling.Policy.Ceiling do
       base_total: base_total,
       rose: if(base_violation? and base_rose != nil, do: base_rose, else: committed_rose),
       violation: committed_violation? or base_violation?,
+      reasons: if(committed_violation? or base_violation?, do: [:rise], else: []),
       findings: findings,
       notes: committed_notes ++ base_notes
     }
   end
 
-  defp judge_committed(:missing, _counted, _total), do: {nil, [], ["no baseline yet"], false}
+  defp judge_committed(:missing, _counted, _total), do: {nil, [], [@no_baseline_yet], false}
 
   defp judge_committed(%Baseline{} = committed, counted, total) do
     committed_total = Baseline.total(committed)
@@ -183,19 +191,17 @@ defmodule DebtCeiling.Policy.Ceiling do
       |> Enum.map(&judge_group(&1, counted_groups, committed_groups, base_groups))
 
     committed_notes =
-      if committed == :missing,
-        do: ["no baseline yet"],
-        else:
-          for(
-            {g, _rose, true, _} <- judged,
-            do:
-              "#{g.group} rose from #{g.baseline_total} to #{g.total} against the committed baseline"
-          )
+      for {g, _rose, true, _} <- judged,
+          committed != :missing,
+          do:
+            "#{g.group} rose from #{g.baseline_total} to #{g.total} against the committed baseline"
 
     base_notes =
       for {g, _rose, _, base_rose?} <- judged,
           note = group_base_note(g, base_rose?, is_map(base_groups)),
           do: note
+
+    no_baseline = if committed == :missing, do: [@no_baseline_yet], else: []
 
     gone_notes = for {%{status: :gone} = g, _, _, _} <- judged, do: gone_note(g, rule.source)
 
@@ -212,9 +218,11 @@ defmodule DebtCeiling.Policy.Ceiling do
       base_total: base_total,
       rose: judged |> Enum.flat_map(&elem(&1, 1)) |> Enum.sort(),
       violation: violation?,
+      reasons: if(violation?, do: [:rise], else: []),
       findings: findings,
       groups: Enum.map(judged, &elem(&1, 0)),
-      notes: committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes
+      notes: no_baseline ++ committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes,
+      group_notes: committed_notes ++ base_notes
     }
   end
 
@@ -266,11 +274,19 @@ defmodule DebtCeiling.Policy.Ceiling do
         true -> []
       end
 
+    {base_total, base} =
+      case base_total do
+        total when is_integer(total) -> {total, :known}
+        :missing -> {nil, :missing}
+        nil -> {nil, :unknown}
+      end
+
     group = %{
       group: name,
       total: total,
       baseline_total: baseline_total,
       base_total: base_total,
+      base: base,
       status: status
     }
 
@@ -281,7 +297,7 @@ defmodule DebtCeiling.Policy.Ceiling do
     do: "#{g.group} rose from #{g.base_total} to #{g.total} against the base branch"
 
   # A group the base rows lack; a rule the base side lacks has its own note.
-  defp group_base_note(%{base_total: :missing, total: total} = g, false, true) when total > 0,
+  defp group_base_note(%{base: :missing, total: total} = g, false, true) when total > 0,
     do: "new #{g.group}: #{total}"
 
   defp group_base_note(_g, false, _base_rows?), do: nil
@@ -295,8 +311,9 @@ defmodule DebtCeiling.Policy.Ceiling do
   # A group that vanished may be debt paid off or debt that is no longer looked for. A debt tag's own row
   # keeps its group as long as the tag is there, so for that source it is the latter, unless the tag is
   # in a dependency's code: that one has a row only while it is called.
-  defp gone_note(%{group: name, base_total: base} = g, source) do
-    side = if base == nil, do: "baseline #{g.baseline_total}", else: "base #{base}"
+  defp gone_note(%{group: name} = g, source) do
+    side =
+      if g.base == :known, do: "base #{g.base_total}", else: "baseline #{g.baseline_total}"
 
     why =
       if source == DebtCeiling.Sources.DebtTags,

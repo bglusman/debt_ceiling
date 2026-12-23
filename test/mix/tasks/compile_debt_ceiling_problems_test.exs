@@ -19,7 +19,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       assert {0, [^warning], _} = compile(dir, ["--no-deps-check", "--no-start"])
     end
 
-    test "any new call fails it with warnings: :compiler and the elixirc option", %{tmp_dir: dir} do
+    test "any new call fails it with strict: true and the elixirc option", %{tmp_dir: dir} do
       shop(dir, %{
         "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),
         "lib/orders.ex" => with_new_call()
@@ -29,12 +29,24 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
 
       assert {0, ["debt: Shop.Orders.tax/1 now calls" <> _ | _], _} = compile(dir)
 
-      write(dir, %{".debt_ceiling.exs" => "[warnings: :compiler]"})
+      write(dir, %{".debt_ceiling.exs" => "[strict: true]"})
       assert {1, _, _} = compile(dir)
       assert {0, _, _} = compile(dir, ["--no-warnings-as-errors"])
 
       baseline(dir, [{@tag_row, 1}, {@total_row, 1}, {tax_row(), 1}])
       assert {0, [], _} = compile(dir)
+    end
+
+    test "a tag's own strict: false wins over the config's strict: true", %{tmp_dir: dir} do
+      shop(dir, %{
+        "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),
+        ".debt_ceiling.exs" => "[strict: true]",
+        "lib/pricing.ex" => String.replace(@pricing, "debt: [", "debt: [strict: false, "),
+        "lib/orders.ex" => with_new_call()
+      })
+
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      assert {0, ["debt: Shop.Orders.tax/1 now calls" <> _ | _], _} = compile(dir)
     end
   end
 
@@ -141,7 +153,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
 
       baseline(dir, [{@tag_row, 1}])
 
-      for config <- ["[]", "[warnings: :compiler]"] do
+      for config <- ["[]", "[strict: true]"] do
         write(dir, %{".debt_ceiling.exs" => config})
         assert {0, [@no_docs], _} = compile(dir, ["--warnings-as-errors"])
       end
@@ -188,7 +200,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       })
 
       expected = [
-        "debt: the tag of Shop.Pricing.compute/2 (lib/pricing.ex:3) has problems: unknown key :untill",
+        "debt: the tag of Shop.Pricing.compute/2 (lib/pricing.ex:3) has problems: unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline",
         "debt: @doc debt: on the private helper/2 (lib/pricing.ex:5) has no effect: Elixir drops the " <>
           "docs of private functions. Tag a public function or the module."
       ]

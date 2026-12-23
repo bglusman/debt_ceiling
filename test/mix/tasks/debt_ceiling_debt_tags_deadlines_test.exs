@@ -32,7 +32,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
         assert String.trim_trailing(report(output), "\n") <> "\n" == """
                Overdue debt
-                 #{@compute} was due 2999-06-30 (12 days ago): pricing v1. 2 call sites in lib/orders.ex.
+                 #{@compute} was due 2999-06-30 (12 days ago): pricing v1. 2 call sites in lib/orders.ex. Use Shop.Pricing.quote/2.
 
                ok debt_calls: 4 (baseline 4)
                """
@@ -59,7 +59,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
       refute output =~ "Ask."
       refute output =~ "note: #{@round}"
-      assert output =~ " in lib/orders.ex. Fails the run.\n"
+      assert output =~ " in lib/orders.ex. Fails the run. Use Shop.Pricing.quote/2.\n"
       assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 4)"
       assert {1, _} = debt(dir, ["--check"])
 
@@ -140,12 +140,24 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
       # The findings are marked as well.
       marked =
-        for %{"data" => %{"overdue" => overdue}} = finding <- rule["findings"],
-            do: {finding["kind"], is_map(overdue) and Map.take(overdue, ["until", "set_in"])}
+        for %{"data" => data} = finding <- rule["findings"],
+            do:
+              {finding["kind"], data["overdue"],
+               data["deadline"] && Map.take(data["deadline"], ["until", "set_in"])}
 
       due = %{"until" => "2020-01-31", "set_in" => "tag"}
-      calls = List.duplicate({"debt_call", false}, 3)
-      assert Enum.sort(marked) == calls ++ List.duplicate({"debt_tag", due}, 2)
+      calls = List.duplicate({"debt_call", true, nil}, 3)
+      # The third tag, `round/1`, has no calls.
+      assert Enum.sort(marked) ==
+               calls ++ [{"debt_tag", false, nil} | List.duplicate({"debt_tag", true, due}, 2)]
+
+      # What the tag says is in its finding too.
+      assert [%{"reason" => "v2", "until" => "2020-01-31", "instead" => nil}] =
+               for(
+                 %{"kind" => "debt_tag", "data" => %{"reason" => "v2"} = data} <-
+                   rule["findings"],
+                 do: data
+               )
     end
 
     test "a date that cannot be read is no pass, and fails with on_due: :fail", %{tmp_dir: dir} do
@@ -174,10 +186,11 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
       for {tag, status, problems} <- [
             {~s(untill: "2020-01-31", on_due: :fail), 1,
-             "unknown key :untill; on_due needs an until; with on_due: :fail, mix debt_ceiling fails"},
+             "unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline; on_due needs an until; with on_due: :fail, mix debt_ceiling fails"},
             {"on_due: :fail", 1,
              "on_due needs an until; with on_due: :fail, mix debt_ceiling fails until they are fixed"},
-            {"until: ~D[2020-01-31], ondue: :fail", 0, "unknown key :ondue"}
+            {"until: ~D[2020-01-31], ondue: :fail", 0,
+             "unknown key :ondue (known: reason, instead, until, strict, on_due); it may hide a deadline"}
           ] do
         write(dir, %{"lib/pricing.ex" => due(tag)})
         assert {^status, output} = debt(dir)

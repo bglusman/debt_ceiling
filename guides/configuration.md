@@ -78,12 +78,10 @@ project has). Commit the file. From then on the count may fall, never rise.
 | `debt_tags:` | `[]`                                            | Tags for code the project cannot edit (see [Debt tags](debt-tags.md)).                                                                                                        |
 | `deadlines:` | `[on_due: :warn]`                               | `[on_due: :fail]` fails the run for overdue debt tags (see [Deadlines](debt-tags.md#deadlines)).                                                                              |
 
-The old key `warnings:` is gone: it is an unknown-key error that names `strict:`.
-
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
 same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories are
 skipped when a directory is walked. With `paths: ["."]`, the root's `deps/` and `_build/` are skipped too.
-A bad value, such as `exclude: nil`, is a config error, never a crash. An unknown key, in the config or in
+A bad value is a config error, never a crash. An unknown key, in the config or in
 a rule, is an error naming the known ones, and so is a key given twice.
 
 A path you name in `paths:` (top-level or a rule's) that does not exist is an error of the rule (see

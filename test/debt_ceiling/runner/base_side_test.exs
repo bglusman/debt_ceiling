@@ -38,7 +38,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                new_rules: [:fresh],
                removed_rules: [:removed],
                changed_rules: [:changed],
-               missing_base_baselines: []
+               missing_base_baselines: [],
+               changed_settings: []
              }
 
       assert %Outcome{status: :pass, base_total: nil, notes: ["new rule: 4"]} =
@@ -170,7 +171,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                new_rules: [:debt],
                removed_rules: [],
                changed_rules: [],
-               missing_base_baselines: []
+               missing_base_baselines: [],
+               changed_settings: []
              }
 
       assert [note] = report.notes
@@ -204,7 +206,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                new_rules: [],
                removed_rules: [],
                changed_rules: [],
-               missing_base_baselines: []
+               missing_base_baselines: [],
+               changed_settings: []
              }
 
       assert %Outcome{status: :fail, base_total: 1, total: 5, notes: notes} =
@@ -433,7 +436,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                new_rules: [],
                removed_rules: [],
                changed_rules: [],
-               missing_base_baselines: []
+               missing_base_baselines: [],
+               changed_settings: []
              }
 
       assert report.notes == []

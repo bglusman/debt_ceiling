@@ -52,6 +52,14 @@ defmodule DebtCeiling.FindingTest do
     assert {a.fingerprint, b.fingerprint} == {a3.fingerprint, b3.fingerprint}
   end
 
+  test "a {module, function} scope (no arity) takes part in the fingerprint" do
+    [a] = Finding.assign_fingerprints([finding(scope: {Foo, :bar})])
+    [b] = Finding.assign_fingerprints([finding(scope: {Foo, :baz})])
+    [c] = Finding.assign_fingerprints([finding(scope: {Foo, :bar})])
+    refute a.fingerprint == b.fingerprint
+    assert a.fingerprint == c.fingerprint
+  end
+
   test "fingerprint is lowercase hex SHA-256" do
     [f] = Finding.assign_fingerprints([finding()])
     assert f.fingerprint =~ ~r/\A[0-9a-f]{64}\z/

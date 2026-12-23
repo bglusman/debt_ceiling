@@ -28,7 +28,7 @@ defmodule DebtCeiling.CLI do
   @spec prepare_project((String.t(), [String.t()] -> term()), String.t()) :: :ok
   def prepare_project(run_task \\ &Mix.Task.run/2, root \\ root()) do
     run_task.("loadpaths", [])
-    if own_sources?(root), do: run_task.("compile", ["--no-warnings-as-errors"])
+    if own_sources?(root), do: run_task.("compile", ["--no-warnings-as-errors", "--debt-quiet"])
     :ok
   end
 
@@ -123,7 +123,9 @@ defmodule DebtCeiling.CLI do
     Enum.all?(parts, &is_atom/1) and Config.builtin_source?(Module.concat(parts))
   end
 
-  defp builtin_source?(value), do: Config.builtin_source?(value)
+  # A plain atom that is no built-in source is a typo, which the config's error names: nothing to compile.
+  defp builtin_source?(value),
+    do: is_atom(value) and not String.starts_with?(Atom.to_string(value), "Elixir.")
 
   @doc "Parses `args` against `switches` (strict); a stray argument is an error."
   @spec parse!([String.t()], keyword()) :: {keyword(), []}
@@ -145,8 +147,7 @@ defmodule DebtCeiling.CLI do
         {opts, positional}
 
       {_opts, _args, invalid} ->
-        names = Enum.map_join(invalid, ", ", fn {name, _} -> name end)
-        fail!("invalid switch #{names}; #{valid_switches(switches)}")
+        fail!(invalid_switches(invalid, switches))
     end
   end
 
@@ -173,10 +174,10 @@ defmodule DebtCeiling.CLI do
 
       unknown ->
         fail!(
-          "unknown rule #{Enum.map_join(unknown, ", ", &":#{&1}")}; configured rules: " <>
+          "unknown rule #{Enum.join(unknown, ", ")}; configured rules: " <>
             if(known == %{},
               do: "(none)",
-              else: known |> Map.keys() |> Enum.sort() |> Enum.map_join(", ", &":#{&1}")
+              else: known |> Map.keys() |> Enum.sort() |> Enum.join(", ")
             )
         )
     end
@@ -290,6 +291,32 @@ defmodule DebtCeiling.CLI do
   def fail!(message) do
     Mix.shell().error(message)
     exit({:shutdown, 1})
+  end
+
+  # A switch of the task that has no value, or one it cannot take, is not the same as one it has not got.
+  defp invalid_switches(invalid, switches) do
+    known = Map.new(switches, fn {name, type} -> {to_string(name), type} end)
+
+    problems =
+      for {name, value} <- invalid do
+        key = name |> String.trim_leading("-") |> String.replace("-", "_")
+
+        case Map.fetch(known, key) do
+          {:ok, type} when type in [:boolean, :count] ->
+            "#{name} takes no value, got: #{inspect(value)}"
+
+          {:ok, _type} when is_nil(value) ->
+            "#{name} needs a value"
+
+          {:ok, _type} ->
+            "#{name} cannot take #{inspect(value)}"
+
+          :error ->
+            "unknown switch #{name}"
+        end
+      end
+
+    Enum.join(problems, "; ") <> "; #{valid_switches(switches)}"
   end
 
   defp valid_switches(switches),

@@ -37,8 +37,9 @@ defmodule DebtCeiling.Deadlines do
   def on_due(%Tag{on_due: on_due}, _config), do: on_due
 
   @doc false
-  # The `data` of the finding of a tag that has calls: `overdue:` when its deadline is missed, and
-  # `invalid_deadline:` when it has `problems/1`.
+  # The deadline part of the `data` of a tag's finding: `overdue` (a boolean) and, when it is true,
+  # `deadline` with what is known of it; `invalid_deadline:` when the tag has `problems/1`. Tags without
+  # calls are not overdue: only calls miss a deadline.
   @spec tag_data(Tag.t(), Config.t(), Date.t()) :: map()
   def tag_data(tag, config, today) do
     on_due = on_due(tag, config)
@@ -46,7 +47,8 @@ defmodule DebtCeiling.Deadlines do
     overdue =
       if days = days_overdue(tag, today) do
         %{
-          overdue: %{
+          overdue: true,
+          deadline: %{
             until: tag.until,
             days: days,
             reason: tag.reason,
@@ -55,7 +57,7 @@ defmodule DebtCeiling.Deadlines do
           }
         }
       else
-        %{}
+        %{overdue: false}
       end
 
     case problems(tag) do
@@ -76,7 +78,7 @@ defmodule DebtCeiling.Deadlines do
   @doc false
   # The `data` of the finding of a call.
   @spec call_data(Tag.t(), Date.t()) :: map()
-  def call_data(tag, today), do: if(days_overdue(tag, today), do: %{overdue: true}, else: %{})
+  def call_data(tag, today), do: %{overdue: days_overdue(tag, today) != nil}
 
   @doc false
   # The overdue tags in the findings of each debt rule, those that fail the run first, then the oldest. A
@@ -100,6 +102,7 @@ defmodule DebtCeiling.Deadlines do
       overdue
       |> Map.delete(:set_in)
       |> Map.merge(%{
+        instead: tag.data[:instead],
         tag: name,
         tag_file: tag.file,
         tag_line: tag.line,
@@ -112,8 +115,9 @@ defmodule DebtCeiling.Deadlines do
 
   # Only tags that have calls are marked.
   defp overdue_tags(findings) do
-    for %{kind: :debt_tag, data: %{overdue: overdue}, key: [_, _, name]} = tag <- findings,
-        do: {name, {tag, overdue}}
+    for %{kind: :debt_tag, data: %{overdue: true, deadline: deadline}, key: [_, _, name]} = tag <-
+          findings,
+        do: {name, {tag, deadline}}
   end
 
   @doc false
@@ -137,7 +141,14 @@ defmodule DebtCeiling.Deadlines do
       end
 
     notes = late |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&late_note/1)
-    %{outcome | status: Tier.worst(outcome.status, status), notes: outcome.notes ++ notes}
+
+    judged = %{
+      outcome
+      | status: Tier.worst(outcome.status, status),
+        notes: outcome.notes ++ notes
+    }
+
+    if late != [] or invalid != [], do: Outcome.add_reason(judged, :overdue), else: judged
   end
 
   defp late_note({name, {tag, overdue}}) do

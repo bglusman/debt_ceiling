@@ -9,7 +9,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaLaterAppTest do
     @undecided @new <>
                  "Whether this raises its ceiling of 2 is not decided until " <>
                  "apps/front/lib/orders.ex compiles." <> @remedy
-    @raised @new <> "This raises its ceiling 2 -> 3."
+    @raised @new <> "This raises its ceiling 2 -> 3 (the tag counts as one)."
     @holds @new <>
              "Its ceiling of 2 holds; run mix debt_ceiling to update " <>
              ".debt_ceiling/debt_calls.txt."

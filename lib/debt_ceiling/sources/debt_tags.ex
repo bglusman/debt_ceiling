@@ -219,9 +219,13 @@ defmodule DebtCeiling.Sources.DebtTags do
       key: Join.site_key(site),
       scope: site.caller,
       message: "calls #{Join.callee_name(tag.target)}#{place}, tagged as debt: #{why(tag)}",
-      data: Deadlines.call_data(tag, ctx.today)
+      data: Map.merge(Deadlines.call_data(tag, ctx.today), at_data(at))
     )
   end
+
+  # Where a template's call is written, for reports to show.
+  defp at_data({file, line}), do: %{at: %{file: file, line: line}}
+  defp at_data(nil), do: %{}
 
   defp tag(tag, called?, ctx) do
     [file | _] = key = Join.tag_key(tag, ctx.root)
@@ -239,7 +243,14 @@ defmodule DebtCeiling.Sources.DebtTags do
       line: tag.line,
       key: key,
       message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}",
-      data: if(called?, do: Deadlines.tag_data(tag, ctx.config, ctx.today), else: %{})
+      data:
+        Map.merge(
+          %{reason: tag.reason, instead: tag.instead, until: tag.until},
+          if(called?,
+            do: Deadlines.tag_data(tag, ctx.config, ctx.today),
+            else: %{overdue: false}
+          )
+        )
     )
   end
 

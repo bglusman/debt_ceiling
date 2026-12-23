@@ -38,7 +38,7 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
         known = Enum.map_join(config.rules, ", ", &Atom.to_string(&1.name))
 
         CLI.fail!(
-          "unknown rule #{inspect(name)}; configured rules: #{if known == "", do: "(none)", else: known}"
+          "unknown rule #{name}; configured rules: #{if known == "", do: "(none)", else: known}"
         )
     end
   end
@@ -60,9 +60,21 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
   defp list([]), do: "(none)"
   defp list(entries), do: Enum.join(entries, ", ")
 
+  # A source's explain/1 that raises or returns no text is an error naming the module, not a crash.
   defp source_explanation(%Rule{source: source, opts: opts}) do
-    if function_exported?(source, :explain, 1),
-      do: ["", source.explain(opts)],
-      else: []
+    if function_exported?(source, :explain, 1) do
+      case source.explain(opts) do
+        text when is_binary(text) -> ["", text]
+        other -> fail_explain(source, "returned #{inspect(other)}; expected a string")
+      end
+    else
+      []
+    end
+  rescue
+    e -> fail_explain(source, "raised: #{Exception.message(e)}")
+  catch
+    kind, value -> fail_explain(source, "failed: #{Exception.format_banner(kind, value)}")
   end
+
+  defp fail_explain(source, what), do: CLI.fail!("#{inspect(source)}.explain/1 #{what}")
 end

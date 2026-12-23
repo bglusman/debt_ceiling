@@ -1,8 +1,10 @@
 defmodule DebtCeiling.Runner do
   @moduledoc """
-  Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing itself, but a source may:
-  `:debt_tags` compiles the project, and Mix prints that. The Mix tasks compile before the run, so that a
-  file the compile generates counts for every rule; a caller of `run/2` that needs this does the same.
+  Runs the configured rules and returns a `DebtCeiling.Report`.
+
+  It prints nothing itself, but a source may: `:debt_tags` compiles the project, and Mix prints that. The
+  Mix tasks compile before the run, so that a file the compile generates counts for every rule; a caller
+  of `run/2` that needs this does the same.
 
   Modes:
 
@@ -219,8 +221,8 @@ defmodule DebtCeiling.Runner do
 
       unknown ->
         {:error,
-         "unknown rule #{Enum.map_join(unknown, ", ", &inspect/1)}; configured rules: " <>
-           if(known == [], do: "(none)", else: Enum.map_join(known, ", ", &inspect/1))}
+         "unknown rule #{Enum.map_join(unknown, ", ", &to_string/1)}; configured rules: " <>
+           if(known == [], do: "(none)", else: Enum.map_join(known, ", ", &to_string/1))}
     end
   end
 
@@ -381,7 +383,14 @@ defmodule DebtCeiling.Runner do
   defp line?(line), do: is_nil(line) or (is_integer(line) and line >= 0)
 
   defp base_outcome(rule, status, error) do
-    %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}
+    %Outcome{
+      rule: rule.name,
+      policy: rule.policy,
+      tier: rule.tier,
+      status: status,
+      error: error,
+      reasons: [:error]
+    }
   end
 
   defp source_failed(rule, message),

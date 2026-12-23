@@ -7,13 +7,15 @@ defmodule DebtCeiling.Report do
   `lifecycle` lists the rules that are new (not in the base config, or with no baseline on the base
   side when the base config cannot be read), removed (in the base config only), changed (same name,
   different definition) and those in the base config whose baseline is missing on the base side
-  (`missing_base_baselines`: not new, so the reviewer sees a ceiling the base branch lost). `written`
+  (`missing_base_baselines`: not new, so the reviewer sees a ceiling the base branch lost).
+  `changed_settings` names the top-level `strict:`, `deadlines:` and `debt_tags:` that differ from the base
+  side's: the rules on debt tags are then in `changed_rules`. It informs the reviewer and fails nothing. `written`
   holds `{rule, old_total, new_total}` for each baseline file written; `old_total` is `nil` when there was
   no readable file before. `notes` are about the run (a branch behind its base, an unreadable base config),
   not about one rule. `rules` maps each run rule's name to the rule, so a renderer can show its message.
 
   `overdue` lists the debt tags whose `until:` date has passed and that have calls left, those that fail
-  the run first, then the oldest. `days` is the number of days since the date, `on_due` what applies (the
+  the run first, then the oldest. `days` is the number of days since the date, `reason` and `instead` what the tag says, `on_due` what applies (the
   tag's own setting, or the config's), `tag_file` and `tag_line` where the tag is (the line is nil for a
   config tag), and `files` those of the calls. It is empty as well when no rule on `:debt_tags` ran or when
   that rule's `error` says that the calls could not be counted.
@@ -29,7 +31,13 @@ defmodule DebtCeiling.Report do
     :today,
     outcomes: [],
     rules: %{},
-    lifecycle: %{new_rules: [], removed_rules: [], changed_rules: [], missing_base_baselines: []},
+    lifecycle: %{
+      new_rules: [],
+      removed_rules: [],
+      changed_rules: [],
+      missing_base_baselines: [],
+      changed_settings: []
+    },
     overdue: [],
     written: [],
     notes: []
@@ -42,6 +50,7 @@ defmodule DebtCeiling.Report do
           until: Date.t(),
           days: pos_integer(),
           reason: String.t() | nil,
+          instead: String.t() | nil,
           call_sites: pos_integer(),
           files: [String.t()],
           on_due: :warn | :fail
@@ -64,7 +73,8 @@ defmodule DebtCeiling.Report do
             new_rules: [atom()],
             removed_rules: [atom()],
             changed_rules: [atom()],
-            missing_base_baselines: [atom()]
+            missing_base_baselines: [atom()],
+            changed_settings: [atom()]
           },
           overdue: [overdue()],
           written: [{atom(), non_neg_integer() | nil, non_neg_integer()}],

@@ -10,11 +10,9 @@ defmodule Mix.Tasks.DebtCeiling.Install.Docs do
   @spec moduledoc() :: String.t()
   def moduledoc do
     """
-    Sets up debt_ceiling in a project. It is run by
+    Sets up debt_ceiling in a project, as `mix igniter.install debt_ceiling` (which adds the dependency first).
 
-        mix igniter.install debt_ceiling
-
-    which adds the dependency first. It needs [Igniter](https://hexdocs.pm/igniter): install its archive with
+    It needs [Igniter](https://hexdocs.pm/igniter): install its archive with
     `mix archive.install hex igniter_new`, or add
     `{:igniter, "~> 0.6 and >= 0.6.11", only: [:dev, :test]}` to the project's dependencies.
 

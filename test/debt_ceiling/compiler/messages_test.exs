@@ -47,21 +47,21 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     test "the full warning, exactly" do
       assert text(new(tag())) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-               Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.\
+               Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.\
              """
     end
 
     test "without until: and instead:" do
       assert text(new(tag(until: nil, instead: nil))) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1).
-               This raises its ceiling 14 -> 15; CI refuses the rise.\
+               This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.\
              """
     end
 
     test "CI refuses the rise only for a hard rule" do
       for tier <- [:reviewed, :advisory, nil] do
         assert text(new(tag(instead: nil)), %{@rule | tier: tier}) =~
-                 ~r/\n  This raises its ceiling 14 -> 15\.\z/
+                 ~r/\n  This raises its ceiling 14 -> 15 \(the tag counts as one\)\.\z/
       end
     end
 
@@ -74,12 +74,12 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
     test "a rise that is larger if files that changed keep their calls" do
       assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15})) =~
-               "\n  This raises its ceiling 14 -> 15 or more; CI refuses the rise."
+               "\n  This raises its ceiling 14 -> 15 or more (the tag counts as one); CI refuses the rise."
     end
 
     test "calls counted from the baseline are named as such" do
       assert text(new(tag(instead: nil), assumed: 1)) =~
-               "14 -> 15; CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
+               "14 -> 15 (the tag counts as one); CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
                  "file is not compiled in this environment."
 
       assert text(new(tag(instead: nil), assumed: 2, verdict: :holds)) =~
@@ -108,6 +108,13 @@ defmodule DebtCeiling.Compiler.MessagesTest do
       assert text(new) =~ "debt: MyApp.Orders (body) now calls MyApp.Legacy (old adapter).\n"
 
       assert text(new(tag(reason: nil))) =~ "(no reason given, due 2027-06-30)."
+    end
+
+    test "a call written in a template says where, in the text" do
+      tag = tag()
+      new = new(tag, sites: [site(tag, line: 3, at: {"lib/page.eex", 3})])
+      assert text(new) =~ "now calls MyApp.Pricing.compute/2 at lib/page.eex:3 ("
+      refute text(new(tag)) =~ " at lib/"
     end
 
     test "has a diagnostic for each call, at the place the code is written" do
@@ -184,10 +191,22 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
       assert text ==
                "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 " <>
-                 "(12 days): pricing v1."
+                 "(12 days): pricing v1. Use MyApp.Pricing.quote/2."
 
-      assert Messages.overdue([site(tag(reason: nil))], 1).text =~ "(1 day): no reason given."
-      assert Messages.overdue([site(tag(reason: "Use x!"))], 1).text =~ ~r/\(1 day\): Use x!\z/
+      no_instead = fn fields ->
+        Messages.overdue([site(tag([instead: nil] ++ fields))], 1).text
+      end
+
+      assert no_instead.(reason: nil) =~ "(1 day): no reason given."
+      assert no_instead.(reason: "Use x!") =~ ~r/\(1 day\): Use x!\z/
+    end
+
+    test "a single call in a template says where, in the text" do
+      tag = tag()
+      message = Messages.overdue([site(tag, line: 3, at: {"lib/page.eex", 3})], 1)
+
+      assert message.text =~
+               "MyApp.Orders.total/1 calls MyApp.Pricing.compute/2 at lib/page.eex:3, overdue"
     end
 
     test "one line for the calls of a file, with each place" do
@@ -199,14 +218,14 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
       assert text ==
                "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2 (2 times), overdue since " <>
-                 "2027-06-30 (1 day): pricing v1."
+                 "2027-06-30 (1 day): pricing v1. Use MyApp.Pricing.quote/2."
 
       other = site(tag, caller: {MyApp.Orders, :tax, 1}, line: 9)
       assert %{places: [_, _, _], text: text} = Messages.overdue([site(tag), again, other], 1)
 
       assert text ==
                "debt: 3 calls of MyApp.Pricing.compute/2 in lib/orders.ex, overdue since 2027-06-30 " <>
-                 "(1 day): pricing v1."
+                 "(1 day): pricing v1. Use MyApp.Pricing.quote/2."
     end
   end
 
@@ -220,7 +239,7 @@ defmodule DebtCeiling.Compiler.MessagesTest do
   test "failed/2 says why the compile fails" do
     assert Messages.failed(1, false) ==
              "debt: 1 new call of tagged code fails this compile: warnings are errors, and its tag is " <>
-               "strict or .debt_ceiling.exs sets warnings: :compiler"
+               "strict (its own strict: true, or strict: true in .debt_ceiling.exs)"
 
     assert Messages.failed(1, true) ==
              Messages.failed(1, false) <>

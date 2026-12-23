@@ -13,7 +13,7 @@ defmodule DebtCeiling.Compiler.Check do
   # undecided and fails nothing. Its key is kept in the app's manifest, and the first later app whose
   # check can decide it does, at the latest the last one compiled.
 
-  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Files, Join, ManyFiles, Rule}
+  alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Files, Join, ManyFiles, Rule, Tags}
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
   alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
   alias DebtCeiling.Tags.Tag
@@ -399,7 +399,7 @@ defmodule DebtCeiling.Compiler.Check do
       Map.get(context.pending.keys, Join.site_key(site), {context.warnings_as_errors?, tag})
 
     warnings_as_errors? and NewCalls.rise?(new) and
-      (tag.strict or context.config.warnings == :compiler)
+      Tags.strict?(tag, context.config.strict)
   end
 
   defp sites(records, %{rule: rule}, tags) do

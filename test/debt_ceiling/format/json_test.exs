@@ -32,7 +32,8 @@ defmodule DebtCeiling.Format.JSONTest do
         new_rules: [:n],
         removed_rules: [],
         changed_rules: [:c],
-        missing_base_baselines: [:m]
+        missing_base_baselines: [:m],
+        changed_settings: [:deadlines]
       },
       notes: ["hi"],
       outcomes: [
@@ -77,7 +78,8 @@ defmodule DebtCeiling.Format.JSONTest do
              "new_rules" => ["n"],
              "removed_rules" => [],
              "changed_rules" => ["c"],
-             "missing_base_baselines" => ["m"]
+             "missing_base_baselines" => ["m"],
+             "changed_settings" => ["deadlines"]
            }
 
     assert d["written"] == [
@@ -90,13 +92,14 @@ defmodule DebtCeiling.Format.JSONTest do
     [ledger, ceiling] = d["rules"]
 
     assert Map.keys(ledger) |> Enum.sort() ==
-             ~w(base_total baseline_total error findings groups name notes policy rose status tier total violation)
+             ~w(base_total baseline_total error findings groups name notes policy reasons rose status tier total violation)
 
     assert ledger["name"] == "r"
     assert ledger["policy"] == "ledger"
     assert ledger["tier"] == "reviewed"
     assert ledger["status"] == "review"
     assert ledger["notes"] == ["n1"]
+    assert ledger["reasons"] == []
 
     states = Map.new(ledger["findings"], &{&1["file"], &1["state"]})
     assert states == %{"lib/k.ex" => "existing", "lib/n.ex" => "new", "lib/o.ex" => "resolved"}
@@ -104,7 +107,7 @@ defmodule DebtCeiling.Format.JSONTest do
     n = Enum.find(ledger["findings"], &(&1["file"] == "lib/n.ex"))
 
     assert Map.keys(n) |> Enum.sort() ==
-             ~w(data file fingerprint key kind line message rule scope state)
+             ~w(data file fingerprint key kind line message rule scope state violation)
 
     assert n["scope"] == "Foo.Bar.baz/2"
     assert n["key"] == ["lib/n.ex"]
@@ -186,6 +189,7 @@ defmodule DebtCeiling.Format.JSONTest do
       until: ~D[2027-06-30],
       days: 12,
       reason: "pricing v1",
+      instead: "MyApp.Pricing.quote/2",
       call_sites: 9,
       files: files,
       on_due: :fail,
@@ -205,6 +209,7 @@ defmodule DebtCeiling.Format.JSONTest do
       "until" => "2027-06-30",
       "days" => 12,
       "reason" => "pricing v1",
+      "instead" => "MyApp.Pricing.quote/2",
       "call_sites" => 9,
       "files" => files,
       "on_due" => "fail",
@@ -301,7 +306,33 @@ defmodule DebtCeiling.Format.JSONTest do
     assert rule["violation"] == true
   end
 
-  test "a grouped ceiling's groups, with a group the base lacks as \"missing\"" do
+  test "a rule's reasons and a finding's verdict and scope" do
+    f = finding("lib/a.ex", violation: true, scope: {Foo, :bar})
+
+    o = %Outcome{
+      rule: :debt,
+      policy: :signal,
+      tier: :hard,
+      status: :fail,
+      reasons: [:rise, :overdue, :violation],
+      findings: [f]
+    }
+
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+
+    assert rule["reasons"] == ["rise", "overdue", "violation"]
+    assert [%{"violation" => true, "scope" => "Foo.bar"}] = rule["findings"]
+
+    # A function name that is no identifier is quoted, as Elixir writes it.
+    odd = finding("lib/a.ex", scope: {Foo, :"odd name", 1})
+
+    [rule] =
+      decode(%Report{root: "/p", mode: :local, outcomes: [%{o | findings: [odd]}]})["rules"]
+
+    assert [%{"scope" => ~s(Foo."odd name"/1)}] = rule["findings"]
+  end
+
+  test "a grouped ceiling's groups, with a group the base lacks as base: \"missing\"" do
     o = %Outcome{
       rule: :debt,
       policy: :ceiling,
@@ -309,9 +340,23 @@ defmodule DebtCeiling.Format.JSONTest do
       status: :pass,
       total: 3,
       groups: [
-        %{group: "A", total: 1, baseline_total: 1, base_total: 1, status: :pass},
-        %{group: "B", total: 2, baseline_total: nil, base_total: :missing, status: :new},
-        %{group: "C", total: 0, baseline_total: 2, base_total: nil, status: :gone}
+        %{group: "A", total: 1, baseline_total: 1, base_total: 1, base: :known, status: :pass},
+        %{
+          group: "B",
+          total: 2,
+          baseline_total: nil,
+          base_total: nil,
+          base: :missing,
+          status: :new
+        },
+        %{
+          group: "C",
+          total: 0,
+          baseline_total: 2,
+          base_total: nil,
+          base: :unknown,
+          status: :gone
+        }
       ]
     }
 
@@ -323,13 +368,15 @@ defmodule DebtCeiling.Format.JSONTest do
                "total" => 1,
                "baseline_total" => 1,
                "base_total" => 1,
+               "base" => "known",
                "status" => "pass"
              },
              %{
                "group" => "B",
                "total" => 2,
                "baseline_total" => nil,
-               "base_total" => "missing",
+               "base_total" => nil,
+               "base" => "missing",
                "status" => "new"
              },
              %{
@@ -337,6 +384,7 @@ defmodule DebtCeiling.Format.JSONTest do
                "total" => 0,
                "baseline_total" => 2,
                "base_total" => nil,
+               "base" => "unknown",
                "status" => "gone"
              }
            ]

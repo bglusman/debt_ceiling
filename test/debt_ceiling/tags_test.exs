@@ -92,7 +92,7 @@ defmodule DebtCeiling.TagsTest do
 
     test "fills defaults: no instead, until or on_due, not strict" do
       assert Tags.parse(reason: "r") ==
-               {[reason: "r", instead: nil, until: nil, strict: false, on_due: nil], []}
+               {[reason: "r", instead: nil, until: nil, strict: nil, on_due: nil], []}
     end
 
     test "key order does not matter" do
@@ -114,12 +114,19 @@ defmodule DebtCeiling.TagsTest do
              [until: nil]},
             {[reason: "r", until: %{~D[2027-01-01] | calendar: Some.Calendar}],
              ["until must be a Date"], [until: nil]},
-            {[reason: "r", strict: "yes"], ["strict must be a boolean"], [strict: false]},
+            {[reason: "r", strict: "yes"], ["strict must be a boolean"], [strict: nil]},
             {[reason: "r", on_due: :error], ["on_due must be :warn or :fail"], [on_due: nil]},
             {[reason: "r", on_due: :warn], ["on_due needs an until"], [on_due: :warn]},
-            {[reason: "r", untill: ~D[2027-01-01]], ["unknown key :untill"], [until: nil]},
+            {[reason: "r", untill: ~D[2027-01-01]],
+             [
+               "unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline"
+             ], [until: nil]},
             {[untill: 1, reson: "r"],
-             ["unknown key :untill", "unknown key :reson", "reason is required"], [reason: nil]},
+             [
+               "unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline",
+               "unknown key :reson (known: reason, instead, until, strict, on_due); it may hide a deadline",
+               "reason is required"
+             ], [reason: nil]},
             {[reason: "a", reason: "b"], ["duplicate key :reason"], [reason: "a"]}
           ] do
         {normalized, got} = Tags.parse(meta)
@@ -134,7 +141,7 @@ defmodule DebtCeiling.TagsTest do
 
     test "a value that is not a keyword list is one problem" do
       for meta <- ["text", :debt, true, nil, %{reason: "r"}, [1, 2], [{:reason, "r"} | :tail]] do
-        assert {[reason: nil, instead: nil, until: nil, strict: false, on_due: nil],
+        assert {[reason: nil, instead: nil, until: nil, strict: nil, on_due: nil],
                 ["debt tag must be a keyword list"]} = Tags.parse(meta)
       end
     end
@@ -237,7 +244,10 @@ defmodule DebtCeiling.TagsTest do
       assert %Tag{
                reason: nil,
                until: nil,
-               problems: ["unknown key :untill", "reason is required"]
+               problems: [
+                 "unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline",
+                 "reason is required"
+               ]
              } =
                tags[{Funs, :typo, 0}]
 
@@ -345,11 +355,20 @@ defmodule DebtCeiling.TagsTest do
             {[reason: "r", until: date, on_due: :error], ["on_due must be :warn or :fail"]},
             {[reason: "r", until: date, on_due: :fail, on_due: :warn], ["duplicate key :on_due"]},
             # A misspelt key may be a deadline.
-            {[reason: "r", untill: "2027-06-30"], ["unknown key :untill"]},
-            {[reason: "r", until: date, ondue: :fail], ["unknown key :ondue"]},
+            {[reason: "r", untill: "2027-06-30"],
+             [
+               "unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline"
+             ]},
+            {[reason: "r", until: date, ondue: :fail],
+             [
+               "unknown key :ondue (known: reason, instead, until, strict, on_due); it may hide a deadline"
+             ]},
             {[reason: "r", on_due: :fail], ["on_due needs an until"]},
             {[reason: "r", untill: date, on_due: :fail],
-             ["unknown key :untill", "on_due needs an until"]},
+             [
+               "unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline",
+               "on_due needs an until"
+             ]},
             {"by 2027-06-30", ["debt tag must be a keyword list"]}
           ] do
         assert deadline_problems(dir, meta) == expected, inspect(meta)
@@ -407,7 +426,8 @@ defmodule DebtCeiling.TagsTest do
                {Legacy, reason: "ok"},
                {{Jason, :decode!, 1}, untill: ~D[2027-01-01]}
              ]) ==
-               {:error, "debt_tags[1] (Jason.decode!/1): unknown key :untill; reason is required"}
+               {:error,
+                "debt_tags[1] (Jason.decode!/1): unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline; reason is required"}
 
       assert Tags.from_config([{Legacy, reason: "r", instead: Req}]) ==
                {:error, "debt_tags[0] (DebtCeiling.Fixtures.Tagged.Legacy): #{@instead_problem}"}

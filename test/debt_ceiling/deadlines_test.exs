@@ -34,21 +34,25 @@ defmodule DebtCeiling.DeadlinesTest do
           {:warn, nil, :warn, :tag}
         ] do
       assert Deadlines.tag_data(tag(on_due: tag), config(config), ~D[2027-07-01]) == %{
-               overdue: %{until: @until, days: 1, reason: "r", on_due: expected, set_in: set_in}
+               overdue: true,
+               deadline: %{until: @until, days: 1, reason: "r", on_due: expected, set_in: set_in}
              }
     end
 
     {:ok, empty} = Config.from_keyword([deadlines: []], "/nowhere")
-    assert %{overdue: %{set_in: :default}} = Deadlines.tag_data(tag(), empty, @today)
+
+    assert %{overdue: true, deadline: %{set_in: :default}} =
+             Deadlines.tag_data(tag(), empty, @today)
   end
 
-  test "a deadline that is not missed marks nothing" do
+  test "overdue is a boolean on a tag and on a call; the deadline object only on a tag that is" do
     for tag <- [tag(), tag(until: nil)] do
-      assert Deadlines.tag_data(tag, config(:fail), @until) == %{}
-      assert Deadlines.call_data(tag, @until) == %{}
+      assert Deadlines.tag_data(tag, config(:fail), @until) == %{overdue: false}
+      assert Deadlines.call_data(tag, @until) == %{overdue: false}
     end
 
     assert Deadlines.call_data(tag(), @today) == %{overdue: true}
+    assert %{overdue: true, deadline: %{days: 10}} = Deadlines.tag_data(tag(), config(), @today)
   end
 
   test "a dependency's own deadline does not count, nor what is wrong with it" do
@@ -62,8 +66,8 @@ defmodule DebtCeiling.DeadlinesTest do
       tag = tag([dependency?: true] ++ fields)
       assert Deadlines.days_overdue(tag, @today) == nil
       assert Deadlines.problems(tag) == []
-      assert Deadlines.tag_data(tag, config(:fail), @today) == %{}
-      assert Deadlines.call_data(tag, @today) == %{}
+      assert Deadlines.tag_data(tag, config(:fail), @today) == %{overdue: false}
+      assert Deadlines.call_data(tag, @today) == %{overdue: false}
     end
   end
 
@@ -89,7 +93,11 @@ defmodule DebtCeiling.DeadlinesTest do
         line: tag.line,
         key: ["lib/old.ex", "(tag)", name],
         message: "m",
-        data: if(files == [], do: %{}, else: Deadlines.tag_data(tag, config, @today))
+        data:
+          Map.merge(
+            %{reason: tag.reason, instead: tag.instead, until: tag.until},
+            if(files == [], do: %{overdue: false}, else: Deadlines.tag_data(tag, config, @today))
+          )
       )
 
     [declared | calls]
@@ -115,6 +123,7 @@ defmodule DebtCeiling.DeadlinesTest do
                until: @until,
                days: 10,
                reason: "r",
+               instead: nil,
                call_sites: 3,
                files: ["lib/a.ex", "lib/b.ex"],
                on_due: :warn
@@ -149,6 +158,7 @@ defmodule DebtCeiling.DeadlinesTest do
         judged = Deadlines.judge(outcome(tier), findings, mode)
         assert judged.status == :fail
         assert judged.notes == ["first", @note]
+        assert judged.reasons == [:overdue]
         # It is no rise: the rule's message is not about it.
         refute judged.violation
       end

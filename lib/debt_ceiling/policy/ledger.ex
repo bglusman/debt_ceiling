@@ -32,7 +32,7 @@ defmodule DebtCeiling.Policy.Ledger do
 
     case base do
       nil ->
-        %{outcome | notes: ["no base to compare with"]}
+        %{outcome | notes: ["no base to compare with: run with --base REF"]}
 
       base ->
         compare(
@@ -67,6 +67,7 @@ defmodule DebtCeiling.Policy.Ledger do
       outcome
       | status: Tier.status(rule.tier, new != []),
         violation: new != [],
+        reasons: if(new != [], do: [:violation], else: []),
         new: new,
         changed: changed,
         resolved: resolved,

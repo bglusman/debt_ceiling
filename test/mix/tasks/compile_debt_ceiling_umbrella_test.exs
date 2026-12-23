@@ -16,7 +16,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     baseline(dir, [{@tag_row, 1}])
 
     raised =
-      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 1 -> 2."
+      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 1 -> 2 (the tag counts as one)."
 
     assert {0, [^raised], _} = compile(dir)
     assert {0, [^raised], _} = compile(Path.join(dir, "apps/front"))
@@ -74,7 +74,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
         "Whether this raises its ceiling of 2 is not decided until apps/front/lib/orders.ex compiles." <>
         @remedy
 
-    raised = new <> "This raises its ceiling 2 -> 3."
+    raised = new <> "This raises its ceiling 2 -> 3 (the tag counts as one)."
 
     assert {0, [^undecided, ^raised, "debt: 1 known call site" <> _], _} = compile(dir)
     assert {0, [^raised], _} = compile(dir)
@@ -103,7 +103,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     ])
 
     raised =
-      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 2 -> 3."
+      "debt: Front.Orders.total/1 now calls #{@callee} (v1).\n  This raises its ceiling 2 -> 3 (the tag counts as one)."
 
     # From nothing, and when only the check runs again.
     for _ <- 1..2 do

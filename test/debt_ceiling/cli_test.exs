@@ -4,7 +4,7 @@ defmodule DebtCeiling.CLITest do
   alias DebtCeiling.CLI
 
   # A strict debt tag must not fail the compile before the run.
-  @compile_task "compile --no-warnings-as-errors"
+  @compile_task "compile --no-warnings-as-errors --debt-quiet"
 
   setup {DebtCeiling.Test.TmpDir, :unique}
 

@@ -15,7 +15,11 @@ defmodule DebtCeiling.Test.ReadTrace do
     tracer =
       spawn(fn ->
         count(reads)
+
+        # The reader stands still meanwhile: it looks a limited number of times, and `fun` may be slow.
+        true = :erlang.suspend_process(owner)
         fun.()
+        true = :erlang.resume_process(owner)
         send(owner, {__MODULE__, :fired})
       end)
 

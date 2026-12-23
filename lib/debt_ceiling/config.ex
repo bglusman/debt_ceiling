@@ -1,6 +1,7 @@
 defmodule DebtCeiling.Config do
   @moduledoc """
-  Loads and validates `.debt_ceiling.exs`.
+  Loads and validates `.debt_ceiling.exs`. Its `raw` field (the file's keyword list as evaluated) is
+  internal and may change.
 
   `paths:` lists the directories (searched recursively) and single files the rules read; a rule's own
   `paths:` replace them (`paths: []` selects nothing). `exclude:` entries of the config and of a rule
@@ -21,13 +22,20 @@ defmodule DebtCeiling.Config do
   letters, digits, `_`, `.` and `-`, not starting with `.` or `-` (it names the baseline file); two
   names may not differ only in case.
 
+  Every rule takes `message:`, what to do about a violation: it is printed under a rule that rose (or,
+  for a ledger, has new findings), and pattern and regex rules also give it to each finding in place
+  of their default text.
+
   Ledger rules also take `scope:` (`:all`, the default, or `:changed`) and `count_changed:` (a
   boolean), and ceiling rules `group_by:` (a key column index: each value of that column gets its own
-  ceiling), whatever their source; other policies refuse them.
+  ceiling), whatever their source; other policies refuse them. `group_by:` is experimental: its
+  behaviour may change before 1.0.
 
   `debt_tags:` tags code the project cannot edit, `[{Module, opts} | {{Module, :fun, arity}, opts}]`,
   with the keys of `@doc debt:` (see `DebtCeiling.Tags`); any problem with an entry is a config error,
-  and `debt_tags` holds the built `DebtCeiling.Tags.Tag`s. `deadlines: [on_due: :warn | :fail]` (default
+  and `debt_tags` holds the built `DebtCeiling.Tags.Tag`s. `strict: true` (default `false`) makes every
+  tag strict, which lets a new call of its code fail a compile that makes warnings errors; a tag's own
+  `strict:` wins. `deadlines: [on_due: :warn | :fail]` (default
   `:warn`) is what a tag whose `until:` date has passed does when the tag does not say: `:fail` fails
   `mix debt_ceiling` while the tag has calls.
   """
@@ -38,7 +46,7 @@ defmodule DebtCeiling.Config do
 
   @file_name ".debt_ceiling.exs"
   @default_apps_dir "apps"
-  @top_keys [:paths, :exclude, :packs, :warnings, :rules, :debt_tags, :deadlines]
+  @top_keys [:paths, :exclude, :packs, :strict, :rules, :debt_tags, :deadlines]
   @rule_keys [:source, :policy, :tier, :paths, :exclude, :message]
   @policies [:ceiling, :ledger, :signal]
 
@@ -61,7 +69,7 @@ defmodule DebtCeiling.Config do
     default_paths?: true,
     exclude: [],
     packs: [],
-    warnings: :diagnostics,
+    strict: false,
     rules: [],
     debt_tags: [],
     deadlines: [on_due: :warn],
@@ -74,7 +82,7 @@ defmodule DebtCeiling.Config do
           default_paths?: boolean(),
           exclude: [String.t()],
           packs: [atom()],
-          warnings: :diagnostics | :compiler,
+          strict: boolean(),
           rules: [Rule.t()],
           debt_tags: [Tags.Tag.t()],
           deadlines: [on_due: :warn | :fail],
@@ -84,9 +92,8 @@ defmodule DebtCeiling.Config do
   @doc """
   Loads `.debt_ceiling.exs` from `root`.
 
-  With `skip_unavailable_sources: true`, a rule whose source module cannot be loaded is left out
-  instead of being an error. The compiler uses it: the module may be in an app that is not compiled
-  yet.
+  The compiler passes an internal option that leaves out a rule whose source module cannot be loaded
+  (the module may be in an app that is not compiled yet).
   """
   @spec load(String.t(), keyword()) :: {:ok, t()} | {:error, :not_found} | {:error, String.t()}
   def load(root, opts \\ []) do
@@ -99,7 +106,7 @@ defmodule DebtCeiling.Config do
     end
   end
 
-  @doc "Validates a config keyword list and builds the config. The options are those of `load/2`."
+  @doc false
   @spec from_keyword(term(), String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def from_keyword(keyword, root, opts \\ []) do
     with :ok <- check_keyword(keyword, "config"),
@@ -111,7 +118,7 @@ defmodule DebtCeiling.Config do
          :ok <- check_inside(exclude, :exclude, "config"),
          :ok <- validate_globs(exclude, "config"),
          {:ok, packs} <- atom_list(keyword, :packs),
-         {:ok, warnings} <- warnings(keyword),
+         {:ok, strict} <- strict(keyword),
          {:ok, rule_specs} <- rule_specs(keyword, packs),
          {:ok, rules} <- rule_specs |> available(opts) |> build_rules(),
          {:ok, debt_tags} <- Tags.from_config(Keyword.get(keyword, :debt_tags, [])),
@@ -123,7 +130,7 @@ defmodule DebtCeiling.Config do
          default_paths?: not Keyword.has_key?(keyword, :paths),
          exclude: exclude,
          packs: packs,
-         warnings: warnings,
+         strict: strict,
          rules: rules,
          debt_tags: debt_tags,
          deadlines: deadlines,
@@ -139,12 +146,10 @@ defmodule DebtCeiling.Config do
     end
   end
 
-  @doc """
-  Evaluates config text that came from `file` and checks that it returns a list.
-
-  `file` is given to the compiler (for stack traces and diagnostics); errors name its base name. An
-  exception, a throw or an exit in the text is an error, not a crash.
-  """
+  # Evaluates config text that came from `file` and checks that it returns a list. `file` is given to
+  # the compiler (for stack traces and diagnostics); errors name its base name. An exception, a throw
+  # or an exit in the text is an error, not a crash.
+  @doc false
   @spec eval_string(String.t(), String.t()) :: {:ok, list()} | {:error, String.t()}
   def eval_string(text, file) do
     name = Path.basename(file)
@@ -352,10 +357,10 @@ defmodule DebtCeiling.Config do
     end)
   end
 
-  defp warnings(keyword) do
-    case Keyword.get(keyword, :warnings, :diagnostics) do
-      w when w in [:diagnostics, :compiler] -> {:ok, w}
-      other -> {:error, "warnings must be :diagnostics or :compiler, got: #{inspect(other)}"}
+  defp strict(keyword) do
+    case Keyword.get(keyword, :strict, false) do
+      strict when is_boolean(strict) -> {:ok, strict}
+      other -> {:error, "strict must be true or false, got: #{inspect(other)}"}
     end
   end
 
@@ -469,7 +474,8 @@ defmodule DebtCeiling.Config do
          :ok <- check_keyword(spec, what),
          :ok <- check_duplicate_keys(spec, what),
          {:ok, source} <- resolve_source(name, spec),
-         source_keys = source_option_keys(source),
+         {:ok, source_keys} <- source_option_keys(name, source),
+         :ok <- check_needs_and_version(name, source),
          {:ok, policy} <- policy(name, source, spec),
          :ok <- check_rule_keys(spec, name, policy, source_keys),
          {:ok, tier} <- tier(name, policy, spec),
@@ -549,6 +555,25 @@ defmodule DebtCeiling.Config do
     end)
   end
 
+  defp inferred_source(spec) do
+    cond do
+      Keyword.has_key?(spec, :pattern) -> :pattern
+      Keyword.has_key?(spec, :regex) -> :regex
+      true -> nil
+    end
+  end
+
+  # A lower-case atom such as :regexp is a mistyped built-in name, not a module.
+  defp custom_source(name, mod) do
+    if String.starts_with?(Atom.to_string(mod), "Elixir.") do
+      {:ok, mod}
+    else
+      {:error,
+       "rule #{inspect(name)}: unknown source #{inspect(mod)}; built in: :pattern, :regex, " <>
+         ":debt_tags; or a module that implements DebtCeiling.Source"}
+    end
+  end
+
   defp resolve_source(name, spec) do
     with {:ok, mod} <- source_module(name, spec) do
       if Code.ensure_loaded?(mod),
@@ -561,12 +586,13 @@ defmodule DebtCeiling.Config do
     source =
       case Keyword.fetch(spec, :source) do
         {:ok, s} -> s
-        :error -> if Keyword.has_key?(spec, :pattern), do: :pattern, else: nil
+        :error -> inferred_source(spec)
       end
 
     case source do
-      nil -> {:error, "rule #{inspect(name)} has no source (set source: or pattern:)"}
-      mod when is_atom(mod) -> {:ok, Map.get(@builtin_sources, mod, mod)}
+      nil -> {:error, "rule #{inspect(name)} has no source (set source:, pattern: or regex:)"}
+      mod when is_map_key(@builtin_sources, mod) -> {:ok, Map.fetch!(@builtin_sources, mod)}
+      mod when is_atom(mod) -> custom_source(name, mod)
       other -> {:error, "rule #{inspect(name)} has an invalid source: #{inspect(other)}"}
     end
   end
@@ -603,19 +629,115 @@ defmodule DebtCeiling.Config do
     end
   end
 
-  defp source_option_keys(source) do
-    if function_exported?(source, :option_keys, 0), do: source.option_keys(), else: []
+  # A source's callback that raises, throws or exits is an error naming the rule and the callback, not a
+  # crash of whatever loads the config (the compiler included).
+  defp callback(name, source, {fun, arity} = callback, args) do
+    if function_exported?(source, fun, arity) do
+      {:ok, apply(source, fun, args)}
+    else
+      {:ok, :undefined}
+    end
+  rescue
+    e ->
+      {:error,
+       "rule #{inspect(name)}: #{callback_name(source, callback)} raised: #{Exception.message(e)}"}
+  catch
+    kind, value ->
+      {:error,
+       "rule #{inspect(name)}: #{callback_name(source, callback)} failed: " <>
+         Exception.format_banner(kind, value)}
+  end
+
+  defp callback_name(source, {fun, arity}), do: "#{inspect(source)}.#{fun}/#{arity}"
+
+  # `needs/0` and `version/0` are read later (when a rule is run, and for the ledger's cache), where a
+  # bad one would crash: they are checked once, here.
+  defp check_needs_and_version(name, source) do
+    with :ok <-
+           check_callback(
+             name,
+             source,
+             {:needs, 0},
+             &(&1 in [:source, :compiled]),
+             "one of [:source, :compiled]"
+           ) do
+      check_callback(
+        name,
+        source,
+        {:version, 0},
+        &(is_integer(&1) and &1 > 0),
+        "a positive integer"
+      )
+    end
+  end
+
+  defp check_callback(name, source, callback, valid?, expected) do
+    case callback(name, source, callback, []) do
+      {:ok, :undefined} ->
+        :ok
+
+      {:ok, value} ->
+        if valid?.(value),
+          do: :ok,
+          else:
+            {:error,
+             "rule #{inspect(name)}: #{callback_name(source, callback)} returned " <>
+               "#{inspect(value)}; expected #{expected}"}
+
+      error ->
+        error
+    end
+  end
+
+  defp source_option_keys(name, source) do
+    case callback(name, source, {:option_keys, 0}, []) do
+      {:ok, :undefined} ->
+        {:ok, []}
+
+      {:ok, keys} ->
+        if is_list(keys) and not List.improper?(keys) and Enum.all?(keys, &is_atom/1),
+          do: {:ok, keys},
+          else:
+            {:error,
+             "rule #{inspect(name)}: #{callback_name(source, {:option_keys, 0})} returned " <>
+               "#{inspect(keys)}; expected a list of atoms"}
+
+      error ->
+        error
+    end
   end
 
   defp policy(name, source, spec) do
-    default = if function_exported?(source, :default_policy, 0), do: source.default_policy()
+    with {:ok, default} <- default_policy(name, source), do: policy(name, source, spec, default)
+  end
 
+  defp default_policy(name, source) do
+    case callback(name, source, {:default_policy, 0}, []) do
+      {:ok, :undefined} ->
+        {:ok, nil}
+
+      {:ok, policy} when policy in @policies ->
+        {:ok, policy}
+
+      {:ok, other} ->
+        {:error,
+         "rule #{inspect(name)}: #{callback_name(source, {:default_policy, 0})} returned " <>
+           "#{inspect(other)}; expected one of #{inspect(@policies)}"}
+
+      error ->
+        error
+    end
+  end
+
+  defp policy(name, source, spec, default) do
     case Keyword.get(spec, :policy, default) do
       p when p in @policies ->
         supported_policy(name, source, p)
 
       nil ->
-        {:error, "rule #{inspect(name)} needs a policy: the source has no default"}
+        {:error,
+         "rule #{inspect(name)} needs a policy: the source has no default; set policy: to " <>
+           ":ceiling, :ledger or :signal"}
 
       other ->
         {:error,
@@ -624,9 +746,19 @@ defmodule DebtCeiling.Config do
   end
 
   defp supported_policy(name, source, policy) do
-    supported =
-      if function_exported?(source, :policies, 0), do: source.policies(), else: @policies
+    with {:ok, supported} <- supported_policies(name, source) do
+      supported_policy(name, source, policy, supported)
+    end
+  end
 
+  defp supported_policies(name, source) do
+    case callback(name, source, {:policies, 0}, []) do
+      {:ok, :undefined} -> {:ok, @policies}
+      other -> other
+    end
+  end
+
+  defp supported_policy(name, source, policy, supported) do
     cond do
       not policies?(supported) ->
         {:error,
@@ -677,21 +809,23 @@ defmodule DebtCeiling.Config do
   end
 
   defp validate_opts(name, source, opts) do
-    if function_exported?(source, :validate_opts, 1) do
-      case source.validate_opts(opts) do
-        {:ok, validated} when is_list(validated) ->
-          {:ok, validated}
+    case callback(name, source, {:validate_opts, 1}, [opts]) do
+      {:ok, :undefined} ->
+        {:ok, opts}
 
-        {:error, message} when is_binary(message) ->
-          {:error, "rule #{inspect(name)}: #{message}"}
+      {:ok, {:ok, validated}} when is_list(validated) ->
+        {:ok, validated}
 
-        other ->
-          {:error,
-           "rule #{inspect(name)}: #{inspect(source)}.validate_opts/1 returned #{inspect(other)}; " <>
-             "expected {:ok, opts} or {:error, message}"}
-      end
-    else
-      {:ok, opts}
+      {:ok, {:error, message}} when is_binary(message) ->
+        {:error, "rule #{inspect(name)}: #{message}"}
+
+      {:ok, other} ->
+        {:error,
+         "rule #{inspect(name)}: #{inspect(source)}.validate_opts/1 returned #{inspect(other)}; " <>
+           "expected {:ok, opts} or {:error, message}"}
+
+      error ->
+        error
     end
   end
 end
