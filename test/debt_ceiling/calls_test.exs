@@ -338,11 +338,17 @@ defmodule DebtCeiling.CallsTest do
         :code.delete(DebtCeiling.CallsTest.ChildProject)
       end)
 
-      {root, calls_dir} =
+      in_child = fn ->
         Mix.Project.in_project(:calls_test_child, child, fn _module ->
           {Paths.root(), Paths.calls_dir()}
         end)
+      end
 
+      # A lockfile kept in a directory that is no project does not make that directory the root.
+      assert {^child, _} = in_child.()
+
+      File.write!(Path.join(umbrella, "mix.exs"), "")
+      {root, calls_dir} = in_child.()
       assert root == umbrella
 
       # MIX_BUILD_PATH (one build per Elixir version) overrides every project's build path, relative
