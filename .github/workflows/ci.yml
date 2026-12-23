@@ -61,29 +61,6 @@ jobs:
 
       - run: mix test
 
-  # macOS has symlinked temp dirs, which git resolves in what it reports. Not on pull requests: GitHub
-  # often has no Mac free and cancels the job after 15 minutes. To run it on a branch, start the workflow
-  # by hand.
-  macos:
-    name: macOS
-    if: github.event_name != 'pull_request'
-    runs-on: macos-latest
-    env:
-      MIX_ENV: test
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: erlef/setup-beam@v1
-        with:
-          elixir-version: "1.20"
-          otp-version: "29"
-
-      - run: mix deps.get
-
-      - run: mix compile --warnings-as-errors
-
-      - run: mix test
-
   # debt_ceiling checks itself, with the rules in .debt_ceiling.exs.
   debt:
     name: Debt ceiling

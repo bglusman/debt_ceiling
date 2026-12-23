@@ -522,7 +522,8 @@ All **(builder's call, made)** unless marked verified; listed so the owner can c
 - The Credo adapter's test runs real Credo on a fixture and pins the JSON shape.
 - The comment script runs against a fake `gh` that applies the workflow's own `--jq` filters.
 - A mutation-testing pass on the engine before 0.1.0; each surviving mutant killed or explained.
-- CI matrix: Elixir 1.17, 1.18, 1.19 and 1.20, each on its own (1.17 on OTP 25), plus macOS on the latest pair.
+- CI matrix: Elixir 1.17, 1.18, 1.19 and 1.20, each on its own (1.17 on OTP 25), plus macOS on the
+  latest pair in a workflow of its own (GitHub often has no Mac free).
 
 ## 8. Performance budgets (builder's call, made)
 
