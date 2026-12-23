@@ -1,0 +1,153 @@
+# Custom sources
+
+A source is the part of a rule that finds the debt. The built-in ones read patterns, regular expressions
+and debt tags. Write your own when you can count something they cannot: long lines, slow queries, files
+that break a naming rule.
+
+A source is a module that implements the `DebtCeiling.Source` behaviour. A rule names it with `source:`:
+
+```elixir
+# .debt_ceiling.exs
+[rules: [long_lines: [source: MyApp.Debt.LongLines, max: 120]]]
+```
+
+## An example
+
+This source counts the lines that are longer than `max` characters (98 by default). Put it in `lib/`, or
+in a package of its own:
+
+```elixir
+# The guard keeps production builds working, where debt_ceiling is not installed.
+if Code.ensure_loaded?(DebtCeiling.Source) do
+  defmodule MyApp.Debt.LongLines do
+    @behaviour DebtCeiling.Source
+
+    @impl true
+    def id, do: :long_lines
+    @impl true
+    def default_policy, do: :ceiling
+    @impl true
+    def option_keys, do: [:max]
+
+    @impl true
+    def findings(ctx, opts) do
+      max = Keyword.get(opts, :max, 98)
+
+      {:ok,
+       for file <- ctx.files,
+           {line, number} <- numbered_lines(ctx, file),
+           String.length(line) > max do
+         DebtCeiling.Finding.new(
+           rule: ctx.rule.name,
+           kind: :long_line,
+           file: file,
+           line: number,
+           message: "line longer than #{max}"
+         )
+       end}
+    end
+
+    defp numbered_lines(ctx, file) do
+      ctx.root |> Path.join(file) |> File.stream!() |> Stream.with_index(1)
+    end
+  end
+end
+```
+
+Why it is written this way:
+
+- `if Code.ensure_loaded?(DebtCeiling.Source)`: the package is installed for `:dev` and `:test` only. In
+  production, `@behaviour DebtCeiling.Source` would warn that the behaviour does not exist, and
+  `mix compile --warnings-as-errors` would fail. With the guard, `MIX_ENV=prod mix compile
+  --warnings-as-errors` passes and the module is simply not there.
+- `ctx.files` are relative to `ctx.root`, with `/` separators, so join them to read a file.
+- `rule: ctx.rule.name` is the name the rule has in `.debt_ceiling.exs`.
+- `kind:` is an atom that says what kind of finding this is (`:long_line`). The JSON report shows it.
+- The source needs no policy of its own here: `default_policy/0` says `:ceiling`, so a rule that names no
+  `policy:` counts the findings per file and the total may only fall. Without `default_policy/0` a rule
+  must set `policy:` (`:ceiling`, `:ledger` or `:signal`).
+
+## The contract
+
+`findings/2` returns `{:ok, findings}` for the files in `ctx.files`. Those are the rule's files (its
+paths, minus the excludes) that match the source's `file_glob/1`, Elixir source (`"**/*.{ex,exs}"`)
+without one. A source for other files (templates, SQL, JavaScript) returns its glob from `file_glob/1`,
+given the rule's options. With `{:ok, findings, notes}` it also gives lines to print under the rule, such
+as what it left out. Notes fail nothing, and are dropped for the base side of a ledger rule.
+`{:error, message}` fails the rule: a count that could not be made is never a zero.
+
+A source that raises, exits, or returns something else is an error that names its module and the shape
+it expected.
+
+A finding's key is a non-empty list of strings (`[file]` by default; any other key fails the rule), and a
+finding without a fingerprint is given one. Set `fingerprint:` to choose the identity yourself.
+
+The other callbacks are optional: `option_keys/0` (the rule keys the source accepts beyond the common
+ones; without it, none), `validate_opts/1` (called once per rule when the config loads; the options it
+returns replace the rule's), `policies/0` (the policies the source makes sense under; a rule with another
+one is a config error), `version/0` (see ledger sources below), `needs/0` and `explain/1`. Each has its
+own documentation in `DebtCeiling.Source`.
+
+## A signal source
+
+A source that judges each finding itself (a size, a date) uses the `:signal` policy. A finding is a
+violation when its `violation` field is `true`; the rule's total is the number of violating findings, and
+every finding is listed.
+
+```elixir
+if Code.ensure_loaded?(DebtCeiling.Source) do
+  defmodule MyApp.Debt.BigFiles do
+    @behaviour DebtCeiling.Source
+
+    @impl true
+    def id, do: :big_files
+    @impl true
+    def default_policy, do: :signal
+    @impl true
+    def option_keys, do: [:max_lines]
+
+    @impl true
+    def findings(ctx, opts) do
+      max = Keyword.get(opts, :max_lines, 300)
+
+      {:ok,
+       for {file, lines} <- Enum.map(ctx.files, &{&1, line_count(ctx, &1)}) do
+         DebtCeiling.Finding.new(
+           rule: ctx.rule.name,
+           kind: :big_file,
+           file: file,
+           message: "#{lines} lines",
+           violation: lines > max
+         )
+       end}
+    end
+
+    defp line_count(ctx, file), do: ctx.root |> Path.join(file) |> File.stream!() |> Enum.count()
+  end
+end
+```
+
+Use the `violation:` field, not a key in `data`: `data` is yours, and the policy reads only `violation`.
+
+## When the project compiles first
+
+When a rule's source is a module of your own, the Mix tasks compile the project before they run, so a
+source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. This holds
+however `.debt_ceiling.exs` comes to name the module. They compile too when a rule they run is on
+`:debt_tags`, or on another source whose `needs/0` is `:compiled`. A source from a dependency does not
+make them compile the project. With only pattern and regex rules nothing is compiled, so when your build
+generates source files, compile before the check. Warnings are never errors in that compile, so a
+[strict tag](debt-tags.md#warnings) cannot stop `mix debt_ceiling.update`. When the project does not
+compile, the task stops with exit status 1 before any rule runs, and writes nothing.
+
+## Ledger sources
+
+Under the `:ledger` policy the source also runs on a checkout of the base commit. Its findings are cached
+by the base tree, the source's `version/0`, the package version, the rule and the config. So a ledger
+source's findings must depend only on the files and its options: not on `ctx.today` (a check that depends
+on a date is a signal) and not on `ctx.changed_files`, which is `nil` on the base side (the ledger policy
+applies `scope: :changed` itself). Bump `version/0` when a change to the source changes its findings.
+A ledger rule refuses a source whose `needs/0` is `:compiled`, with or without a base.
+
+A module cycle is in several files and a finding has one `file`: name one file, and put the rest in
+`data.files`.

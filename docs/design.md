@@ -1,3 +1,6 @@
+> This is the design as first written. The README and the guides are the authority; where they differ from
+> this file, they are right.
+
 # debt_ceiling for Elixir: design
 
 Status: draft for the owner's approval. Written 2026-12-18; revised 2026-12-21 after two independent
@@ -24,21 +27,11 @@ code is not touched.
   file and `mix xref graph --fail-above` are fixed thresholds; Reach and ex_dna have per-tool baselines.
   ESLint (bulk suppressions), RuboCop (rubocop-gradual), PHPStan and Shopify's packwerk show the ratchet
   model works and is wanted.
-- The owner's teams already run this model as scripts copied between repositories (a ratchet script with
-  about 20 rules, a structure advisory using git history and module cycles, a connascence advisory). Keeping
-  copies in step is a cost; a package ends it.
-- One team's evaluation of six debt and smell tools on its Phoenix application (2026-12-15/16) found most
-  smell rules were noise there (2% or less agreement for layout and micro-idiom checks). The signal was in:
-  file size plus recent fix commits (Spearman 0.49 for size; complexity added nothing once size was held),
-  runtime module cycles, the same map shape built by hand in several files, and pairs of files that must
-  change together. The package makes those signals the default. The docs present this as one team's
-  result, with its method, not as a universal law.
 
 ### Success
 
-1. The owner's two Elixir codebases (a Phoenix app and a large umbrella, both on Elixir 1.20) replace their
-   ratchet script, structure advisory and connascence advisory with this package.
-2. Adoption outside that organisation, and a positive reception when it is announced on ElixirForum.
+1. The package runs on a Phoenix app and on a large umbrella, in place of ad-hoc ratchet scripts.
+2. Adoption beyond the author's own projects, and a positive reception when it is announced on ElixirForum.
 3. It is useful first and fun second; the fun must never cost usefulness.
 
 ## 2. Goals, non-goals, anti-goals
@@ -74,8 +67,8 @@ Anti-goals (a failure even if it works):
 
 ## 3. Constraints
 
-- Public, MIT licence, from day one. Written fresh from these ideas; no files are copied from the owner's
-  employer's repositories (the rules learned there are re-implemented from their description here).
+- Public, MIT licence, from day one. Written fresh from these ideas; no files are copied from
+  any other repository.
 - Repository: `github.com/bglusman/debt_ceiling`, new `main` branch; the Ruby code is left alone (section 9).
 - Installed as `{:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false}`. Production code must not
   need it to compile. `@doc debt:` is plain doc metadata, inert without the package (verified: it survives
@@ -83,7 +76,7 @@ Anti-goals (a failure even if it works):
   `Code.fetch_docs/1`).
 - **Elixir 1.17 to 1.20, each tested separately in CI (owner's decision, 2026-12-22; was 1.18+).** Elixir's
   built-in `JSON` is new in 1.18, so the JSON report has a small encoder of its own and the package still has
-  **no hard dependencies**. Both target codebases run 1.20.
+  **no hard dependencies**.
   `igniter` is the only `optional: true` dependency (its installer task uses a compile-time macro).
 - Adapters for optional tools (Credo) are compiled unconditionally and check for their tool at run time.
   A compile-time `Code.ensure_loaded?/1` guard does not work (verified: Mix's code-path pruning hides an
@@ -102,7 +95,7 @@ Anti-goals (a failure even if it works):
 Structure checks: run Reach (out of process) or compute cycles and shapes natively. **Native, for 0.1.0
 (builder's call, made).** Verified: Reach 2.8.4 requires Elixir 1.18+, pulls five packages, and its
 coupling output lists each cycle's modules without edges, so filtering edges that exist only in typespecs
-already needs a separate AST pass (the owner's existing advisory does exactly that). A native pass over the
+already needs a separate AST pass. A native pass over the
 AST (references outside typespecs, Tarjan's strongly connected components, literal map key sets) has no
 dependencies, runs offline, sees cross-app cycles in an umbrella, and avoids a hidden download. A Reach
 adapter for its dataflow smells can come later, as an explicit dependency (section 11).
@@ -219,7 +212,7 @@ changes the rule (narrows it, adds an `exempt_marker`, moves it to reviewed) or 
    struct use, module attribute, and `match:` with a quoted pattern. `exempt_marker` sanctions an occurrence
    whose line, or the line above, carries the comment. A separate `source: :regex` rule counts a regular
    expression in files matching a glob, for text the AST cannot see (an object name in a SQL string). Both
-   are needed for the owner's codebases to move over, which is success criterion 1.
+   are needed for success criterion 1.
 
 2. **Debt tags** (built in; section 6.5).
 
@@ -467,8 +460,6 @@ by `mix debt_ceiling.update`, and `--base` still guards the result. Ledgers have
 - **Examples** (docs, copyable config, not packs) **(builder's call, made)**:
   - test debt through the Credo adapter with Jump's checks (no assertions, vacuous tests, weak and
     conditional assertions), with `paths: ["test"]`;
-  - the owner's teams' house rules (one config reader, one clock, one place for external object names, no
-    process-local state, module size and public-function caps).
 
 ### 6.9 Output
 
@@ -537,7 +528,7 @@ All **(builder's call, made)** unless marked verified; listed so the owner can c
 
 - `mix debt_ceiling` (no compile needed): under 10 s on a 1,000-file project; the cycle and shape pass
   under 2 s on a 3,500-module umbrella.
-- Compile tracer and compiler overhead: measured on the two target codebases (a cold full compile and a
+- Compile tracer and compiler overhead: measured on a Phoenix app and a generated project (a cold full compile and a
   one-file change), published in the README; target under 5%.
 
 ## 9. Repository and release
@@ -560,7 +551,7 @@ All **(builder's call, made)** unless marked verified; listed so the owner can c
   2. Debt tags: tracer, compiler, warnings, deadlines, config tags.
   3. Native cycles, shapes and hotspots; the Credo adapter; markdown output; the CI workflow; the Igniter
      installer.
-  4. The owner's two codebases move over; anything they need is fixed.
+  4. Real projects move over; anything they need is fixed.
   5. 0.1.0 on Hex; ElixirForum announcement.
 
 ## 10. Spikes still open
@@ -584,8 +575,8 @@ recursion, docs-chunk cost). Still open:
 2. Whether the process-dictionary-per-file recording holds when the parallel compiler suspends a file
    waiting on another module (the records must stay with their file).
 3. Elixir 1.17: rerun the verified cases on the minimum version.
-4. Native cycles against the owner's existing advisory's output on both codebases: the same cycles, or each
-   difference explained.
+4. Native cycles against the output of a separate advisory script on two real projects: the same cycles,
+   or each difference explained.
 
 ## 11. Later
 

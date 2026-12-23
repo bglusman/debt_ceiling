@@ -20,16 +20,23 @@ defmodule DebtCeiling.Tracer do
 
   It does not see:
 
-    * dynamic calls (`apply/3`, a module in a variable);
+    * dynamic calls: `apply/3` (also `Kernel.apply/3` and `:erlang.apply/3`), even when the module,
+      the function and the argument list are literals, and `Function.capture/3`, even with literal
+      arguments, and a module in a variable;
     * structs in module-body code (`@default %MyStruct{}`);
-    * calls in a module created in a process spawned while a file compiles (`Module.create/3` in
-      `Task.async/1`);
+    * calls in a module made with `Module.create/3`, unless it is given `__ENV__` (or another
+      `Macro.Env`) in the process that is compiling the file; in a process spawned while a file
+      compiles (`Task.async/1`) they are never seen;
     * calls in code compiled while a file compiles without that file's name
       (`Code.compile_string/1`).
 
   A call belongs to the file being compiled, also when its code is located in another one: a
   template embedded with `@file`, or a function a macro defines with `location: :keep`. Such a call
   also keeps the file and line it is located at.
+
+  A template that has the same size and modification time as the one a restored cache of `_build` was
+  built from is not seen as changed: Mix does not compile the file that embeds it again, so run
+  `mix compile --force` once.
 
   Each file's calls are written when the file finishes compiling, to
   `_build/<env>/debt_ceiling/calls/`, with the file's SHA-256 and the package version, so a stale

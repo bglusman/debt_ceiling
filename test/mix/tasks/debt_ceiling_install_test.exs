@@ -676,7 +676,7 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       workflow = %{} |> install(["--ci"]) |> content(@workflow)
       assert [_] = used.(workflow)
       assert used.(File.read!(".github/workflows/ci.yml")) == used.(workflow)
-      assert used.(File.read!("README.md")) == used.(workflow)
+      assert used.(File.read!("guides/ci.md")) == used.(workflow)
     end
 
     test "is not written with --no-ci" do
