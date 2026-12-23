@@ -25,8 +25,8 @@ defmodule Mix.Tasks.DebtCeiling.Install.Docs do
         there are, only in the environments the dependency is installed in. In an umbrella it adds them
         to each app's `mix.exs`, with the dependency. Where it cannot edit a `mix.exs` safely, it leaves the
         file alone and prints what to add;
-      * `.github/workflows/debt_ceiling.yml`, which checks pull requests, if the project has a
-        `.github` directory and no such file.
+      * `.github/workflows/debt_ceiling.yml`, which checks pull requests and pushes to `main` or
+        `master`, if the project has a `.github` directory and no such file.
 
     Then it runs `mix debt_ceiling`, which writes today's counts to `.debt_ceiling/`. Commit all of it.
     Run again, it changes nothing that is there.

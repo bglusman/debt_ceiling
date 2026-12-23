@@ -429,15 +429,30 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       for {files, argv} <- [{@github, []}, {%{}, ["--ci"]}] do
         text = files |> install(argv) |> assert_creates(@workflow) |> content(@workflow)
 
-        assert text =~ "on:\n  pull_request:\n"
+        assert text =~
+                 "on:\n  pull_request:\n  # Your default branch.\n  push:\n    branches: [main, master]\n"
+
+        assert text =~ "merge_group:"
         assert text =~ "permissions:\n  contents: read\n"
         assert text =~ "fetch-depth: 0\n"
         assert text =~ "MIX_ENV: test\n"
         assert text =~ ~s(run: mix debt_ceiling --check --base "origin/$BASE"\n)
         assert text =~ "BASE: ${{ github.base_ref }}\n"
+
+        assert text =~
+                 "run: mix debt_ceiling --check\n        if: github.event_name != 'pull_request'\n"
+
         # Only the environment takes a value from the event, never a script.
         refute text =~ ~r/run:.*\$\{\{/
       end
+    end
+
+    test "uses the same checkout as this package's own" do
+      used = &(~r/actions\/checkout@\S+/ |> Regex.scan(&1) |> Enum.uniq())
+      workflow = %{} |> install(["--ci"]) |> content(@workflow)
+      assert [_] = used.(workflow)
+      assert used.(File.read!(".github/workflows/ci.yml")) == used.(workflow)
+      assert used.(File.read!("README.md")) == used.(workflow)
     end
 
     test "is not written with --no-ci" do

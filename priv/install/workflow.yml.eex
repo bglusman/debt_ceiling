@@ -1,8 +1,12 @@
-# Fails a pull request that adds technical debt: see .debt_ceiling.exs.
+# Fails a pull request that adds technical debt: see .debt_ceiling.exs. With a merge queue, add
+# `merge_group:` below; it gets the second check, as a push does.
 name: Debt ceiling
 
 on:
   pull_request:
+  # Your default branch.
+  push:
+    branches: [main, master]
 
 permissions:
   contents: read
@@ -14,7 +18,7 @@ jobs:
     env:
       MIX_ENV: <%= @mix_env %>
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The base branch is compared too, so its history is needed.
           fetch-depth: 0
@@ -28,6 +32,11 @@ jobs:
 
       - run: mix deps.get
 
+      # Compares with the base branch, so a pull request cannot raise its own baselines unseen.
       - run: mix debt_ceiling --check --base "origin/$BASE"
+        if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.base_ref }}
+
+      - run: mix debt_ceiling --check
+        if: github.event_name != 'pull_request'

@@ -43,7 +43,7 @@ This needs [Igniter](https://hexdocs.pm/igniter): if you do not have it, run
   leftover `IO.inspect` and `dbg`, TODOs);
 - the compiler and tracer for [debt tags](#debt-tags-in-progress), next to the compilers and tracers your
   `mix.exs` has (in an umbrella, each app's);
-- `.github/workflows/debt_ceiling.yml`, which checks pull requests, if the project has a `.github`
+- `.github/workflows/debt_ceiling.yml`, which checks pull requests and pushes to `main` or `master`, if the project has a `.github`
   directory (`--ci` writes it anyway, `--no-ci` does not).
 
 Then it counts today's debt into `.debt_ceiling/`. Commit all of it. It leaves an existing config or
@@ -379,6 +379,8 @@ this one:
 ```yaml
 on:
   pull_request:
+  push:
+    branches: [main]
 
 jobs:
   debt:
@@ -386,7 +388,7 @@ jobs:
     env:
       MIX_ENV: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: erlef/setup-beam@v1
@@ -395,9 +397,14 @@ jobs:
           otp-version: "27"
       - run: mix deps.get
       - run: mix debt_ceiling --check --base "origin/$BASE"
+        if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.base_ref }}
+      - run: mix debt_ceiling --check
+        if: github.event_name != 'pull_request'
 ```
+
+With a merge queue, add `merge_group:` under `on:`; it gets the second check, as a push does.
 
 A rule with a source of your own compiles the project first (see [Custom sources](#custom-sources)).
 
