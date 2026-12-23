@@ -168,6 +168,17 @@ defmodule DebtCeiling.Join do
   end
 
   @doc false
+  # Where a tag is, to follow its name: ` (lib/pricing.ex:12)`, or nothing when that is unknown.
+  @spec tag_place(Tag.t(), Path.t()) :: String.t()
+  def tag_place(%Tag{line: line} = tag, root) do
+    case tag_file(tag, root) || tag.file do
+      nil -> ""
+      file when line == nil -> " (#{file})"
+      file -> " (#{file}:#{line})"
+    end
+  end
+
+  @doc false
   # `MyApp.Pricing.compute/2`, or `MyApp.Pricing` for a module tag.
   @spec callee_name(Tag.target()) :: String.t()
   def callee_name({module, fun, arity}), do: Exception.format_mfa(module, fun, arity)

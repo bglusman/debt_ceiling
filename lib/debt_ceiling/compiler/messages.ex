@@ -7,10 +7,10 @@ defmodule DebtCeiling.Compiler.Messages do
   alias DebtCeiling.Compiler.{Message, NewCalls}
   alias DebtCeiling.Tags.Tag
 
+  import DebtCeiling.Words, only: [count: 2, one_line: 1, some: 1]
+
   @typedoc "The debt rule's name and tier; the tier is nil when the config has no such rule."
   @type rule :: %{name: atom(), tier: DebtCeiling.Rule.tier() | nil}
-
-  @named_files 3
 
   @doc false
   # A call of tagged code that is not in the baseline. `fails?` makes it an error.
@@ -34,9 +34,6 @@ defmodule DebtCeiling.Compiler.Messages do
 
   defp instead(%Tag{instead: nil}), do: ""
   defp instead(%Tag{instead: instead}), do: "Use #{one_line(instead)}. "
-
-  # A heredoc has line breaks.
-  defp one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
@@ -120,16 +117,9 @@ defmodule DebtCeiling.Compiler.Messages do
   def tag_problems(tag, root) do
     file = Join.tag_file(tag, root) || tag.file
 
-    place =
-      cond do
-        file == nil -> ""
-        tag.line == nil -> " (#{file})"
-        true -> " (#{file}:#{tag.line})"
-      end
-
     message =
       problem(
-        "the tag of #{Join.callee_name(tag.target)}#{place} has problems: " <>
+        "the tag of #{Join.callee_name(tag.target)}#{Join.tag_place(tag, root)} has problems: " <>
           Enum.join(tag.problems, "; ")
       )
 
@@ -190,15 +180,4 @@ defmodule DebtCeiling.Compiler.Messages do
   @spec problem(String.t(), :warning | :error) :: Message.t()
   def problem(text, severity \\ :warning),
     do: %Message{text: "debt: " <> text, severity: severity}
-
-  defp some(names) do
-    case Enum.split(names, @named_files) do
-      {names, []} -> Enum.join(names, ", ")
-      {names, rest} -> "#{Enum.join(names, ", ")} and #{length(rest)} more"
-    end
-  end
-
-  defp count(list, noun) when is_list(list), do: count(length(list), noun)
-  defp count(1, noun), do: "1 #{noun}"
-  defp count(n, noun), do: "#{n} #{noun}s"
 end

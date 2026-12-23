@@ -1,0 +1,56 @@
+defmodule DebtCeiling.Words do
+  @moduledoc false
+  # Pieces of the sentences that the compiler, the debt tag source and the terminal report print.
+
+  @named 3
+
+  @doc """
+  At most three of `names`, and how many more there are.
+
+      iex> DebtCeiling.Words.some(["a", "b"])
+      "a, b"
+      iex> DebtCeiling.Words.some(["a", "b", "c", "d"])
+      "a, b, c and 1 more"
+  """
+  @spec some([String.t()]) :: String.t()
+  def some(names) do
+    case Enum.split(names, @named) do
+      {names, []} -> Enum.join(names, ", ")
+      {names, rest} -> "#{Enum.join(names, ", ")} and #{length(rest)} more"
+    end
+  end
+
+  @doc """
+  A number, or a list's length, with its noun.
+
+      iex> DebtCeiling.Words.count(1, "day")
+      "1 day"
+      iex> DebtCeiling.Words.count([:a, :b], "file")
+      "2 files"
+  """
+  @spec count(non_neg_integer() | list(), String.t()) :: String.t()
+  def count(list, noun) when is_list(list), do: count(length(list), noun)
+  def count(1, noun), do: "1 #{noun}"
+  def count(n, noun), do: "#{n} #{noun}s"
+
+  @doc """
+  Text that may be a heredoc, with line breaks, on one line.
+
+      iex> DebtCeiling.Words.one_line("old\\n  adapter\\n")
+      "old adapter"
+  """
+  @spec one_line(String.t()) :: String.t()
+  def one_line(text), do: text |> String.split() |> Enum.join(" ")
+
+  @doc """
+  A tag's reason as the end of a sentence, whose full stop follows.
+
+      iex> DebtCeiling.Words.reason("Use Req.")
+      "Use Req"
+      iex> DebtCeiling.Words.reason(nil)
+      "no reason given"
+  """
+  @spec reason(String.t() | nil) :: String.t()
+  def reason(nil), do: "no reason given"
+  def reason(reason), do: reason |> one_line() |> String.trim_trailing(".")
+end

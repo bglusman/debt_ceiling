@@ -7,7 +7,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # The files, the tags and the records of each app come from the compiler's own modules (`Compiler.App`,
   # `Compiler.AppTags`, `Calls`), so that both count the same calls.
 
-  alias DebtCeiling.{Build, Calls, Context, Files, Join}
+  alias DebtCeiling.{Build, Calls, Context, Files, Join, Words}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags}
   alias DebtCeiling.Runner.Once
@@ -20,8 +20,6 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
           own: MapSet.t(module()),
           notes: [String.t()]
         }
-
-  @named_files 3
 
   @doc false
   # `own` are the modules of the project itself, as opposed to its dependencies'. `glob` is for the
@@ -215,13 +213,6 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # The compiler's messages start with what they are about.
   defp message(%{text: text}), do: String.replace_prefix(text, "debt: ", "")
 
-  defp named(files) do
-    case files |> Enum.sort() |> Enum.split(@named_files) do
-      {files, []} -> Enum.join(files, ", ")
-      {files, rest} -> "#{Enum.join(files, ", ")} and #{length(rest)} more"
-    end
-  end
-
-  defp count([_file]), do: "1 file"
-  defp count(files), do: "#{length(files)} files"
+  defp named(files), do: files |> Enum.sort() |> Words.some()
+  defp count(files), do: Words.count(files, "file")
 end

@@ -28,4 +28,16 @@ defmodule DebtCeiling.Policy.Tier do
   @spec error_status(DebtCeiling.Rule.tier()) :: :review | :fail
   def error_status(:hard), do: :fail
   def error_status(tier) when tier in [:reviewed, :advisory], do: :review
+
+  @doc """
+  The worse of two statuses.
+
+      iex> DebtCeiling.Policy.Tier.worst(:pass, :review)
+      :review
+  """
+  @spec worst(status, status) :: status when status: :pass | :review | :fail
+  def worst(a, b) do
+    rank = %{pass: 0, review: 1, fail: 2}
+    if rank[a] >= rank[b], do: a, else: b
+  end
 end

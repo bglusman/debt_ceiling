@@ -47,7 +47,7 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   @behaviour DebtCeiling.Source
 
-  alias DebtCeiling.{Context, Files, Finding, Join}
+  alias DebtCeiling.{Context, Files, Finding, Join, Words}
   alias DebtCeiling.Sources.DebtTags.Project
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Tags.Tag
@@ -200,12 +200,9 @@ defmodule DebtCeiling.Sources.DebtTags do
   end
 
   defp why(%Tag{reason: reason, instead: instead}) do
-    reason = if reason, do: one_line(reason), else: "no reason given"
-    if instead, do: "#{reason} (use #{one_line(instead)})", else: reason
+    reason = if reason, do: Words.one_line(reason), else: "no reason given"
+    if instead, do: "#{reason} (use #{Words.one_line(instead)})", else: reason
   end
-
-  # A heredoc has line breaks.
-  defp one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   defp module({module, _fun, _arity}), do: module
   defp module(module), do: module
