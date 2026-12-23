@@ -1,4 +1,4 @@
-defmodule Mix.Tasks.DebtCeiling.NoDocsTest do
+defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
   # A `:debt_tags` rule on calls of packages that are compiled without docs.
   use ExUnit.Case, async: true
 
@@ -192,5 +192,47 @@ defmodule Mix.Tasks.DebtCeiling.NoDocsTest do
     write(dir, Map.merge(config(["{Depx, :old, 1}", "{Depx, :old, 2}"]), calls(1, 1)))
     assert {0, output} = debt(dir)
     refute output =~ "without docs"
+  end
+
+  test "is noted beside deadlines, which count for the project's own tags only", %{tmp_dir: dir} do
+    due = "@doc debt: [reason: \"v1\", until: ~D[2020-01-31], on_due: :fail]"
+    deps = for name <- ["depx", "depy"], do: ~s({:#{name}, path: "vendor/#{name}"})
+
+    shop = fn tag ->
+      """
+      defmodule Shop.Own do
+        #{tag}
+        def old(x), do: x
+      end
+
+      defmodule Shop do
+        def all(x), do: [Shop.Own.old(x), Depx.old(x, 2), Depy.f(x)]
+      end
+      """
+    end
+
+    write(dir, %{
+      "mix.exs" => mix_exs(:shop, ", deps: [#{Enum.join(deps, ", ")}]"),
+      "vendor/depx/mix.exs" => package("depx", ""),
+      "vendor/depx/lib/depx.ex" => depx(due),
+      "vendor/depy/mix.exs" => package("depy", "docs: false"),
+      "vendor/depy/lib/depy.ex" => "defmodule Depy do\n  def f(x), do: x\nend\n",
+      "lib/shop.ex" => shop.("")
+    })
+
+    write(dir, config())
+    note = "note: depy was compiled without docs"
+
+    assert {0, output} = debt(dir)
+    assert output =~ note
+    refute output =~ "Overdue"
+    refute output =~ "note: Depx"
+    assert totals(dir) == %{"Depx.old/2" => 2}
+
+    write(dir, %{"lib/shop.ex" => shop.(due)})
+    assert {1, output} = debt(dir)
+    assert output =~ note
+    assert output =~ "Overdue debt\n  Shop.Own.old/1 was due 2020-01-31"
+    refute output =~ "Depx.old/2 was due"
   end
 end

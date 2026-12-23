@@ -2,15 +2,15 @@ defmodule DebtCeiling.Format.Terminal do
   @moduledoc """
   Renders a `DebtCeiling.Report` for a terminal.
 
-  Order: report notes and the rule lifecycle, then outcomes by status (`:fail`, `:review`, `:pass`) and
-  rule name. A violation (a rise, or new ledger findings) shows the keys that rose, with the lines
-  counted there, and the rule's message. A grouped ceiling lists its groups that rose or are new,
-  whatever its status, in place of their `new <group>: <total>` notes. The baselines the run wrote are
-  not rendered here (the Mix task prints them); the JSON report carries them. Output never depends on the
-  terminal width.
+  Order: overdue debt, one line for each tag, the rule lifecycle and report notes, then outcomes by status
+  (`:fail`, `:review`, `:pass`) and rule name. A violation (a rise, or new ledger findings) shows the keys
+  that rose, with the lines counted there, and the rule's message. A grouped ceiling lists its groups that
+  rose or are new, whatever its status, in place of their `new <group>: <total>` notes. The baselines the
+  run wrote are not rendered here (the Mix task prints them); the JSON report carries them. Output never
+  depends on the terminal width.
   """
 
-  alias DebtCeiling.{Finding, Outcome, Report}
+  alias DebtCeiling.{Finding, Outcome, Report, Words}
 
   @status_order %{fail: 0, review: 1, pass: 2}
 
@@ -30,8 +30,27 @@ defmodule DebtCeiling.Format.Terminal do
 
     case sections do
       [] -> "No rules were run.\n"
-      lines -> Enum.map(lines, &[&1, "\n"])
+      lines -> Enum.map(overdue(report, ansi?) ++ lines, &[&1, "\n"])
     end
+  end
+
+  defp overdue(%Report{overdue: []}, _ansi?), do: []
+
+  defp overdue(%Report{overdue: entries, mode: mode}, ansi?) do
+    # An update does not fail for a date.
+    fails? = &(&1.on_due == :fail and mode != :update)
+    color = if Enum.any?(entries, fails?), do: :red, else: :yellow
+
+    [paint("Overdue debt", color, ansi?)] ++
+      Enum.map(entries, &overdue_tag(&1, fails?.(&1))) ++ [""]
+  end
+
+  defp overdue_tag(entry, fails?) do
+    oneline(
+      "  #{entry.tag} was due #{entry.until} (#{Words.count(entry.days, "day")} ago): " <>
+        "#{Words.reason(entry.reason)} #{Words.count(entry.call_sites, "call site")} in " <>
+        "#{Words.some(entry.files)}." <> if(fails?, do: " Fails the run.", else: "")
+    )
   end
 
   @lifecycle_labels [

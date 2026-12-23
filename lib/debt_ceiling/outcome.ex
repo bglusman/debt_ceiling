@@ -9,7 +9,8 @@ defmodule DebtCeiling.Outcome do
   `:pass`: it is `:fail` for a hard rule and `:review` for any other, or `:fail` whatever the tier when the
   committed baseline is broken or the project does not compile. An evaluation failure never sets
   `violation`, and neither does a `--check` failure that is about the committed file rather than the debt
-  (an uncommitted fall, or no committed baseline). `rose` lists `{key, before, counted}` for each key whose
+  (an uncommitted fall, or no committed baseline), or a debt tag's missed deadline with `on_due: :fail`,
+  which is `:fail` whatever the tier (`:review` in an update). `rose` lists `{key, before, counted}` for each key whose
   count exceeds its row before: the base branch's row when the total rose against the base branch,
   otherwise the committed row.
 

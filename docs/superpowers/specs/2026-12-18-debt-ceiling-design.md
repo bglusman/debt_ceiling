@@ -417,6 +417,18 @@ any call site left, on every PR and on a rerun of an old commit, until the call 
 moves the date in a reviewed commit. The docs say this plainly, including the merge-queue effect. Config
 tags take the same key. Dates compare with the run's date (UTC); `--today` overrides it for tests.
 
+Chosen in Task 6, open to correction:
+
+- Deadlines are for the tags the project wrote: its own modules (all apps of an umbrella) and `debt_tags:`. A
+  dependency's own `until:` is shown in the new-call warning, and makes nothing overdue.
+- The compiler prints only the call sites in files just compiled: one line for each file and tag, ten lines at
+  most, before the new calls. The report has them all.
+- The day of the deadline itself is not overdue.
+- With `on_due: :fail` the rule fails whatever its tier. It is no violation: a local run still writes a fall.
+- `mix debt_ceiling.update` writes the counts and does not fail for a date. A compile never does.
+- A tag that may hide a mistyped deadline (a bad `until:` or `on_due:`, `on_due:` without `until:`, an unknown
+  key) makes the rule `:review` while the tag has call sites, or `:fail` where `on_due: :fail` applies.
+
 ### 6.6 Configuration
 
 `.debt_ceiling.exs` at the project root (the umbrella root in an umbrella), evaluated as Elixir, returning a

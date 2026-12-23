@@ -16,8 +16,6 @@ Planned, not in 0.1 yet:
 
 - the Credo adapter (Credo checks as a rule's source);
 - the structure pack (runtime cycles, fixed-shape maps) and hotspots (files by size and fix commits);
-- deadlines for debt tags: `until:` is shown in warnings, but nothing happens when the date passes, and
-  `on_due:` and `deadlines:` have no effect yet;
 - packs in general: `packs:` is read, but no pack ships yet, so any pack name is an error;
 - the Markdown report and the sticky PR comment.
 
@@ -93,7 +91,7 @@ the count may fall, never rise.
 | `packs:`                   | `[]`                                            | Planned: no pack ships in 0.1.                                                                                                           |
 | `warnings:`                | `:diagnostics`                                  | `:compiler` lets new calls of tagged code fail a compile (see [Debt tags](#debt-tags)).                                      |
 | `debt_tags:`               | `[]`                                            | Tags for code the project cannot edit (see [Debt tags](#debt-tags)).                                                         |
-| `deadlines:`               |                                                 | Planned; accepted, no effect in 0.1.                                                                                                     |
+| `deadlines:`               | `[on_due: :warn]`                               | `[on_due: :fail]` fails the run for overdue debt tags (see [Deadlines](#deadlines)).                                                     |
 
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
 same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories
@@ -233,8 +231,8 @@ rule runs, and writes nothing.
     both sides.
   - `count_changed:` - `true` also counts a finding whose data changed as new (default `false`).
 - **signal** - for sources that judge each finding themselves (a threshold, a date); a finding with
-  `data[:violation] == true` is a violation. No built-in source produces signals in 0.1 (hotspots and
-  deadlines are planned).
+  `data[:violation] == true` is a violation. No built-in source produces signals in 0.1 (hotspots are
+  planned).
 
 ```elixir
 [
@@ -258,7 +256,7 @@ rule runs, and writes nothing.
 A source that fails (an unreadable file, a missing configured path) is an error, never a count of zero: a
 failure of a hard rule, and `REVIEW` for any other, advisory ones too. A project that does not compile
 fails the run whatever the tier. A baseline with merge conflict markers, or one that does not parse, fails
-its rule whatever the tier.
+its rule whatever the tier, and so does an overdue debt tag with [`on_due: :fail`](#deadlines).
 
 ## Commands
 
@@ -280,10 +278,11 @@ source or base-side baseline could not be read.
   unchanged total pass.
 - `--base REF` - also compare with the base side of `REF` (see [CI](#ci-and---base)).
 - `--rule NAME` - run only this rule; repeat for more.
-- `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC).
+- `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC), for
+  [deadlines](#deadlines). The report goes by it; what the compiler prints does not.
 
 Exit status: 1 when any rule fails (a hard violation, a hard rule whose source failed, a baseline in
-conflict or unreadable, or a `--check` failure), when the project had to compile and did not, or on a
+conflict or unreadable, an overdue debt tag with `on_due: :fail`, or a `--check` failure), when the project had to compile and did not, or on a
 usage error; otherwise 0, whatever the reviewed and advisory rules found.
 
 ### `mix debt_ceiling.update`
@@ -295,7 +294,7 @@ mix debt_ceiling.update [--rule NAME]... [--base REF]
 Rewrites the baselines to the current counts, rises included: for a reviewed rule, or a hard one whose
 owner agreed to raise it. It also replaces a baseline that holds merge conflict markers, which is how a
 conflict in a baseline file is resolved. With `--base`, a rise it wrote is still reported against the base
-side (and fails a hard rule).
+side (and fails a hard rule). An overdue debt tag never fails an update.
 
 ### `mix debt_ceiling.report`
 
@@ -470,6 +469,68 @@ directory, Mix compiles its dependencies with `--no-warnings-as-errors`, so a ne
 reported but does not fail that compile. Declare the apps an app calls (`in_umbrella: true`): the first
 compile can miss the tags of one that is not declared, as Mix may compile it later. The next compile
 finds them.
+
+### Deadlines
+
+A tag's `until:` is a date to be rid of the calls by. The day after, the tag is overdue. By default that
+fails nothing, but it is hard to miss: the report starts with it, and names three files at most (the JSON
+report has them all, in `"overdue"`).
+
+```
+Overdue debt
+  MyApp.Pricing.compute/2 was due 2027-06-30 (12 days ago): pricing v1. 14 call sites in lib/my_app/cart.ex, lib/my_app/orders.ex, lib/my_app/quotes.ex and 2 more.
+```
+
+The compiler prints the calls of it in the files just compiled, old calls too, before the new calls. A file
+with more than one caller gets one line, and after ten lines there is only a number:
+
+```
+debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 (12 days): pricing v1.
+debt: 10 calls of MyApp.Pricing.compute/2 in lib/my_app/cart.ex, overdue since 2027-06-30 (12 days): pricing v1.
+```
+
+Deadlines are for the tags you write. A dependency's own `until:` is shown when you start to call its code,
+and never makes a tag overdue. To hold yourself to a date, tag the function in `debt_tags:` with an `until:`
+of your own.
+
+To fail on the date, say so in the tag, or for every tag in `.debt_ceiling.exs`. The tag's own setting wins,
+so `on_due: :warn` in a tag leaves it out of the project's rule:
+
+```elixir
+@doc debt: [reason: "pricing v1", until: ~D[2027-06-30], on_due: :fail]
+```
+
+```elixir
+[
+  rules: [debt_calls: [source: :debt_tags]],
+  deadlines: [on_due: :fail]
+]
+```
+
+From the day after, `mix debt_ceiling` and `--check` then fail while the tag has a call left, whatever the
+rule's tier. **That is on every pull request, on the merge queue, and on a rerun of an old commit, though none
+of them touched the code**, until the calls are gone or someone moves the date in a reviewed commit.
+`mix debt_ceiling --today 2027-07-01` shows what will be overdue by then.
+
+| Command, with such a tag   | Baseline                                                | Exit status |
+| -------------------------- | ------------------------------------------------------- | ----------- |
+| `mix debt_ceiling`         | Written as without it: a call you removed stays removed | 1           |
+| `mix debt_ceiling --check` | Not written, as always                                  | 1           |
+| `mix debt_ceiling.update`  | Written; the rule is shown as `REVIEW`                  | 0           |
+| `mix debt_ceiling.report`  | Not written, as always                                  | 0           |
+| `mix compile`              | Not written, as always                                  | 0           |
+
+An update can fail for its own reasons, such as a rise under `--base`. A compile never fails for a date, with
+`--warnings-as-errors` and `strict: true` neither.
+
+- Today is the date in UTC, so CI and every laptop agree. West of Greenwich a tag is thus overdue some hours
+  before the day ends.
+- A tag without calls is never overdue.
+- A mistyped deadline is not taken for no deadline. The report names a tag with a bad `until:`
+  (`"2027-06-30"`), a bad `on_due:`, an `on_due:` without `until:`, or an unknown key (`untill:`), and while
+  it has calls the rule is `REVIEW`, or fails if `on_due: :fail` applies. In `debt_tags:` each is a config
+  error.
+- `on_due:` works through the rule on `:debt_tags`. Without that rule, only the compiler looks at dates.
 
 `mix help compile.debt_ceiling` has the setup and every message.
 

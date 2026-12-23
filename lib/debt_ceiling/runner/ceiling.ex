@@ -71,16 +71,11 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp base_failed(outcome, _rule, nil), do: outcome
 
   defp base_failed(%Outcome{} = outcome, rule, message) do
-    status = worst(outcome.status, Tier.error_status(rule.tier))
+    status = Tier.worst(outcome.status, Tier.error_status(rule.tier))
 
     if outcome.error,
       do: %{outcome | status: status, notes: outcome.notes ++ [message]},
       else: %{outcome | status: status, error: message}
-  end
-
-  defp worst(a, b) do
-    rank = %{pass: 0, review: 1, fail: 2}
-    if rank[a] >= rank[b], do: a, else: b
   end
 
   defp committed_problem(rule, {:error, :conflict}), do: conflict_message(rule.name)

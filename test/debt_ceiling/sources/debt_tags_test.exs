@@ -55,6 +55,11 @@ defmodule DebtCeiling.Sources.DebtTagsTest do
   test "explains what it counts" do
     assert DebtTags.explain([]) =~ "Calls that a macro generates count."
     assert DebtTags.explain(count_macro_generated: false) =~ "Calls that a macro generates do not"
+
+    assert DebtTags.explain([]) =~
+             "A tag of the project with until: is overdue from the day after that date (UTC)"
+
+    assert DebtTags.explain([]) =~ "on_due: :fail"
   end
 
   test "a root other than the Mix project's is an error, not a count of zero", %{tmp_dir: dir} do

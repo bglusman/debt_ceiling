@@ -33,6 +33,10 @@ defmodule DebtCeiling.Runner do
   baseline is written for it. One that fails as the project does not compile fails the rule whatever its
   tier.
 
+  A rule on `:debt_tags` with calls of a tag past its `until:` date fails when `on_due: :fail` applies to
+  the tag, whatever its tier. That is neither a violation nor an error: a local run writes the baseline as
+  it would without it, and an update does too, with the status `:review`.
+
   With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
   base side's baseline files whatever state its config is in), and the report lists new, removed and
   changed rules, and rules the base config has but whose base baseline is missing. A base baseline git
@@ -49,11 +53,12 @@ defmodule DebtCeiling.Runner do
   from `root`, used instead of reading `.debt_ceiling.exs` again).
   """
 
-  alias DebtCeiling.{Config, Context, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.{Config, Context, Deadlines, Files, Finding, Outcome, Report, Rule}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
   alias DebtCeiling.Runner.{Base, LedgerBase, Once}
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
+  alias DebtCeiling.Sources.DebtTags
 
   @modes [:local, :check, :update]
   @option_keys [:mode, :base, :rules, :today, :config]
@@ -128,22 +133,31 @@ defmodule DebtCeiling.Runner do
       today: today
     }
 
-    {outcomes, written} =
-      rules
-      |> Enum.map(&run_rule(&1, run))
-      |> Enum.unzip()
+    results = Enum.map(rules, &run_rule(&1, run))
 
     %Report{
       root: root,
       mode: run.mode,
       base: Base.info(base),
-      outcomes: outcomes,
+      outcomes: Enum.map(results, & &1.outcome),
       rules: Map.new(rules, &{&1.name, &1}),
       lifecycle: Base.lifecycle(base, config, rules, base_totals),
-      written: Enum.reject(written, &is_nil/1),
-      notes: if(base, do: base.notes ++ ledger_notes, else: []),
+      overdue: Deadlines.overdue(Enum.map(results, & &1.debt)),
+      written: for(%{written: written} when written != nil <- results, do: written),
+      notes: if(base, do: base.notes ++ ledger_notes, else: []) ++ deadline_notes(config),
       today: run.today
     }
+  end
+
+  # Who asks for failing deadlines and has no rule that looks at them would never hear of it.
+  defp deadline_notes(config) do
+    if config.deadlines[:on_due] == :fail and
+         not Enum.any?(config.rules, &(&1.source == DebtTags)),
+       do: [
+         "deadlines: [on_due: :fail] checks nothing: no rule has source: :debt_tags, which counts the " <>
+           "calls of tagged code"
+       ],
+       else: []
   end
 
   defp validate_opts(opts) do
@@ -210,26 +224,32 @@ defmodule DebtCeiling.Runner do
     end
   end
 
-  # Returns the rule's outcome and the `{rule, old, new}` it wrote, or nil.
+  # The rule's outcome, the `{rule, old, new}` it wrote (or nil) and, for a rule on debt tags, its
+  # findings.
   defp run_rule(%Rule{} = rule, run) do
     if rule.policy == :ledger and LedgerBase.compiled?(rule) do
-      {source_failed(rule, LedgerBase.compiled_message(rule)), nil}
+      result({source_failed(rule, LedgerBase.compiled_message(rule)), nil})
     else
       case head_findings(rule, run.context) do
         {:ok, findings, notes} ->
           {outcome, written} = judge(rule, {:ok, findings}, run)
-          {%{outcome | notes: outcome.notes ++ notes}, written}
+          debt = if rule.source == DebtTags, do: findings, else: []
+          outcome = Deadlines.judge(outcome, debt, run.mode)
+          result({%{outcome | notes: outcome.notes ++ notes}, written}, debt)
 
         # The tier is about debt, not about a project that is broken.
         {:error, {:not_compiled, message}} ->
           {outcome, written} = judge(rule, {:error, message}, run)
-          {%{outcome | status: :fail}, written}
+          result({%{outcome | status: :fail}, written})
 
         {:error, message} ->
-          judge(rule, {:error, message}, run)
+          result(judge(rule, {:error, message}, run))
       end
     end
   end
+
+  defp result({outcome, written}, debt \\ []),
+    do: %{outcome: outcome, written: written, debt: debt}
 
   defp judge(%Rule{policy: :ceiling} = rule, head, run),
     do: RunnerCeiling.run(rule, run.mode, run.root, head, run.base_totals[rule.name])

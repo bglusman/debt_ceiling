@@ -27,7 +27,8 @@ defmodule DebtCeiling.Config do
   `debt_tags:` tags code the project cannot edit, `[{Module, opts} | {{Module, :fun, arity}, opts}]`,
   with the keys of `@doc debt:` (see `DebtCeiling.Tags`); any problem with an entry is a config error,
   and `debt_tags` holds the built `DebtCeiling.Tags.Tag`s. `deadlines: [on_due: :warn | :fail]` (default
-  `:warn`) is what an overdue tag does when the tag does not say.
+  `:warn`) is what a tag whose `until:` date has passed does when the tag does not say: `:fail` fails
+  `mix debt_ceiling` while the tag has calls.
   """
 
   alias DebtCeiling.{Files, Packs, Rule, Tags}

@@ -1,4 +1,4 @@
-defmodule Mix.Tasks.DebtCeiling.EnvironmentTest do
+defmodule Mix.Tasks.DebtCeiling.DebtTagsEnvironmentTest do
   # The environment decides what is compiled, and so what a `:debt_tags` rule counts.
   use ExUnit.Case, async: true
 

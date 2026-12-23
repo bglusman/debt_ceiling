@@ -3,14 +3,14 @@ defmodule DebtCeiling.Compiler.Messages do
   # The texts of the `:debt_ceiling` compiler. They are read by people and by coding agents, so each says
   # what happened, where, and what to do about it.
 
-  alias DebtCeiling.{Baseline, Join}
+  alias DebtCeiling.{Baseline, Join, Words}
   alias DebtCeiling.Compiler.{Message, NewCalls}
   alias DebtCeiling.Tags.Tag
 
+  import DebtCeiling.Words, only: [count: 2, one_line: 1, some: 1]
+
   @typedoc "The debt rule's name and tier; the tier is nil when the config has no such rule."
   @type rule :: %{name: atom(), tier: DebtCeiling.Rule.tier() | nil}
-
-  @named_files 3
 
   @doc false
   # A call of tagged code that is not in the baseline. `fails?` makes it an error.
@@ -34,9 +34,6 @@ defmodule DebtCeiling.Compiler.Messages do
 
   defp instead(%Tag{instead: nil}), do: ""
   defp instead(%Tag{instead: instead}), do: "Use #{one_line(instead)}. "
-
-  # A heredoc has line breaks.
-  defp one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
@@ -93,6 +90,43 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   @doc false
+  # The calls in one file of a tag whose deadline passed `days` ago. A warning whatever `on_due:` is: a
+  # date fails `mix debt_ceiling`, never a compile.
+  @spec overdue([Join.site(), ...], pos_integer()) :: Message.t()
+  def overdue([%{caller: caller, callee_tag: tag, file: file} | _] = sites, days) do
+    callee = Join.callee_name(tag.target)
+
+    calls =
+      cond do
+        Enum.any?(sites, &(&1.caller != caller)) ->
+          "#{length(sites)} calls of #{callee} in #{file}"
+
+        match?([_], sites) ->
+          "#{Join.caller_name(caller)} calls #{callee}"
+
+        true ->
+          "#{Join.caller_name(caller)} calls #{callee} (#{length(sites)} times)"
+      end
+
+    %Message{
+      text:
+        "debt: #{calls}, overdue since #{tag.until} (#{count(days, "day")}): " <>
+          Words.reason(tag.reason),
+      places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+    }
+  end
+
+  @doc false
+  # What stands for the overdue calls that are not printed.
+  @spec more_overdue(pos_integer()) :: Message.t()
+  def more_overdue(calls) do
+    %Message{
+      text: "debt: and #{count(calls, "more call")} of overdue tags: run mix debt_ceiling",
+      places: []
+    }
+  end
+
+  @doc false
   # The last line of a compile that new calls fail.
   @spec failed(pos_integer(), boolean()) :: String.t()
   def failed(count, umbrella?) do
@@ -120,16 +154,9 @@ defmodule DebtCeiling.Compiler.Messages do
   def tag_problems(tag, root) do
     file = Join.tag_file(tag, root) || tag.file
 
-    place =
-      cond do
-        file == nil -> ""
-        tag.line == nil -> " (#{file})"
-        true -> " (#{file}:#{tag.line})"
-      end
-
     message =
       problem(
-        "the tag of #{Join.callee_name(tag.target)}#{place} has problems: " <>
+        "the tag of #{Join.callee_name(tag.target)}#{Join.tag_place(tag, root)} has problems: " <>
           Enum.join(tag.problems, "; ")
       )
 
@@ -209,15 +236,4 @@ defmodule DebtCeiling.Compiler.Messages do
   @spec problem(String.t(), :warning | :error) :: Message.t()
   def problem(text, severity \\ :warning),
     do: %Message{text: "debt: " <> text, severity: severity}
-
-  defp some(names) do
-    case Enum.split(names, @named_files) do
-      {names, []} -> Enum.join(names, ", ")
-      {names, rest} -> "#{Enum.join(names, ", ")} and #{length(rest)} more"
-    end
-  end
-
-  defp count(list, noun) when is_list(list), do: count(length(list), noun)
-  defp count(1, noun), do: "1 #{noun}"
-  defp count(n, noun), do: "#{n} #{noun}s"
 end

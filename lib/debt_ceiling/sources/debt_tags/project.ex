@@ -7,7 +7,7 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # The files, the tags and the records of each app come from the compiler's own modules (`Compiler.App`,
   # `Compiler.AppTags`, `Calls`), so that both count the same calls.
 
-  alias DebtCeiling.{Build, Calls, Context, Files, Join}
+  alias DebtCeiling.{Build, Calls, Context, Files, Join, Words}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags}
   alias DebtCeiling.Runner.Once
@@ -18,17 +18,15 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
           records: [Calls.t()],
           tags: Join.tags(),
           own: MapSet.t(module()),
-          notes: [String.t()],
+          missing: [Tag.t()],
           unread: [{module(), String.t()}],
           other_arities: [{Tag.target(), [Tag.target(), ...], String.t()}]
         }
 
-  @named_files 3
-
   @doc false
-  # `unread` and `other_arities` are of packages without docs (`AppTags.read/4`,
-  # `ConfigTags.other_arities/3`).
-  # `own` are the modules of the project itself, as opposed to its dependencies'. `glob` is for the
+  # `own` are the modules of the project itself, as opposed to its dependencies', and `missing` the
+  # config's tags on functions that are not there. `unread` and `other_arities` are of packages without
+  # docs (`AppTags.read/4`, `ConfigTags.other_arities/3`). `glob` is for the
   # files the source reads: the compile may just have generated some.
   @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()} | Build.failure()
   def read(%Context{} = ctx, glob) do
@@ -203,14 +201,13 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
 
     with nil <- Enum.find(read, &match?({:error, _message}, &1)) do
       apps = Enum.map(read, &elem(&1, 1))
-      missing = apps |> Enum.flat_map(& &1.missing) |> Enum.uniq()
 
       {:ok,
        %{
          tags:
            Enum.reduce(apps, %{}, &Map.merge(&2, &1.tags, fn _, a, b -> whole_function(a, b) end)),
          own: MapSet.new(Enum.flat_map(apps, & &1.own)),
-         notes: Enum.map(missing, &ConfigTags.text/1),
+         missing: apps |> Enum.flat_map(& &1.missing) |> Enum.uniq(),
          unread: apps |> Enum.flat_map(& &1.unread) |> Enum.uniq(),
          other_arities: apps |> Enum.flat_map(& &1.other_arities) |> Enum.uniq()
        }}
@@ -227,13 +224,6 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # The compiler's messages start with what they are about.
   defp message(%{text: text}), do: String.replace_prefix(text, "debt: ", "")
 
-  defp named(files) do
-    case files |> Enum.sort() |> Enum.split(@named_files) do
-      {files, []} -> Enum.join(files, ", ")
-      {files, rest} -> "#{Enum.join(files, ", ")} and #{length(rest)} more"
-    end
-  end
-
-  defp count([_file]), do: "1 file"
-  defp count(files), do: "#{length(files)} files"
+  defp named(files), do: files |> Enum.sort() |> Words.some()
+  defp count(files), do: Words.count(files, "file")
 end

@@ -32,6 +32,22 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   A tag in `debt_tags:` on a function that its module does not have counts nothing: a note says so.
 
+  ## Deadlines
+
+  A call of a tag whose `until:` date has passed is overdue. The report starts with the overdue tags, and
+  `DebtCeiling.Report` has them in `overdue`. They change no status, unless `on_due: :fail` is set, in the
+  tag or for all tags in `deadlines:` (the tag's own setting wins): then the rule fails, whatever its tier,
+  until no call is left or the date is moved. That is no violation of the ceiling, so a local run still
+  writes a fall. `mix debt_ceiling.update` writes the counts and does not fail for it.
+
+  Today is the date in UTC, or `--today`; the day of the deadline itself is not overdue. Deadlines are for
+  the tags of the project's own code and those in `debt_tags:`; a dependency's own `until:` and `on_due:` are
+  not looked at.
+
+  A tag that may be meant to have a deadline, or another one, gets a note: one with a bad `until:`, such as
+  `"2027-06-30"`, a bad `on_due:`, an `on_due:` without `until:`, or an unknown key, which may be a misspelt
+  one. While such a tag has calls the rule is `:review`, or `:fail` with `on_due: :fail`.
+
   ## Compiling
 
   The project is compiled first, as `mix compile` does, with warnings that are not errors: by the Mix
@@ -51,7 +67,8 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   @behaviour DebtCeiling.Source
 
-  alias DebtCeiling.{Context, Files, Finding, Join}
+  alias DebtCeiling.{Context, Deadlines, Files, Finding, Join, Words}
+  alias DebtCeiling.Compiler.ConfigTags
   alias DebtCeiling.Sources.DebtTags.{Project, Unread}
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Tags.Tag
@@ -110,7 +127,10 @@ defmodule DebtCeiling.Sources.DebtTags do
           "debt_tags:, and each tag once, with a ceiling for each tag.",
         generated,
         "Not counted: calls from the tagged module itself, dynamic calls, and files Mix does not " <>
-          "compile (.exs)."
+          "compile (.exs).",
+        "A tag of the project with until: is overdue from the day after that date (UTC) while it " <>
+          "has calls. The report starts with the overdue tags. They fail the run, whatever the tier, " <>
+          "only with on_due: :fail in the tag or in deadlines:."
       ],
       "\n"
     )
@@ -120,7 +140,7 @@ defmodule DebtCeiling.Sources.DebtTags do
   def findings(%Context{} = ctx, opts) do
     with {:ok, opts} <- validate_opts(opts),
          :ok <- check_scripts(ctx),
-         {:ok, %{records: records, tags: tags, own: own, notes: notes} = read} <-
+         {:ok, %{records: records, tags: tags, own: own, missing: missing} = read} <-
            Project.read(ctx, file_glob(opts)),
          sites = Join.call_sites(records, tags, opts),
          {:ok, unread} <- Unread.check(ctx, read, sites, opts) do
@@ -133,10 +153,12 @@ defmodule DebtCeiling.Sources.DebtTags do
             do: tag
 
       {:ok,
-       Enum.map(sites, &call(&1, ctx.rule.name)) ++
+       Enum.map(sites, &call(&1, ctx)) ++
          (declared
-          |> Enum.map(&tag(&1, ctx.rule.name, ctx.root))
-          |> Enum.sort_by(& &1.key)), notes ++ unread ++ skipped_scripts(ctx)}
+          |> Enum.map(&tag(&1, &1.target in called, ctx))
+          |> Enum.sort_by(& &1.key)),
+       Enum.map(missing, &ConfigTags.text/1) ++
+         problem_notes(declared, called, ctx) ++ unread ++ skipped_scripts(ctx)}
     end
   end
 
@@ -167,7 +189,21 @@ defmodule DebtCeiling.Sources.DebtTags do
     end
   end
 
-  defp call(%{callee_tag: tag, at: at} = site, rule) do
+  # A tag that may be meant to have a deadline, or another one, is named, called or not.
+  defp problem_notes(tags, called, ctx) do
+    for tag <- Enum.sort_by(tags, &Join.callee_name(&1.target)),
+        [_ | _] = problems <- [Deadlines.problems(tag)] do
+      fails =
+        if tag.target in called and Deadlines.on_due(tag, ctx.config) == :fail,
+          do: "; with on_due: :fail, mix debt_ceiling fails until they are fixed",
+          else: ""
+
+      "the tag of #{Join.callee_name(tag.target)}#{Join.tag_place(tag, ctx.root)} has problems: " <>
+        Enum.join(problems, "; ") <> fails
+    end
+  end
+
+  defp call(%{callee_tag: tag, at: at} = site, ctx) do
     # The line is of the file the call is written in.
     {line, place} =
       case at do
@@ -176,41 +212,41 @@ defmodule DebtCeiling.Sources.DebtTags do
       end
 
     Finding.new(
-      rule: rule,
+      rule: ctx.rule.name,
       kind: :debt_call,
       file: site.file,
       line: if(line != 0, do: line),
       key: Join.site_key(site),
       scope: site.caller,
-      message: "calls #{Join.callee_name(tag.target)}#{place}, tagged as debt: #{why(tag)}"
+      message: "calls #{Join.callee_name(tag.target)}#{place}, tagged as debt: #{why(tag)}",
+      data: Deadlines.call_data(tag, ctx.today)
     )
   end
 
-  defp tag(tag, rule, root) do
-    [file | _] = key = Join.tag_key(tag, root)
+  defp tag(tag, called?, ctx) do
+    [file | _] = key = Join.tag_key(tag, ctx.root)
+
+    # What a dependency says about its deadline is not looked at.
+    problems = if tag.dependency?, do: tag.problems -- tag.deadline_problems, else: tag.problems
 
     problems =
-      if tag.problems == [],
-        do: "",
-        else: "; the tag has problems: #{Enum.join(tag.problems, "; ")}"
+      if problems == [], do: "", else: "; the tag has problems: #{Enum.join(problems, "; ")}"
 
     Finding.new(
-      rule: rule,
+      rule: ctx.rule.name,
       kind: :debt_tag,
       file: file,
       line: tag.line,
       key: key,
-      message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}"
+      message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}",
+      data: if(called?, do: Deadlines.tag_data(tag, ctx.config, ctx.today), else: %{})
     )
   end
 
   defp why(%Tag{reason: reason, instead: instead}) do
-    reason = if reason, do: one_line(reason), else: "no reason given"
-    if instead, do: "#{reason} (use #{one_line(instead)})", else: reason
+    reason = if reason, do: Words.one_line(reason), else: "no reason given"
+    if instead, do: "#{reason} (use #{Words.one_line(instead)})", else: reason
   end
-
-  # A heredoc has line breaks.
-  defp one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   defp module({module, _fun, _arity}), do: module
   defp module(module), do: module

@@ -502,7 +502,7 @@ defmodule DebtCeiling.ConfigTest do
       assert {:ok, %Config{debt_tags: [poison, jason]}} = Config.load(dir)
 
       assert %DebtCeiling.Tags.Tag{target: HTTPoison, instead: "Req", source: :config} = poison
-      assert %DebtCeiling.Tags.Tag{target: {Jason, :decode!, 1}, on_due: :warn} = jason
+      assert %DebtCeiling.Tags.Tag{target: {Jason, :decode!, 1}, on_due: nil} = jason
     end
 
     test "default to none", %{tmp_dir: dir} do

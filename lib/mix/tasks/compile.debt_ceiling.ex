@@ -31,6 +31,19 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       debt: 12 known call sites of tagged code in files just compiled
 
+  A call of a tag whose `until:` date has passed, the baseline's calls too, in the files just compiled (all
+  of them are in the report of `mix debt_ceiling`):
+
+      debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 (12 days): pricing v1.
+
+  When more than one function of a file calls it, they share a line:
+
+      debt: 10 calls of MyApp.Pricing.compute/2 in lib/orders.ex, overdue since 2027-06-30 (12 days): pricing v1.
+
+  After ten such lines there is only the number of the calls left. Editors get a diagnostic for each call.
+  Today is the date in UTC, and the day of the deadline itself is not overdue. A dependency's own tags are
+  never overdue.
+
   A counted file that no app compiles in this environment (`test/support` in `:dev`, say) counts with its
   rows in the baseline, and the message says how many of the calls are counted so.
 
@@ -45,6 +58,10 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
   `elixirc_options`), a new call that raises the ceiling fails the compile if its tag has `strict: true`
   or `.debt_ceiling.exs` sets `warnings: :compiler`. `mix test --warnings-as-errors` does not pass the
   switch to compilers other than Elixir's; set the option in `elixirc_options` for that.
+
+  A missed deadline never fails a compile, whatever `on_due:`, `strict:` and the warning settings are: with
+  `on_due: :fail` it is `mix debt_ceiling` that fails. A date must not stop people from compiling code that
+  nobody changed.
 
   The tags of code compiled without docs (`docs: false` in `elixirc_options`) cannot be read; those in the
   config still work. With a rule that counts debt tags, or a baseline of them, each compile says so in one
@@ -133,7 +150,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
     # Mix prints nothing for a custom compiler's diagnostics.
     shell = Mix.shell()
-    Enum.each(result.messages, &shell.error(&1.text))
+    for %{print?: true, text: text} <- result.messages, do: shell.error(text)
     if result.failed > 0, do: shell.error(Messages.failed(result.failed, App.siblings(app) != []))
     if result.known > 0, do: shell.info(Messages.known(result.known))
 

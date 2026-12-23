@@ -8,8 +8,14 @@ defmodule DebtCeiling.Tags do
 
   Keys: `reason` (required, a string), `instead` (a string naming a module or `Module.fun/arity`;
   a module in `@doc` metadata would create a compile-time dependency), `until` (a `Date`), `strict`
-  (a boolean, default `false`) and `on_due` (`:warn`, the default, or `:fail`). Unknown keys and a
-  missing `reason` are reported. A tag read from docs keeps its problems; in config they are errors.
+  (a boolean, default `false`) and `on_due` (`:warn` or `:fail`; without it the config's `deadlines:`
+  decides, `:warn` by default). Unknown keys, a missing `reason` and an `on_due` without `until` are
+  reported. A tag read from docs keeps its problems; in config they are errors.
+
+  A call of a tag whose `until` has passed is overdue. That is reported loudly and fails nothing, unless
+  `on_due` is `:fail`: then `mix debt_ceiling` fails until no call is left or the date is moved. The date
+  is compared with today's in UTC, and the day itself is not overdue. Deadlines are for the tags a project
+  writes: a dependency's own `until` is shown when code starts to call it, and never makes a tag overdue.
 
   A function with default arguments has one tag: calls of any arity it accepts are calls of that one
   function, named at its full arity. A config tag may give any of those arities.
@@ -29,8 +35,16 @@ defmodule DebtCeiling.Tags do
     function has not been looked up.
     `source` says where it was declared; `file` is the source file a doc tag was compiled from (as the
     compiler recorded it) or `".debt_ceiling.exs"` for a config tag, and `line` the line of the `def` or
-    `defmodule` (on Elixir 1.17, of the function's first `@doc`; nil for a config tag). `problems` lists what is wrong with the tag's keys; a key with
-    a bad value is left at its default.
+    `defmodule` (on Elixir 1.17, of the function's first `@doc`; nil for a config tag). `on_due` is nil when
+    the tag does not say.
+
+    `problems` lists what is wrong with the tag's keys; a key with a bad value is left at its default.
+    `deadline_problems` are those of them that may hide a deadline or what it does: a bad or repeated
+    `until` or `on_due`, an `on_due` without `until`, an unknown key (it may be a misspelt one), or a tag that is
+    no keyword list.
+
+    `dependency?` is true for a tag in the docs of a dependency, whose deadline does not count here. It is
+    set when a project's tags are read together, not by `DebtCeiling.Tags.from_docs/1`.
     """
 
     @enforce_keys [:target]
@@ -40,12 +54,14 @@ defmodule DebtCeiling.Tags do
       :reason,
       :instead,
       :until,
+      :on_due,
       strict: false,
-      on_due: :warn,
       source: :doc,
       file: nil,
       line: nil,
-      problems: []
+      problems: [],
+      deadline_problems: [],
+      dependency?: false
     ]
 
     @type target :: {module(), atom(), arity()} | module()
@@ -57,18 +73,32 @@ defmodule DebtCeiling.Tags do
             instead: String.t() | nil,
             until: Date.t() | nil,
             strict: boolean(),
-            on_due: :warn | :fail,
+            on_due: :warn | :fail | nil,
             source: :doc | :moduledoc | :config,
             file: String.t() | nil,
             line: pos_integer() | nil,
-            problems: [String.t()]
+            problems: [String.t()],
+            deadline_problems: [String.t()],
+            dependency?: boolean()
           }
   end
 
   alias DebtCeiling.{AtomicFile, Calls}
 
   @keys [:reason, :instead, :until, :strict, :on_due]
-  @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: :warn]
+  @defaults [reason: nil, instead: nil, until: nil, strict: false, on_due: nil]
+  @not_keyword "debt tag must be a keyword list"
+  @bad_until "until must be a Date"
+  @bad_on_due "on_due must be :warn or :fail"
+  @no_until "on_due does nothing without until"
+  @deadline_problems [
+    @not_keyword,
+    @bad_until,
+    @bad_on_due,
+    @no_until,
+    "duplicate key :until",
+    "duplicate key :on_due"
+  ]
   @config_file ".debt_ceiling.exs"
   @entry_shape "{Module, opts} or {{Module, :fun, arity}, opts}"
 
@@ -76,7 +106,8 @@ defmodule DebtCeiling.Tags do
   Validates a tag's keyword list.
 
   Returns every key, in the order `reason`, `instead`, `until`, `strict`, `on_due`, with the default
-  in place of a missing or bad value, and the problems found, each naming its key. Never raises.
+  (nil, and `false` for `strict`) in place of a missing or bad value, and the problems found, each naming
+  its key. Never raises.
   """
   @spec parse(term()) :: {keyword(), [String.t()]}
   def parse(meta) do
@@ -95,11 +126,15 @@ defmodule DebtCeiling.Tags do
 
       {normalized,
        Enum.map(duplicates, &"duplicate key #{inspect(&1)}") ++
-         Enum.map(unknown, &"unknown key #{inspect(&1)}") ++ Enum.reverse(problems)}
+         Enum.map(unknown, &"unknown key #{inspect(&1)}") ++
+         Enum.reverse(problems) ++ no_until(normalized, keys)}
     else
-      {@defaults, ["debt tag must be a keyword list"]}
+      {@defaults, [@not_keyword]}
     end
   end
+
+  defp no_until(normalized, keys),
+    do: if(normalized[:on_due] != nil and :until not in keys, do: [@no_until], else: [])
 
   defp check(:reason, :error), do: {:error, "reason is required"}
 
@@ -116,12 +151,17 @@ defmodule DebtCeiling.Tags do
     )
   end
 
-  defp check(:until, {:ok, %Date{} = date}), do: {:ok, date}
-  defp check(:until, {:ok, _}), do: {:error, "until must be a Date"}
+  # A date struct can be written out with any fields, and one of another calendar may not compare.
+  defp check(:until, {:ok, %Date{calendar: Calendar.ISO, year: y, month: m, day: d} = date})
+       when is_integer(y) and is_integer(m) and is_integer(d) do
+    if Calendar.ISO.valid_date?(y, m, d), do: {:ok, date}, else: {:error, @bad_until}
+  end
+
+  defp check(:until, {:ok, _}), do: {:error, @bad_until}
   defp check(:strict, {:ok, strict}) when is_boolean(strict), do: {:ok, strict}
   defp check(:strict, {:ok, _}), do: {:error, "strict must be a boolean"}
   defp check(:on_due, {:ok, on_due}) when on_due in [:warn, :fail], do: {:ok, on_due}
-  defp check(:on_due, {:ok, _}), do: {:error, "on_due must be :warn or :fail"}
+  defp check(:on_due, {:ok, _}), do: {:error, @bad_on_due}
   defp check(key, :error), do: {:ok, @defaults[key]}
 
   defp non_blank_string(key, value, not_string) do
@@ -131,6 +171,9 @@ defmodule DebtCeiling.Tags do
       true -> {:ok, value}
     end
   end
+
+  defp deadline_problem?("unknown key " <> _key), do: true
+  defp deadline_problem?(problem), do: problem in @deadline_problems
 
   @doc """
   Reads the tags in a compiled module's docs (`Code.fetch_docs/1`).
@@ -256,7 +299,8 @@ defmodule DebtCeiling.Tags do
           source: source,
           file: file,
           line: line,
-          problems: problems
+          problems: problems,
+          deadline_problems: Enum.filter(problems, &deadline_problem?/1)
         ]
     )
   end
@@ -338,7 +382,7 @@ defmodule DebtCeiling.Tags do
         }
 
   @cache_tag :debt_ceiling_tags
-  @cache_version 2
+  @cache_version 4
   # The package's own version, fixed when it is compiled: a cache from another version may hold tags
   # of another shape.
   @package_version Mix.Project.config()[:version]

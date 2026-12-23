@@ -280,6 +280,114 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert %{known: 2, compiled?: true} = run(app, config, manifest)
   end
 
+  describe "an overdue tag" do
+    setup %{tmp_dir: root, app: app} do
+      # Whatever would fail a new call's compile.
+      {:ok, config} =
+        Config.from_keyword(
+          [
+            debt_tags: [
+              {Old, reason: "r", until: ~D[2027-06-30], strict: true, on_due: :fail},
+              {{A, :unused, 0}, reason: "r", until: ~D[2027-06-30]}
+            ],
+            warnings: :compiler,
+            deadlines: [on_due: :fail]
+          ],
+          root
+        )
+
+      rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.run/0", "Old"] => 2}
+      :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
+      :ok = Calls.write(app.calls_dir, record(app))
+      %{config: config}
+    end
+
+    defp overdue(app, config, today, manifest \\ %Manifest{}) do
+      result = Check.run(app, config, manifest, true, today)
+      {Enum.filter(result.messages, &(&1.text =~ "overdue")), result}
+    end
+
+    test "is printed for the calls in files just compiled, known ones too, and fails nothing", %{
+      app: app,
+      config: config
+    } do
+      # The day itself is not overdue.
+      assert {[], %{known: 2}} = overdue(app, config, ~D[2027-06-30])
+
+      assert {[message], %{known: 2, failed: 0, files: files}} =
+               overdue(app, config, ~D[2027-07-02])
+
+      assert message.text ==
+               "debt: A.run/0 calls Old (2 times), overdue since 2027-06-30 (2 days): r."
+
+      assert message.severity == :warning
+      assert message.places == [{"lib/a.ex", 2}, {"lib/a.ex", 3}]
+
+      assert {[], _} = overdue(app, config, ~D[2027-07-02], %Manifest{files: files})
+    end
+
+    test "is printed for a new call too, and with a baseline that cannot be read", %{
+      app: app,
+      config: config
+    } do
+      rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1}
+      :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
+      assert {[_], %{failed: 2, messages: messages}} = overdue(app, config, ~D[2027-07-02])
+      # The new call comes last.
+      assert [_, new] = messages
+      assert new.text =~ "A.run/0 now calls Old (r, due 2027-06-30)"
+
+      File.write!(Path.join(app.root, ".debt_ceiling/debt_calls.txt"), "<<<<<<< HEAD\n")
+      assert {[_], %{messages: messages}} = overdue(app, config, ~D[2027-07-02])
+      assert Enum.any?(messages, &(&1.text =~ "merge conflict markers"))
+    end
+  end
+
+  test "of more than ten overdue lines the rest is a number, and has its diagnostics", %{
+    app: app
+  } do
+    modules = for i <- 1..13, do: Module.concat(Old, "M#{i}")
+
+    # The last one fails the run, and the one before it is the oldest.
+    tags =
+      for {module, i} <- Enum.with_index(modules, 1) do
+        until = if i == 12, do: ~D[2026-01-01], else: ~D[2027-06-30]
+        {module, [reason: "r", until: until] ++ if(i == 13, do: [on_due: :fail], else: [])}
+      end
+
+    {:ok, config} = Config.from_keyword([debt_tags: tags], app.root)
+
+    calls =
+      for {module, i} <- Enum.with_index(modules, 1), caller <- [:a, :b] do
+        %{
+          caller: {A, caller, 0},
+          callee: {module, :go, 1},
+          line: i,
+          kind: :remote_function,
+          via_macro: false
+        }
+      end
+
+    :ok = Calls.write(app.calls_dir, record(app, calls: calls))
+    result = Check.run(app, config, %Manifest{}, false, ~D[2027-07-02])
+    overdue = Enum.filter(result.messages, &(&1.text =~ "overdue"))
+    {printed, silent} = Enum.split_with(overdue, & &1.print?)
+
+    assert [
+             "debt: 2 calls of Old.M13 in lib/a.ex, overdue since" <> _,
+             "debt: 2 calls of Old.M12" <> _ | _
+           ] =
+             Enum.map(printed, & &1.text)
+
+    assert length(printed) == 11
+
+    assert List.last(printed).text ==
+             "debt: and 6 more calls of overdue tags: run mix debt_ceiling"
+
+    assert length(silent) == 3
+    assert length(Enum.flat_map(overdue, & &1.places)) == 26
+  end
+
   test "the debt rule's name, tier, paths and options apply", %{app: app, config: config} do
     :ok = Calls.write(app.calls_dir, record(app))
     row = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1}
