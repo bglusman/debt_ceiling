@@ -33,7 +33,7 @@ defmodule DebtCeiling.MixProject do
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       # Only for `mix debt_ceiling.install`: everything else works without it. The tests also use the
       # Jason it brings, to read the JSON report (Elixir's own JSON is new in 1.18).
-      {:igniter, "~> 0.6", optional: true}
+      {:igniter, "~> 0.6 and >= 0.6.11", optional: true}
     ]
   end
 
