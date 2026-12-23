@@ -159,6 +159,9 @@ Leave the file out of the rule's paths or compile it with debug info, which Mix 
 project of 2,000 modules, reading the 200 that had an `apply/3` added no measurable compile time (CPU time
 within 3%, the spread between runs).
 
+A [pattern rule](configuration.md#pattern-rules) on `{:call, Module, :fun}` counts the same calls, read
+from the source: it takes a "literal" as defined here, and also counts a `defdelegate` to the module.
+
 ### Build records
 
 The project is compiled first, and the rule needs a record of each file as it is now. A record also lists

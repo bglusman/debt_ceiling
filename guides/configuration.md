@@ -149,7 +149,9 @@ compiled, and aliases and imports are resolved.
 [
   rules: [
     # Remote calls (also piped calls, with or without parentheses, and captures). Give one function
-    # name, a list, or :any, and optionally an arity.
+    # name, a list, or :any, and optionally an arity. `apply(M, :f, [a])`, `Function.capture(M, :f, 1)`
+    # and `defdelegate f(a), to: M` count as calls of `M.f/1` too, when module and function are
+    # literals and the arguments a list of known length (see below).
     config_reads: [pattern: {:call, Application, [:get_env, :fetch_env]}],
     sleeps: [pattern: {:call, Process, :sleep, 1}, tier: :reviewed],
     # Each reference to a module, aliases expanded (not the alias line itself). An Elixir module
@@ -194,6 +196,16 @@ Options:
   read config.
 - `exempt_marker:` - a comment text. A comment containing it after code exempts that line; a comment line
   containing it exempts the next line.
+
+A call that goes round the rule is counted: `apply(MyApp.Config, :get, [key])` (also `Kernel.apply/3`,
+`:erlang.apply/3` and `x |> apply(:get, [key])`), `Function.capture(MyApp.Config, :get, 1)` and
+`defdelegate get(key), to: MyApp.Config` (`as: :fetch` for another name) are calls of
+`MyApp.Config.get/1`. "Literal" is what it is for [debt tags](debt-tags.md) (its apply/3 section):
+the module and the function are atoms after expansion (an alias, `__MODULE__`, an atom), and the
+arguments a list of known length, whose elements may be anything, or the arity an integer. A module or
+function in a variable, `apply(mod, :f, args)` and `apply(Mod, :f, [a | rest])` cannot be seen. Unlike
+debt tags, a pattern rule counts them in module-body code too. A `defdelegate` is counted as a call from
+the function it defines; with a default argument it counts at each arity.
 
 Calls and structs inside typespecs do not count. An unqualified call counts when its module is imported
 and the import's `only:`/`except:` allow it (with `:any`, only when `only:` names it).

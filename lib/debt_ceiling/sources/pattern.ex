@@ -6,7 +6,15 @@ defmodule DebtCeiling.Sources.Pattern do
 
     * `{:call, Module, :fun | [:fun] | :any}` and `{:call, Module, :fun | [:fun] | :any, arity}` - a
       remote call after alias expansion, a piped call (the piped value counts in the arity, with or
-      without parentheses) or a capture (`&Module.fun/2`). An unqualified call counts when `Module` is imported and the import's
+      without parentheses) or a capture (`&Module.fun/2`). It also counts the calls that go round a
+      rule: `apply(Module, :fun, [a, b])` (also `Kernel.apply/3`, `:erlang.apply/3` and a pipe into
+      it), `Function.capture(Module, :fun, 2)` and `defdelegate fun(a, b), to: Module` (`as:` names
+      the function it delegates to). The module and function must be atoms after expansion (an
+      alias, `__MODULE__`, an atom) and the arguments a list of known length (the elements may be
+      anything), or the arity an integer, as for debt tags: `apply(mod, :f, args)` and
+      `apply(Mod, :f, [a | rest])` are not seen. Unlike debt tags, a pattern rule counts them in
+      module-body code too, and in a module that is the callee itself. A `defdelegate` counts as a
+      call from the function it defines, with a default argument giving it each arity. An unqualified call counts when `Module` is imported and the import's
       `only:`/`except:` allow that name and arity. The AST alone does not say what a module exports,
       so with `:any` an unqualified call counts only when `only:` names it. Calls inside typespecs do
       not count.
@@ -193,7 +201,7 @@ defmodule DebtCeiling.Sources.Pattern do
       matched ->
         {ns, texts} = Enum.unzip(matched)
         text = texts |> Enum.uniq() |> Enum.join(" and ")
-        [{id(node), line(node), env.scope, Enum.max(ns), text} | found]
+        [{id(node), line(node), scope(node, env), Enum.max(ns), text} | found]
     end
   end
 
@@ -233,6 +241,16 @@ defmodule DebtCeiling.Sources.Pattern do
 
     ast
   end
+
+  # A `defdelegate` is a call from the function it defines.
+  defp scope({:defdelegate, _, [head | _]}, %{module: module} = env) when module != nil do
+    case head_arities(head) do
+      {name, arities} -> {module, name, List.last(arities)}
+      nil -> env.scope
+    end
+  end
+
+  defp scope(_node, env), do: env.scope
 
   defp id({_form, meta, _args}) when is_list(meta), do: meta[@id]
   defp id(_node), do: nil
@@ -393,17 +411,8 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp matches?({:call, mod, names}, node, env), do: matches?({:call, mod, names, nil}, node, env)
 
-  defp matches?({:call, mod, names, arity}, {{:., _, [target, fun]}, meta, args}, env)
-       when is_atom(fun) and is_list(args) do
-    name?(names, fun) and arity in [nil, call_arity(meta, args)] and
-      Scope.expand(target, env) == mod
-  end
-
-  defp matches?({:call, mod, names, arity}, {fun, meta, args}, env)
-       when is_atom(fun) and is_list(args) and fun not in @special_forms do
-    n = call_arity(meta, args)
-    arity in [nil, n] and imported?(env, mod, names, fun, n)
-  end
+  defp matches?({:call, _mod, _names, _arity} = pattern, node, env),
+    do: direct_call?(pattern, node, env) or indirect_call?(pattern, node, env)
 
   defp matches?({:module, mod}, {:__aliases__, _, _} = node, env),
     do: Scope.expand(node, env) == mod
@@ -414,6 +423,93 @@ defmodule DebtCeiling.Sources.Pattern do
   defp matches?({:attribute, name}, {:@, _, [{name, _, _}]}, _env), do: true
   defp matches?({:match, pattern}, node, env), do: same?(pattern, node, env)
   defp matches?(_pattern, _node, _env), do: false
+
+  defp direct_call?({:call, mod, names, arity}, {{:., _, [target, fun]}, meta, args}, env)
+       when is_atom(fun) and is_list(args) do
+    name?(names, fun) and arity in [nil, call_arity(meta, args)] and
+      Scope.expand(target, env) == mod
+  end
+
+  defp direct_call?({:call, mod, names, arity}, {fun, meta, args}, env)
+       when is_atom(fun) and is_list(args) and fun not in @special_forms do
+    n = call_arity(meta, args)
+    arity in [nil, n] and imported?(env, mod, names, fun, n)
+  end
+
+  defp direct_call?(_pattern, _node, _env), do: false
+
+  # A call made another way, which the AST says as plainly: `apply(M, :f, [a, b])` (also
+  # `Kernel.apply/3` and `:erlang.apply/3`), `Function.capture(M, :f, 2)` and `defdelegate f(a, b), to: M`
+  # (`as:` renames the function). The module and the function are atoms after expansion, and the
+  # arguments a list of known length, as for debt tags (see its guide).
+  defp indirect_call?({:call, mod, names, arity}, node, env) do
+    case indirect(node, env) do
+      {^mod, fun, arities} -> name?(names, fun) and (arity == nil or arity in arities)
+      _ -> false
+    end
+  end
+
+  defp indirect({:apply, _, [module, fun, args]}, env) do
+    if imported?(env, Kernel, :apply, :apply, 3), do: applied(module, fun, args, env)
+  end
+
+  defp indirect({{:., _, [target, :apply]}, _, [module, fun, args]}, env) do
+    if Scope.expand(target, env) in [Kernel, :erlang], do: applied(module, fun, args, env)
+  end
+
+  defp indirect({{:., _, [target, :capture]}, _, [module, fun, arity]}, env)
+       when is_integer(arity) and arity >= 0 do
+    with Function <- Scope.expand(target, env), do: callee(module, fun, [arity], env)
+  end
+
+  defp indirect({:defdelegate, _, [head, opts]}, env) when is_list(opts) do
+    with {name, arities} <- head_arities(head),
+         {:ok, target} <- Keyword.fetch(opts, :to) do
+      callee(target, Keyword.get(opts, :as, name), arities, env)
+    else
+      _ -> nil
+    end
+  end
+
+  defp indirect(_node, _env), do: nil
+
+  defp applied(module, fun, args, env) do
+    case list_length(args) do
+      {:ok, n} -> callee(module, fun, [n], env)
+      :error -> nil
+    end
+  end
+
+  defp callee(module, fun, arities, env) do
+    with mod when mod != nil <- Scope.expand(module, env),
+         true <- is_atom(fun) and fun not in [nil, true, false] do
+      {mod, fun, arities}
+    else
+      _ -> nil
+    end
+  end
+
+  # A list of known length; the elements may be anything. A list with a tail (`[a | rest]`) has none.
+  defp list_length(args) when is_list(args) do
+    case Enum.split(args, -1) do
+      {init, [{:|, _, [_head, []]}]} -> {:ok, length(init) + 1}
+      {_init, [{:|, _, _}]} -> :error
+      _ -> {:ok, length(args)}
+    end
+  end
+
+  defp list_length(_args), do: :error
+
+  # The name and the arities of a `defdelegate` head: a default argument gives it more than one.
+  defp head_arities({:when, _, [head | _]}), do: head_arities(head)
+
+  defp head_arities({name, _, args}) when is_atom(name) and is_list(args) do
+    defaults = Enum.count(args, &match?({:\\, _, _}, &1))
+    {name, Enum.to_list((length(args) - defaults)..length(args))}
+  end
+
+  defp head_arities({name, _, ctx}) when is_atom(name) and is_atom(ctx), do: {name, [0]}
+  defp head_arities(_head), do: nil
 
   defp call_arity(meta, args), do: Keyword.get(meta, :capture_arity, length(args))
 

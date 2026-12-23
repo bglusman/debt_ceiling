@@ -100,7 +100,12 @@ defmodule DebtCeiling.Sources.PatternManyTest do
       assert lines(dir, source, pattern: [{:module, DateTime}, {:call, DateTime, :any}]) ==
                [2, 3, 5, 5, 6, 6]
 
-      assert lines(dir, source, pattern: [{:struct, DateTime}, {:call, System, :os_time}]) == [3]
+      # The apply/3 is a call of System.os_time/0, too.
+      assert lines(dir, source, pattern: [{:struct, DateTime}, {:call, System, :os_time}]) == [
+               3,
+               4
+             ]
+
       assert lines(dir, source, pattern: [{:module, System}, {:struct, DateTime}]) == [3, 4]
     end
 

@@ -12,6 +12,11 @@
   the nodes it matches and everything inside them (`Application.get_env(_, __MODULE__)`, or `use Boundary,
   ...` and the modules in its `deps:`). `--base` lists a rule whose `pattern:` or `except:` changed as
   changed.
+- A `{:call, Module, :fun}` pattern also counts `apply(Module, :fun, [a, b])` (also `Kernel.apply/3`,
+  `:erlang.apply/3` and a pipe into it), `Function.capture(Module, :fun, 2)` and `defdelegate fun(a, b),
+  to: Module` (with `as:`), which were easy ways round a rule. "Literal" is as for debt tags: module and
+  function atoms after expansion, the arguments a list of known length or the capture's arity an integer.
+  Counts of a call rule can rise where these are used: run `mix debt_ceiling.update` and look at the diff.
 - In a match pattern a map matches as in Elixir (`%{}` any map, `%{a: _}` a map with that key; it was
   an exact comparison, so `%{}` matched only an empty map), and a last `...` stands for the rest of a list
   of arguments (it matched nothing before). `...` anywhere else is a config error.
