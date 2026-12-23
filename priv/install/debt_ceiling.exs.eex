@@ -9,7 +9,18 @@
 # `mix debt_ceiling --check`, except in a rule with `tier: :reviewed`, where it is only listed for the
 # reviewer.
 [
+  # Tags for code that is not yours to edit, such as a dependency's. For your own, see `debt_calls`.
+  # debt_tags: [{{Jason, :decode!, 1}, reason: "raises on bad input"}],
   rules: [
+    # Calls of code tagged as debt. To tag a function, put this above it, next to its `@doc "..."`:
+    #
+    #     @doc debt: [reason: "rounds twice"]
+<%= if @no_tags == [] do %>    debt_calls: [source: :debt_tags],<% else %>    #
+    # It would fail every check for now. Take the `#` off when this is solved:
+    #
+<%= for reason <- @no_tags do %>    #   * <%= reason %>
+<% end %>    #
+    # debt_calls: [source: :debt_tags],<% end %>
     # List the files meant to read the application's config in `allowed_in:`, and they do not count.
     config_reads: [
       tier: :reviewed,

@@ -174,6 +174,7 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       assert {:ok, config} = Config.from_keyword(keyword, "/nowhere")
 
       assert Enum.map(config.rules, &{&1.name, &1.tier}) == [
+               debt_calls: :hard,
                config_reads: :reviewed,
                sleeps: :reviewed,
                runtime_atoms: :hard,
@@ -205,7 +206,9 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       <!-- FIXME -->
       """)
 
-      assert {:ok, report} = Runner.run(dir)
+      # The rule on debt tags needs a Mix project: see below.
+      rules = [:config_reads, :sleeps, :runtime_atoms, :io_inspects, :dbg_calls, :todos]
+      assert {:ok, report} = Runner.run(dir, rules: rules)
 
       assert Map.new(report.outcomes, &{&1.rule, &1.total}) == %{
                config_reads: 2,
@@ -242,8 +245,7 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
         File.mkdir_p!(Path.dirname(Path.join(dir, path)))
         File.write!(Path.join(dir, path), application)
         File.write!(Path.join(dir, ".debt_ceiling.exs"), config)
-        assert {:ok, report} = Runner.run(dir)
-        assert %{total: 0} = Enum.find(report.outcomes, &(&1.rule == :config_reads))
+        assert {:ok, %{outcomes: [%{total: 0}]}} = Runner.run(dir, rules: [:config_reads])
       end
     end
 
@@ -268,6 +270,143 @@ defmodule Mix.Tasks.DebtCeiling.InstallTest do
       assert_has_notice(again, &(&1 =~ "Kept your .debt_ceiling.exs"))
       assert_has_notice(again, "Kept your #{@workflow}.")
       refute Enum.any?(again.notices, &(&1 =~ "commit"))
+    end
+  end
+
+  describe "the rule on debt tags" do
+    alias DebtCeiling.Test.MixProject
+
+    @live "    debt_calls: [source: :debt_tags],\n"
+    @off "    # debt_calls: [source: :debt_tags],\n"
+
+    # A real project with the config the installer writes, whose first count is done.
+    defp counted(config) do
+      %{tmp_dir: dir} = DebtCeiling.Test.TmpDir.unique(%{})
+
+      MixProject.write(dir, %{
+        "mix.exs" => MixProject.mix_exs(:shop),
+        ".debt_ceiling.exs" => config,
+        "lib/pricing.ex" => pricing(""),
+        "lib/orders.ex" => orders("x")
+      })
+
+      assert {first, 0} = MixProject.mix(dir, ["debt_ceiling"])
+      {dir, first}
+    end
+
+    defp pricing(tag) do
+      """
+      defmodule Shop.Pricing do
+        #{tag}
+        def round(a), do: a
+      end
+      """
+    end
+
+    defp orders(total) do
+      """
+      defmodule Shop.Orders do
+        def total(x), do: #{total}
+      end
+      """
+    end
+
+    test "starts at zero, and compiles nothing in the next run" do
+      {dir, first} = counted(content(install(), ".debt_ceiling.exs"))
+      refute first =~ "compiling again"
+      refute first =~ "debt:"
+      assert first =~ ".debt_ceiling/debt_calls.txt (none -> 0)"
+
+      for args <- [[], ["--check"]] do
+        assert {output, 0} = MixProject.mix(dir, ["debt_ceiling" | args])
+        assert output =~ "ok debt_calls: 0 (baseline 0)"
+        refute output =~ "ompiling"
+        refute output =~ "debt:"
+        refute output =~ "note:"
+      end
+    end
+
+    # The two examples in the config itself, taken out of their comments.
+    test "counts from the first tag on, in the code or in debt_tags:" do
+      config = content(install(), ".debt_ceiling.exs")
+      assert [_, tag] = Regex.run(~r/^ +# +(@doc debt: .*)$/m, config)
+      {dir, _first} = counted(config)
+
+      MixProject.write(dir, %{"lib/pricing.ex" => pricing(tag)})
+      assert {_output, 0} = MixProject.mix(dir, ["debt_ceiling"])
+      MixProject.write(dir, %{"lib/orders.ex" => orders("Shop.Pricing.round(x)")})
+      assert {output, 1} = MixProject.mix(dir, ["debt_ceiling", "--check"])
+      assert output =~ "rose Shop.Pricing.round/1"
+
+      assert [line, tags] = Regex.run(~r/^  # (debt_tags: .*,)$/m, config)
+      dep = String.replace(tags, "{Jason, :decode!, 1}", "{Shop.Orders, :total, 1}")
+      assert dep != tags
+      {dir, _first} = counted(String.replace(config, line, "  " <> dep))
+
+      MixProject.write(dir, %{
+        "lib/basket.ex" =>
+          "defmodule Shop.Basket do\n  def sum(x), do: Shop.Orders.total(x)\nend\n"
+      })
+
+      assert {output, 1} = MixProject.mix(dir, ["debt_ceiling", "--check"])
+      assert output =~ "rose Shop.Orders.total/1"
+    end
+
+    test "is on when mix.exs has what it needs, before the installation or after it" do
+      igniter = install()
+      config = content(igniter, ".debt_ceiling.exs")
+      assert config =~ @live
+      refute config =~ @off
+      refute Enum.any?(igniter.notices, &(&1 =~ "debt_calls"))
+
+      wired = Map.take(apply_igniter!(igniter).assigns.test_files, ["mix.exs"])
+      assert content(install(wired), ".debt_ceiling.exs") =~ @live
+      assert content(install(umbrella(%{"a" => app("A", "")})), ".debt_ceiling.exs") =~ @live
+    end
+
+    # It would fail from the start, and with it every check.
+    test "is commented out, with the reason, when it cannot work yet" do
+      only_test = ~s([{:debt_ceiling, "~> 0.1", only: :test, runtime: false}])
+      b = app("B", "")
+
+      for {files, reason} <- [
+            {%{"mix.exs" => mix_exs(",\n      elixirc_options: options()")},
+             "mix.exs lacks the compiler and the tracer"},
+            {umbrella(%{"a" => app("A", "", "[] ++ other()"), "b" => b}),
+             "apps/a/mix.exs lacks the compiler and the tracer"},
+            {umbrella(%{"a" => app("A", "")}, ", x: 1")
+             |> Map.update!("mix.exs", &String.replace(&1, "deps: deps()", "deps: deps() ++ x()")),
+             "no app's mix.exs has the compiler and the tracer"},
+            {%{"mix.exs" => mix_exs(",\n      elixirc_options: [docs: false]")},
+             "mix.exs has `docs: false`, and tags are read from the docs"},
+            {umbrella(%{"a" => app("A", ",\n      elixirc_options: [docs: false]"), "b" => b}),
+             "apps/a/mix.exs has `docs: false`, and tags are read from the docs"},
+            {umbrella(%{"a" => app("A", "", only_test), "b" => b}),
+             "apps/a/mix.exs has debt_ceiling in :test, but not in :dev"}
+          ] do
+        igniter = install(files)
+        config = content(igniter, ".debt_ceiling.exs")
+        assert config =~ @off
+        refute config =~ @live
+        assert config =~ "    #   * #{reason}\n"
+
+        assert {:ok, keyword} = Config.eval_string(config, ".debt_ceiling.exs")
+        assert {:ok, %{rules: [%{name: :config_reads} | _]}} = Config.from_keyword(keyword, "/no")
+
+        assert_has_notice(igniter, fn notice ->
+          notice =~ "`debt_calls`" and notice =~ reason and notice =~ "take the `#` off"
+        end)
+      end
+    end
+
+    test "is not mentioned to a project that keeps its config" do
+      igniter =
+        install(%{
+          ".debt_ceiling.exs" => "[rules: []]\n",
+          "mix.exs" => mix_exs(",\n      elixirc_options: options()")
+        })
+
+      refute Enum.any?(igniter.notices, &(&1 =~ "debt_calls"))
     end
   end
 

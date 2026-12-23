@@ -39,6 +39,21 @@ defmodule DebtCeiling.Install.MixExs do
   end
 
   @doc false
+  # Whether the project says `docs: false` in its `elixirc_options:`. A computed value is not known.
+  @spec no_docs?(String.t()) :: boolean()
+  def no_docs?(text) do
+    with {:ok, source} <- Source.parse(text),
+         {:ok, project} <- project(source),
+         {:ok, options} <- Source.fetch(project, :elixirc_options),
+         true <- Source.items(options) != nil,
+         {:ok, docs} <- Source.fetch(options, :docs) do
+      match?({:__block__, _, [false]}, docs)
+    else
+      _ -> false
+    end
+  end
+
+  @doc false
   # The project's dependency on this package: its source, and the environments it is installed in.
   # With `up: n`, a relative `path:` is rewritten for a `mix.exs` that many directories further down.
   @spec dep(String.t(), up: non_neg_integer()) :: {:ok, dep()} | :none

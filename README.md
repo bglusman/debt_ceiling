@@ -31,10 +31,11 @@ This needs [Igniter](https://hexdocs.pm/igniter): if you do not have it, run
 `mix archive.install hex igniter_new` first. It shows what it will change and asks before it writes:
 
 - the dependency, in `:dev` and `:test` only;
-- `.debt_ceiling.exs`, with a few rules to start from (config reads, `Process.sleep`, `String.to_atom`,
-  leftover `IO.inspect` and `dbg`, TODOs);
-- the compiler and tracer for [debt tags](#debt-tags), next to the compilers and tracers your
-  `mix.exs` has (in an umbrella, each app's);
+- `.debt_ceiling.exs`, with a few rules to start from: calls of code you [tag as debt](#debt-tags), config
+  reads, `Process.sleep`, `String.to_atom`, leftover `IO.inspect` and `dbg`, TODOs;
+- the compiler and tracer that rule needs, next to the compilers and tracers your `mix.exs` has (in an
+  umbrella, each app's). Where that has to be done by hand, or the project has `docs: false`, the rule is
+  commented out and the installer says what to do;
 - `.github/workflows/debt_ceiling.yml`, which checks pull requests and pushes to `main` or `master`, if
   the project has a `.github` directory (`--ci` writes it anyway, `--no-ci` does not).
 
@@ -331,9 +332,10 @@ config tag may name either.
 
 ### Setup
 
-A tracer records the calls while the project compiles, and a compiler warns about new ones. Both go in
-`mix.exs`, only in the environments the dependency is installed in: without the condition,
-`MIX_ENV=prod mix compile` fails. Extend the list for environments of your own.
+The [installer](#installation) does all of this. By hand: a tracer records the calls while the project
+compiles, and a compiler warns about new ones. Both go in `mix.exs`, only in the environments the
+dependency is installed in: without the condition, `MIX_ENV=prod mix compile` fails. Extend the list for
+environments of your own.
 
 In an umbrella, the dependency, the compiler and the tracer go in each app's `mix.exs`, and
 `.debt_ceiling.exs` goes next to the root's. Run the tasks from the root.

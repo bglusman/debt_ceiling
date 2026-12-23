@@ -24,7 +24,10 @@ defmodule Mix.Tasks.DebtCeiling.Install.Docs do
 
     It shows the changes and asks before it writes them:
 
-      * `.debt_ceiling.exs`, with a few rules to start from, unless there is one;
+      * `.debt_ceiling.exs`, with a few rules to start from, unless there is one. One counts the calls of
+        code tagged as debt, from the first `@doc debt: [reason: "..."]` you write. It is commented out,
+        with the reason, where it would fail: with `docs: false`, or if the next step has to be done by
+        hand;
       * the `:debt_ceiling` compiler and the `DebtCeiling.Tracer` tracer in `mix.exs`, next to those
         there are, only in the environments the dependency is installed in. In an umbrella it adds them
         to each app's `mix.exs`, with the dependency. Where it cannot edit a `mix.exs` safely, it leaves the
@@ -158,9 +161,10 @@ if Code.ensure_loaded?(Igniter) do
       dep = Enum.find_value([root | Map.values(apps)], &found(MixExs.dep(&1)))
       envs = if dep, do: dep.envs, else: @envs
 
+      {igniter, no_tags} = mix_files(igniter, root, apps, dep, envs)
+
       igniter
-      |> config(root)
-      |> mix_files(root, apps, dep, envs)
+      |> config(root, no_tags)
       |> workflow(igniter.args.options[:ci], envs)
       |> commit_notice()
     end
@@ -175,23 +179,15 @@ if Code.ensure_loaded?(Igniter) do
           {igniter, paths} = find(igniter, Path.join(dir, "*/mix.exs"))
           {igniter, Map.new(paths, &{&1, igniter |> read(&1) |> elem(1)})}
 
-        :none ->
+        _ ->
           {igniter, %{}}
-
-        :unknown ->
-          {no_app_changed(igniter, "`apps_path:`"), %{}}
       end
     end
 
-    defp no_app_changed(igniter, unread) do
-      Igniter.add_warning(igniter, """
-      No app's mix.exs was changed: #{unread} is not written out in the umbrella's. For the warnings about
-      new calls of code tagged as debt, see `mix help compile.debt_ceiling`.
-      """)
-    end
-
     # The baselines are written by a `mix` of its own, after the files are: it runs the rules just written.
-    defp config(igniter, root) do
+    # `no_tags` says why the rule on debt tags would fail: it is commented out then, as a check that fails
+    # from the start is of no use for the other rules either.
+    defp config(igniter, root, no_tags) do
       if Igniter.exists?(igniter, @config) do
         Igniter.add_notice(
           igniter,
@@ -202,10 +198,22 @@ if Code.ensure_loaded?(Igniter) do
 
         igniter
         |> Igniter.copy_template(template("debt_ceiling.exs.eex"), @config,
-          applications: applications
+          applications: applications,
+          no_tags: no_tags
         )
         |> Igniter.add_task("debt_ceiling")
+        |> no_tags_notice(no_tags)
       end
+    end
+
+    defp no_tags_notice(igniter, []), do: igniter
+
+    defp no_tags_notice(igniter, reasons) do
+      Igniter.add_notice(
+        igniter,
+        "The rule `debt_calls`, on code tagged as debt, is commented out in #{@config}, as it would " <>
+          "fail: #{Enum.join(reasons, "; ")}. When that is solved, take the `#` off."
+      )
     end
 
     # The files that start an application, where Phoenix's generator reads its config.
@@ -228,11 +236,14 @@ if Code.ensure_loaded?(Igniter) do
 
     defp template(name), do: Application.app_dir(:debt_ceiling, ["priv", "install", name])
 
+    # Adds the compiler and the tracer, and says why debt tags cannot be counted, if they cannot.
     defp mix_files(igniter, root, apps, _dep, envs) when apps == %{} do
-      # An umbrella's root compiles nothing.
-      if MixExs.apps_path(root) == :none,
-        do: wire(igniter, "mix.exs", root, envs, nil),
-        else: igniter
+      case MixExs.apps_path(root) do
+        :none -> wire(igniter, "mix.exs", root, envs, nil)
+        # An umbrella's root compiles nothing.
+        {:ok, _dir} -> {igniter, []}
+        :unknown -> no_app_changed(igniter, "`apps_path:`")
+      end
     end
 
     defp mix_files(igniter, _root, _apps, nil, _envs),
@@ -241,23 +252,41 @@ if Code.ensure_loaded?(Igniter) do
     # Mix compiles each app with only its own dependencies loaded, so each needs this one. The apps are in
     # one directory, so an app's own path to it is right in the others.
     defp mix_files(igniter, root, apps, dep, envs) do
-      Enum.reduce(apps, igniter, fn {path, text}, igniter ->
+      apps
+      |> Enum.sort()
+      |> Enum.reduce({igniter, []}, fn {path, text}, {igniter, no_tags} ->
         up = length(Path.split(path)) - 1
         dep = found(MixExs.dep(root, up: up)) || dep
         own = found(MixExs.dep(text))
-        wire(igniter, path, text, if(own, do: own.envs, else: envs), dep.source)
+        own_envs = if own, do: own.envs, else: envs
+        {igniter, reasons} = wire(igniter, path, text, own_envs, dep.source)
+        {igniter, no_tags ++ reasons ++ missing_envs(path, own_envs, envs -- own_envs)}
       end)
+    end
+
+    defp missing_envs(_path, _envs, []), do: []
+
+    defp missing_envs(path, envs, missing) do
+      [has, lacks] = for envs <- [envs, missing], do: Enum.map_join(envs, " and ", &inspect/1)
+      ["#{path} has debt_ceiling in #{has}, but not in #{lacks}"]
+    end
+
+    defp no_app_changed(igniter, unread) do
+      {Igniter.add_warning(igniter, """
+       No app's mix.exs was changed: #{unread} is not written out in the umbrella's. To count and warn
+       about new calls of code tagged as debt, see `mix help compile.debt_ceiling`.
+       """), ["no app's mix.exs has the compiler and the tracer"]}
     end
 
     defp wire(igniter, path, text, envs, dep) do
       case MixExs.wire(text, envs: envs, dep: dep) do
         {:ok, ^text} ->
-          igniter
+          {igniter, no_docs(path, text)}
 
         {:ok, new} ->
-          Igniter.update_elixir_file(igniter, path, fn _zipper ->
-            {:ok, new |> Sourceror.parse_string!() |> Sourceror.Zipper.zip()}
-          end)
+          {Igniter.update_elixir_file(igniter, path, fn _zipper ->
+             {:ok, new |> Sourceror.parse_string!() |> Sourceror.Zipper.zip()}
+           end), no_docs(path, text)}
 
         {:manual, snippet} ->
           # An umbrella's app would have got the dependency too.
@@ -267,13 +296,19 @@ if Code.ensure_loaded?(Igniter) do
               else:
                 "The :debt_ceiling compiler and the DebtCeiling.Tracer tracer were not added to #{path}"
 
-          Igniter.add_warning(igniter, """
-          #{not_added}: it computes a value that would have to be edited. For the warnings about new calls
-          of code tagged as debt, add this to it, next to the entries it has:
+          {Igniter.add_warning(igniter, """
+           #{not_added}: it computes a value that would have to be edited. To count and warn about new
+           calls of code tagged as debt, add this to it, next to the entries it has:
 
-          #{snippet}
-          """)
+           #{snippet}
+           """), ["#{path} lacks the compiler and the tracer" | no_docs(path, text)]}
       end
+    end
+
+    defp no_docs(path, text) do
+      if MixExs.no_docs?(text),
+        do: ["#{path} has `docs: false`, and tags are read from the docs"],
+        else: []
     end
 
     defp workflow(igniter, false, _envs), do: igniter

@@ -231,6 +231,15 @@ defmodule DebtCeiling.Install.MixExsTest do
     end
   end
 
+  test "knows a project that compiles without docs" do
+    assert MixExs.no_docs?(file("[elixirc_options: [docs: false]]"))
+    refute MixExs.no_docs?(file("[elixirc_options: [docs: true]]"))
+    refute MixExs.no_docs?(file("[elixirc_options: [docs: Mix.env() != :prod]]"))
+    refute MixExs.no_docs?(file("[elixirc_options: options()]"))
+    refute MixExs.no_docs?(file("[app: :app]"))
+    refute MixExs.no_docs?("not elixir (")
+  end
+
   test "knows an umbrella and its apps" do
     assert MixExs.apps_path(file(~s([apps_path: "apps"]))) == {:ok, "apps"}
     assert MixExs.apps_path(file("[apps_path: path()]")) == :unknown
