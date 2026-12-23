@@ -88,6 +88,57 @@ returns replace the rule's), `policies/0` (the policies the source makes sense u
 one is a config error), `version/0` (see ledger sources below), `needs/0` and `explain/1`. Each has its
 own documentation in `DebtCeiling.Source`.
 
+## Allowed files, exempt lines and reading files
+
+`allowed_in:` and `exempt_marker:` are keys of every rule on a source that reads files, so a source does
+nothing for them. The runner takes the allowed files (exact paths or globs) out of `ctx.files`, and drops
+the findings on exempt lines, on HEAD and on the base side alike:
+
+```elixir
+# .debt_ceiling.exs
+[
+  rules: [
+    long_lines: [
+      source: MyApp.Debt.LongLines,
+      allowed_in: ["lib/my_app/generated/**"],
+      exempt_marker: "long:ok"
+    ]
+  ]
+]
+```
+
+A finding is exempt when its line holds the marker, or when the line before it does and nothing before the
+marker on that line is a letter or a digit: a comment on a line of its own, whatever the comment syntax of
+the file. A marker after code exempts that line only. A finding with no `line` is never exempt, nor is one
+in a file the runner cannot read. The keys are also in `opts`. A source that lists `:allowed_in` or
+`:exempt_marker` in `option_keys/0` takes the key itself and the runner leaves it alone (the built-in
+pattern and regex sources do, as each reads `exempt_marker:` its own way). A source whose `needs/0` is
+`:compiled`, like debt tags, refuses both.
+
+A source that reads Elixir files can use the functions of `DebtCeiling.Context`:
+
+- `DebtCeiling.Context.read_file(ctx, file)` is `{:ok, text}`, or `{:error, message}` for a file that cannot
+  be read or is not valid UTF-8 (`"lib/a.ex: not valid UTF-8"`).
+- `DebtCeiling.Context.parse_file(ctx, file)` is `{:ok, ast, comments}` as
+  `Code.string_to_quoted_with_comments/2` gives them, or `{:error, message}` for those errors and for a
+  file that does not parse (`"lib/a.ex:12: missing terminator: end"`). It takes that function's options as
+  a third argument (`columns: true`, `token_metadata: true`).
+
+Return an error as it is: `{:error, message}` fails the rule, and a file that could not be read must not
+count as no debt. The rules of a run share what they read and parse, so a source that uses these functions
+does not read or parse a file again for each rule.
+
+```elixir
+def findings(ctx, _opts) do
+  Enum.reduce_while(ctx.files, {:ok, []}, fn file, {:ok, found} ->
+    case DebtCeiling.Context.parse_file(ctx, file) do
+      {:ok, ast, _comments} -> {:cont, {:ok, found ++ count_in(ast, ctx, file)}}
+      {:error, _message} = error -> {:halt, error}
+    end
+  end)
+end
+```
+
 ## A source that measures
 
 Each finding adds `count:` to its key's row (1 unless you say otherwise), and a ceiling's total is the sum.

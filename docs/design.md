@@ -289,6 +289,12 @@ A signal source returns findings whose `data` holds the measurement; the policy 
 fails is reported as failed in the output, with its error, and never counts as "no debt". A source whose
 tool is missing fails with a message naming the dependency to add.
 
+The rule keys `allowed_in:` and `exempt_marker:` are common to the sources that read files: the runner
+removes the allowed files from the file set and drops the findings on exempt lines, so a source does
+nothing for them (the built-in pattern and regex sources take the keys themselves, each reading the marker
+its own way, and debt tags refuse them). `Context.read_file/2` and `Context.parse_file/3` read and parse a
+file with the errors the pattern source gives, and share the work between the rules of a run.
+
 ### 6.5 Debt tags
 
 Declared on the code that is the debt:

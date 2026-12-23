@@ -132,7 +132,7 @@ defmodule DebtCeiling.Sources.Pattern do
       ctx.files
       |> Enum.filter(&(Path.extname(&1) in [".ex", ".exs"] and not allowed?.(&1)))
       |> Enum.reduce_while({:ok, []}, fn file, {:ok, acc} ->
-        case file_findings(ctx.root, file, run) do
+        case file_findings(ctx, file, run) do
           {:ok, found} -> {:cont, {:ok, [found | acc]}}
           {:error, _} = error -> {:halt, error}
         end
@@ -151,9 +151,8 @@ defmodule DebtCeiling.Sources.Pattern do
   defp patterns(patterns) when is_list(patterns), do: patterns
   defp patterns(pattern), do: [pattern]
 
-  defp file_findings(root, file, run) do
-    with {:ok, source} <- read(root, file),
-         {:ok, ast, comments} <- parse(source, file) do
+  defp file_findings(ctx, file, run) do
+    with {:ok, ast, comments} <- Context.parse_file(ctx, file) do
       exempt = exempt_lines(comments, run.marker)
 
       {found, excepted} =
@@ -254,35 +253,6 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp id({_form, meta, _args}) when is_list(meta), do: meta[@id]
   defp id(_node), do: nil
-
-  defp read(root, file) do
-    case File.read(Path.join(root, file)) do
-      {:ok, source} ->
-        if String.valid?(source), do: {:ok, source}, else: {:error, "#{file}: not valid UTF-8"}
-
-      {:error, reason} ->
-        {:error, "#{file}: cannot be read: #{:file.format_error(reason)}"}
-    end
-  end
-
-  defp parse(source, file) do
-    case Code.string_to_quoted_with_comments(source, file: file, emit_warnings: false) do
-      {:ok, ast, comments} ->
-        {:ok, ast, comments}
-
-      {:error, {location, message, token}} ->
-        {:error, "#{file}:#{error_line(location)}: #{error_message(message, token)}"}
-    end
-  end
-
-  # A mismatched delimiter reports the opening line as `line` and the bad token's as `end_line`.
-  defp error_line(location) when is_list(location),
-    do: Keyword.get(location, :end_line) || Keyword.get(location, :line)
-
-  defp error_line(line), do: line
-
-  defp error_message({prefix, suffix}, token), do: String.trim(prefix <> token <> suffix)
-  defp error_message(message, token), do: String.trim(message <> token)
 
   defp exempt_lines(_comments, nil), do: MapSet.new()
 

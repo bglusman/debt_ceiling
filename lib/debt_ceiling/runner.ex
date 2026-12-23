@@ -58,7 +58,7 @@ defmodule DebtCeiling.Runner do
   alias DebtCeiling.{Config, Context, Deadlines, Files, Finding, Outcome, Report, Rule}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
-  alias DebtCeiling.Runner.{Base, LedgerBase, Once}
+  alias DebtCeiling.Runner.{Base, FileKeys, LedgerBase, Once}
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
   alias DebtCeiling.Sources.DebtTags
 
@@ -291,8 +291,11 @@ defmodule DebtCeiling.Runner do
   # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
   defp findings(rule, %Context{} = context) do
     with {:ok, glob} <- file_glob(rule),
-         {:ok, files} <- rule_files(context.config, rule, glob) do
-      call_source(rule.source, %{context | rule: rule, files: files}, rule.opts)
+         {:ok, files} <- rule_files(context.config, rule, glob),
+         files = FileKeys.allowed_out(files, rule),
+         {:ok, findings, notes} <-
+           call_source(rule.source, %{context | rule: rule, files: files}, rule.opts) do
+      {:ok, FileKeys.drop_exempt(findings, context.root, rule), notes}
     end
   end
 

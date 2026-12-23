@@ -4,10 +4,24 @@ defmodule DebtCeiling.Rule do
 
   `digest` is the SHA-256 hex of the rule's definition, used to notice a changed rule. The order of
   keys in `opts` does not affect it.
+
+  `allowed_in` and `exempt_marker` are the rule's keys of those names that the runner applies, for a source
+  that reads files and does not take them itself (they are also in `opts`): the files and the marker.
   """
 
   @enforce_keys [:name, :source, :policy, :tier]
-  defstruct [:name, :source, :policy, :tier, :digest, paths: nil, exclude: [], opts: []]
+  defstruct [
+    :name,
+    :source,
+    :policy,
+    :tier,
+    :digest,
+    :exempt_marker,
+    paths: nil,
+    exclude: [],
+    allowed_in: [],
+    opts: []
+  ]
 
   @type policy :: :ceiling | :ledger | :signal
   @type tier :: :hard | :reviewed | :advisory
@@ -19,6 +33,8 @@ defmodule DebtCeiling.Rule do
           tier: tier(),
           paths: [String.t()] | nil,
           exclude: [String.t()],
+          allowed_in: [String.t()],
+          exempt_marker: String.t() | nil,
           opts: keyword(),
           digest: String.t()
         }

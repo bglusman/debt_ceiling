@@ -7,6 +7,12 @@
   `__MODULE__` and an alias that expands to the enclosing module; `__ENV__`, `__DIR__`, `__CALLER__` and
   `__STACKTRACE__` match themselves only, and `__MODULE__.Sub` in a pattern matches the module's child.
   Counts of a rule that has one of these in its pattern can fall: run `mix debt_ceiling.update`.
+- `allowed_in:` and `exempt_marker:` are keys of every rule on a source that reads files (not debt tags):
+  the runner takes the allowed files out of `ctx.files` and drops the findings on exempt lines, so a custom
+  source does nothing for them. A source that lists the keys in `option_keys/0` (the pattern and regex
+  sources) keeps them. `DebtCeiling.Context.read_file/2` and `parse_file/3` read and parse a file with the
+  errors the pattern source gives (not valid UTF-8, cannot be read, does not parse: the file named, never a
+  zero). `mix debt_ceiling.explain` shows the two keys.
 - A pattern rule's `pattern:` can be a non-empty list of patterns: a node that two of them match is one
   finding, and its message names the pattern that matched. `except:` (a pattern or a list) leaves out
   the nodes it matches and everything inside them (`Application.get_env(_, __MODULE__)`, or `use Boundary,

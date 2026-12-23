@@ -21,6 +21,10 @@ defmodule DebtCeiling.Source do
   `default_policy/0` is the policy of a rule that sets none. A source whose findings only make sense
   under some policies lists them in `policies/0`; a rule with another one is a config error.
 
+  A source that reads files can use `DebtCeiling.Context.read_file/2` and `DebtCeiling.Context.parse_file/3`,
+  which give the errors the pattern source gives. The rule's `allowed_in:` files are not in `ctx.files`, and
+  the findings on lines with its `exempt_marker:` are dropped, with nothing done by the source.
+
   A finding's `key` must be a non-empty list of strings (the default, `[file]`, is); any other key
   fails the rule. A finding returned without a `fingerprint` is given one by the runner
   (`DebtCeiling.Finding.assign_fingerprints/1`); set it to choose the identity yourself.
@@ -130,7 +134,10 @@ defmodule DebtCeiling.Source do
 
   @doc """
   The rule keys the source accepts beyond the common ones (`source`, `policy`, `tier`, `paths`, `exclude`,
-  `message`).
+  `message`, and for a source that reads files, `allowed_in` and `exempt_marker`).
+
+  The runner applies `allowed_in` and `exempt_marker` itself, unless the source lists them here to take them
+  itself (the built-in pattern and regex sources do). A source whose `needs/0` is `:compiled` accepts neither.
   """
   @callback option_keys() :: [atom()]
 

@@ -41,6 +41,7 @@ defmodule DebtCeiling.Config do
   """
 
   alias DebtCeiling.{Files, Packs, Rule, Tags}
+  alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Install.MixExs
 
@@ -519,8 +520,9 @@ defmodule DebtCeiling.Config do
          {:ok, source} <- resolve_source(name, spec),
          {:ok, source_keys} <- source_option_keys(name, source),
          :ok <- check_needs_and_version(name, source),
+         {:ok, file_keys} <- file_keys(name, source, source_keys),
          {:ok, policy} <- policy(name, source, spec),
-         :ok <- check_rule_keys(spec, name, policy, source_keys),
+         :ok <- check_rule_keys(spec, name, policy, source_keys ++ file_keys),
          {:ok, tier} <- tier(name, policy, spec),
          :ok <- check_allow_rise(name, tier, spec),
          {:ok, paths} <- optional_string_list(name, spec, :paths, nil),
@@ -534,6 +536,9 @@ defmodule DebtCeiling.Config do
          {policy_opts, source_opts} =
            Keyword.split(raw_opts, @policy_keys[policy] -- source_keys),
          :ok <- validate_policy_opts(name, policy_opts),
+         # Likewise the keys the runner applies for a source that reads files.
+         {file_opts, source_opts} = Keyword.split(source_opts, file_keys),
+         :ok <- validate_file_opts(name, file_opts),
          {:ok, opts} <- validate_opts(name, source, source_opts) do
       {:ok,
        Rule.new(
@@ -543,7 +548,9 @@ defmodule DebtCeiling.Config do
          tier: tier,
          paths: paths,
          exclude: exclude,
-         opts: opts ++ policy_opts,
+         allowed_in: Keyword.get(file_opts, :allowed_in, []),
+         exempt_marker: file_opts[:exempt_marker],
+         opts: opts ++ policy_opts ++ file_opts,
          digest_opts: raw_opts
        )}
     end
@@ -578,6 +585,30 @@ defmodule DebtCeiling.Config do
          "rule #{inspect(name)}: #{key} applies to #{owner} rules only; " <>
            "this rule's policy is #{inspect(policy)}"}
     end
+  end
+
+  # The keys the runner applies for a rule whose source reads files (`DebtCeiling.Runner.FileKeys`): not
+  # one that needs the project compiled, such as debt tags, nor one that takes the key itself.
+  defp file_keys(name, source, source_keys) do
+    with {:ok, needs} <- callback(name, source, {:needs, 0}, []) do
+      if needs == :compiled,
+        do: {:ok, []},
+        else: {:ok, DebtCeiling.Runner.FileKeys.keys() -- source_keys}
+    end
+  end
+
+  defp validate_file_opts(name, opts) do
+    checks = [
+      fn -> OptionChecks.check_allowed_in(opts) end,
+      fn -> OptionChecks.check_string(opts, :exempt_marker) end
+    ]
+
+    Enum.find_value(checks, :ok, fn check ->
+      case check.() do
+        :ok -> nil
+        {:error, message} -> {:error, "rule #{inspect(name)}: #{message}"}
+      end
+    end)
   end
 
   defp validate_policy_opts(name, opts) do

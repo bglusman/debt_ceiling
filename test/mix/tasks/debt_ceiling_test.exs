@@ -444,6 +444,24 @@ defmodule Mix.Tasks.DebtCeilingTest do
              )
     end
 
+    test "says what the runner leaves out for a source that does not take allowed_in: itself",
+         %{repo: repo} do
+      rules = [
+        todo: [
+          source: Mix.Tasks.DebtCeilingTest.Explained,
+          policy: :signal,
+          allowed_in: ["lib/gen/**"],
+          exempt_marker: "seam:"
+        ]
+      ]
+
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
+      assert "  allowed_in: lib/gen/**" in String.split(text(lines), "\n")
+      assert "  exempt_marker: \"seam:\"" in String.split(text(lines), "\n")
+    end
+
     test "a rule with no paths says (none)", %{repo: repo} do
       rules = [todo: [source: :regex, regex: "TODO", paths: []]]
       GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))

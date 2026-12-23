@@ -133,6 +133,10 @@ Keys every rule takes:
 - `exclude:` - added to the top-level `exclude:`.
 - `message:` - what to do about a violation; printed under a rule that rose (or, for a ledger, has new
   findings).
+- `allowed_in:` and `exempt_marker:` - for a source that reads files: files (exact paths or globs) where
+  nothing is counted, and a comment text that exempts a line. The pattern and regex sources read them as
+  described below; for a source of your own the runner applies them (see
+  [Custom sources](custom-sources.md)). Debt tag rules refuse them.
 
 Ledger rules also take `scope:` and `count_changed:` (see [Policies](#policies)); other policies refuse
 them. A ceiling rule can take `group_by:`, a key column number, so that each value of that column gets its

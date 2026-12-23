@@ -52,6 +52,7 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
       "  tier: #{rule.tier}"
     ]
     |> Enum.concat(allowance(rule))
+    |> Enum.concat(file_keys(rule))
     |> Enum.concat([
       "  paths: #{list(rule.paths || config.paths)}",
       "  exclude: #{list(config.exclude ++ rule.exclude)}"
@@ -72,6 +73,18 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
             "#{to}: #{DebtCeiling.Words.one_line(reason)}"
         ]
     end
+  end
+
+  # What the runner leaves out and exempts for a source that reads files; a source that takes these keys
+  # itself says so in its own explanation.
+  defp file_keys(%Rule{} = rule) do
+    Enum.reject(
+      [
+        rule.allowed_in != [] && "  allowed_in: #{list(rule.allowed_in)}",
+        rule.exempt_marker && "  exempt_marker: #{inspect(rule.exempt_marker)}"
+      ],
+      &(&1 in [false, nil])
+    )
   end
 
   defp list([]), do: "(none)"
