@@ -46,7 +46,7 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
   defp describe(%Rule{} = rule, config) do
     [
       to_string(rule.name),
-      "  message: #{rule.opts[:message] || "(none)"}",
+      message(rule.opts[:message]),
       "  source: #{inspect(rule.source)}",
       "  policy: #{rule.policy}",
       "  tier: #{rule.tier}"
@@ -60,6 +60,22 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
     |> Enum.concat(source_explanation(rule))
     |> Enum.join("\n")
   end
+
+  # The author's lines, the next ones under the first. Nothing else of the text can start a line.
+  defp message(text) when is_binary(text) do
+    case DebtCeiling.Words.author_lines(text) do
+      [] ->
+        "  message: (none)"
+
+      [first | rest] ->
+        Enum.join(
+          ["  message: #{first}" | Enum.map(rest, &if(&1 == "", do: "", else: "    #{&1}"))],
+          "\n"
+        )
+    end
+  end
+
+  defp message(_none), do: "  message: (none)"
 
   # A rise against the base branch is a review up to this total, which a reviewer should know of.
   defp allowance(%Rule{} = rule) do

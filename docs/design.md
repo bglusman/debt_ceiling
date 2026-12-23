@@ -188,7 +188,10 @@ same holds for debt tags (6.5): a tag absent on the base side seeds its callee's
 
 **Outcomes and exit codes.** Each rule yields `:pass`, `:review` or `:fail`. The exit code is non-zero only
 for a `:fail`: a hard violation, a hard source that failed, an overdue tag with `on_due: :fail`, or under
-`--check` an uncommitted fall. A hard rule has a per-PR override of one kind only: a PR that cannot keep a
+`--check` an uncommitted fall, a stale file (rows that differ from the counts at the same total) or, for
+a reviewed rule, an uncommitted rise (a rise over the committed file: the diff would show nothing, and the
+committed file would stop being the count; an advisory rule's rise still passes, a hard rule's fails as it
+does). The note names up to ten rows that changed. A hard rule has a per-PR override of one kind only: a PR that cannot keep a
 hard total changes the rule (narrows it, adds an `exempt_marker`, moves it to reviewed) or raises the
 baseline with `update` and gives the rule an `allow_rise: [to: n, reason: r]`. Either change is shown to the
 reviewer by `--base`. Moving a rule to reviewed loosens it for good; `allow_rise:` does not: a rise against the

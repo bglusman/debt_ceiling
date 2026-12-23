@@ -38,12 +38,16 @@ defmodule DebtCeiling.Format.Terminal do
   defp rise_hint(%Report{mode: :update}), do: []
 
   defp rise_hint(%Report{outcomes: outcomes}) do
-    if Enum.any?(outcomes, &(&1.status == :fail and :rise in &1.reasons)),
-      do: [
-        "",
-        "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
-      ],
-      else: []
+    # A reviewed rule that rose over its committed file has its own next step in its note.
+    if Enum.any?(
+         outcomes,
+         &(&1.status == :fail and :rise in &1.reasons and :uncommitted_rise not in &1.reasons)
+       ),
+       do: [
+         "",
+         "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
+       ],
+       else: []
   end
 
   defp overdue(%Report{overdue: []}, _ansi?), do: []
@@ -79,7 +83,7 @@ defmodule DebtCeiling.Format.Terminal do
     for {key, label} <- @lifecycle_labels,
         names = Map.get(lifecycle, key, []),
         names != [] do
-      "#{label}: #{Enum.map_join(names, ", ", &to_string/1)}"
+      "#{label}: #{oneline(Enum.map_join(names, ", ", &to_string/1))}"
     end
   end
 
@@ -103,8 +107,16 @@ defmodule DebtCeiling.Format.Terminal do
       Enum.map(o.resolved, &finding("-", &1, message)) ++
       signal_findings(o, message) ++
       Enum.map(notes(o), &"  note: #{oneline(&1)}") ++
-      if(message, do: ["  #{oneline(message)}"], else: [])
+      message_lines(message)
   end
+
+  # The rule's message is the author's text: their lines are kept, indented under the rule, and each is
+  # escaped like any line.
+  defp message_lines(nil), do: []
+  defp message_lines(message), do: Enum.map(Words.author_lines(message), &indent(&1, "  "))
+
+  defp indent("", _by), do: ""
+  defp indent(line, by), do: by <> line
 
   defp header(%Outcome{} = o, ansi?) do
     {label, color} =
@@ -224,18 +236,7 @@ defmodule DebtCeiling.Format.Terminal do
     end
   end
 
-  # One line: newlines become `\n`, other control characters (ESC included) become `\xNN`.
-  defp oneline(text) do
-    text
-    |> String.replace("\n", "\\n")
-    # The pattern matches one byte in 0x00-0x1F or 0x7F, so the match is always a single byte.
-    |> String.replace(
-      ~r/[\x00-\x1f\x7f]/,
-      fn <<c>> ->
-        "\\x" <> String.pad_leading(Integer.to_string(c, 16), 2, "0")
-      end
-    )
-  end
+  defp oneline(text), do: Words.escape_line(text)
 
   # `IO.ANSI.format/2` appends the reset itself.
   defp paint(text, color, true),

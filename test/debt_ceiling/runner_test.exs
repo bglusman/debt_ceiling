@@ -522,6 +522,15 @@ defmodule DebtCeiling.RunnerTest do
       assert message =~ ":colour"
     end
 
+    test "an error about the base is one line, whatever the ref says", %{repo: repo} do
+      config(repo, a: [])
+
+      assert {:error, message} = Runner.run(repo, base: "nope\nFAIL forged\e[31m")
+      refute message =~ "\n"
+      refute message =~ "\e"
+      assert message =~ "nope\\nFAIL forged\\x1B[31m"
+    end
+
     test "the root is expanded, so a trailing slash or a relative path works", %{repo: repo} do
       config(repo, debt: [])
       stub(repo, %{debt: %{"lib/a.ex" => 1}})

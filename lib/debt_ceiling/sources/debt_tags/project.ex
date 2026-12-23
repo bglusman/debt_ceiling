@@ -105,7 +105,24 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
          "#{count(files)} of this rule #{is} not compiled in this environment (#{Mix.env()}), so " <>
            "#{its} calls cannot be counted: #{named(files)}. Run this in the environment that " <>
            "compiles #{if is == "is", do: "it", else: "them"} (MIX_ENV=test, say), or leave " <>
-           "#{if is == "is", do: "it", else: "them"} out with paths: or exclude:."}
+           "#{if is == "is", do: "it", else: "them"} out with paths: or exclude:." <>
+           other_project()}
+    end
+  end
+
+  # A run of a Mix project of its own (`MIX_EXS=bin/debt_ceiling/mix.exs`) compiles that project, not the
+  # app, so the app's files are never among those it compiled.
+  defp other_project do
+    case System.get_env("MIX_EXS", "") do
+      "" ->
+        ""
+
+      exs ->
+        if Path.expand(exs) == Path.join(Paths.root(), "mix.exs"),
+          do: "",
+          else:
+            " MIX_EXS=#{Words.escape_line(exs)} makes this run compile that project, not the app: debt " <>
+              "tags are counted from the app's own compiled code, so run this rule without MIX_EXS."
     end
   end
 

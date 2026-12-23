@@ -239,6 +239,72 @@ generates source files, compile before the check. Warnings are never errors in t
 [strict tag](debt-tags.md#warnings) cannot stop `mix debt_ceiling.update`. When the project does not
 compile, the task stops with exit status 1 before any rule runs, and writes nothing.
 
+## A Mix project of its own
+
+A source in the app's `lib/`, or one that `.debt_ceiling.exs` loads, makes every run compile the whole app, and
+`debt_ceiling` has to be a dependency of the app. For a large app, keep the sources in a small Mix project
+beside it that has the package as its only dependency, and run the tasks with that project's `mix.exs`:
+
+```
+bin/debt_ceiling/mix.exs
+bin/debt_ceiling/lib/long_lines.ex
+.debt_ceiling.exs
+```
+
+```elixir
+# bin/debt_ceiling/mix.exs
+defmodule DebtTools.MixProject do
+  use Mix.Project
+
+  # Mix resolves these paths from the directory it runs in, the repository root, not from this file.
+  @dir "bin/debt_ceiling"
+
+  def project do
+    [
+      app: :debt_tools,
+      version: "0.0.0",
+      elixir: "~> 1.17",
+      elixirc_paths: ["#{@dir}/lib"],
+      build_path: "#{@dir}/_build",
+      deps_path: "#{@dir}/deps",
+      lockfile: "#{@dir}/mix.lock",
+      deps: [{:debt_ceiling, "~> 0.1.0-alpha"}]
+    ]
+  end
+end
+```
+
+Its source is the one above, with the `if Code.ensure_loaded?` guard left out (the package is always there).
+Name it in the config as usual (`source: DebtTools.LongLines`) and run from the repository root:
+
+```
+MIX_EXS=bin/debt_ceiling/mix.exs mix deps.get
+MIX_EXS=bin/debt_ceiling/mix.exs mix debt_ceiling --check
+```
+
+What this does, tried on a fresh project:
+
+- **The root is the current directory**, so `.debt_ceiling.exs` and `.debt_ceiling/` stay at the repository
+  root, as do the paths in the baselines and the rules' `paths:`. Nothing is written in `bin/debt_ceiling/`
+  but its own build.
+- **`elixirc_paths:`, `build_path:`, `deps_path:` and `lockfile:` must be spelled out**, as above. Left at
+  their defaults they mean the repository root's: the sidecar would compile the app's own `lib/`, put its
+  dependencies in the app's `_build/` and `deps/`, and write its lock entries into the app's `mix.lock`.
+  Add `/bin/debt_ceiling/_build/` and `/bin/debt_ceiling/deps/` to `.gitignore`, and commit
+  `bin/debt_ceiling/mix.lock` if it has one.
+- **`--base` works.** The base side's baselines are read from git, and a ledger rule's base checkout is
+  made under `_build/debt_ceiling/` at the repository root (a `.gitignore` with `/_build/` covers it).
+- **The installer is not needed.** `mix igniter.install debt_ceiling` edits the app's `mix.exs` and sets up
+  the compiler and tracer for debt tags; the sidecar has neither. It also does not need the app's
+  dependencies: the app is never compiled.
+- **`.formatter.exs`** does not cover `bin/debt_ceiling/` unless you add
+  `"bin/debt_ceiling/{mix.exs,lib/**/*.ex}"` to its `inputs:`.
+- **Debt tags cannot be used this way.** They are read from the app's compiled code, and the sidecar compiles
+  only itself. A rule on `source: :debt_tags` then fails with an error that says the app's files are not
+  compiled and that `MIX_EXS` is set, never counting them as zero. Run that rule from the app's own
+  `mix.exs`: leave `MIX_EXS` out (and give the two runs different rules with `--rule`, or the sidecar's run
+  will report the error for it).
+
 ## Ledger sources
 
 Under the `:ledger` policy the source also runs on a checkout of the base commit. Its findings are cached

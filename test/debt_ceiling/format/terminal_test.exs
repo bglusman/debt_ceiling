@@ -130,6 +130,9 @@ defmodule DebtCeiling.Format.TerminalTest do
     refute text(report(outcomes: [%{debt | status: :pass}])) =~ "mix help"
     refute text(report(outcomes: [%{debt | reasons: [:uncommitted_fall]}])) =~ "mix help"
     refute text(report(mode: :update)) =~ "mix help"
+
+    # A reviewed rule's rise over its file has the next step in its own note.
+    refute text(report(outcomes: [%{debt | reasons: [:rise, :uncommitted_rise]}])) =~ "mix help"
   end
 
   test "baseline without base omits the base clause" do
@@ -422,6 +425,54 @@ defmodule DebtCeiling.Format.TerminalTest do
 
     assert render.([measured.(nil, 5)], [{["lib/a.ex"], 0, 5}]) =~
              "\n  lib/a.ex: 0 -> 5 (1 finding)\n"
+  end
+
+  test "a rule's message keeps the author's lines, indented under the rule, and escapes the rest" do
+    message = "Read config through Settings.\n\n  See the guide.\e[31m\n"
+
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      violation: true,
+      total: 2
+    }
+
+    out =
+      Terminal.render(%{report() | outcomes: [o], rules: %{debt: rule(:debt, :ceiling, message)}},
+        ansi: false
+      )
+      |> IO.iodata_to_binary()
+
+    assert out =~ "\n  Read config through Settings.\n\n    See the guide.\\x1B[31m\n"
+    refute out =~ "\\n"
+  end
+
+  test "text from outside the config cannot start a line of its own" do
+    forged = "x\nFAIL forged: 0"
+
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      total: 1,
+      error: forged,
+      notes: [forged],
+      violation: true,
+      rose: [{[forged], 0, 1}]
+    }
+
+    out =
+      Terminal.render(
+        %{report() | outcomes: [o], notes: [forged], lifecycle: %{new_rules: [:"a\nb"]}},
+        ansi: false
+      )
+      |> IO.iodata_to_binary()
+
+    refute out =~ "\nFAIL forged"
+    refute out =~ "\na\nb"
   end
 
   test "a finding whose message is the rule's own leaves it to the rule's line" do

@@ -43,7 +43,11 @@ jobs:
 With a merge queue, add `merge_group:` under `on:`; it gets the second check, as a push does.
 
 A rule on [debt tags](debt-tags.md) or a [source of your own](custom-sources.md) compiles the project
-first.
+first. For a large app, a source of your own can live in a [small Mix project beside
+it](custom-sources.md#a-mix-project-of-its-own) instead, and the two `mix` lines of the workflow become
+`MIX_EXS=bin/debt_ceiling/mix.exs mix deps.get` and `MIX_EXS=bin/debt_ceiling/mix.exs mix debt_ceiling
+--check` (cache `bin/debt_ceiling/_build` and `bin/debt_ceiling/deps` if you cache anything). Then the app
+is never compiled, but debt tags cannot be counted in that run.
 
 This repository checks itself the same way: see its
 [`.debt_ceiling.exs`](https://github.com/bglusman/debt_ceiling/blob/main/.debt_ceiling.exs) and
@@ -106,6 +110,45 @@ Take the option out in the next pull request, or when the base branch's total re
 says that it allows nothing then. Lowering it or removing it is not listed. For one line of code,
 `exempt_marker:` does it without a rise.
 
+## The file is the count
+
+`--check` makes the committed file say what is counted, so that a reviewer reading the diff sees every rise.
+
+- A rule on `tier: :reviewed` whose count rose over the committed file is a `FAIL` under `--check`
+  ("uncommitted rise"), though a rise of a reviewed rule is otherwise only a `REVIEW`. A plain
+  `mix debt_ceiling` prints `REVIEW`, exits 0, writes nothing and says the next step: run
+  `mix debt_ceiling.update` and commit the file. Once it is committed, the rise against the base branch is a
+  `REVIEW` with the change in the diff. A hard rule fails for a rise as it did; an advisory rule's rise
+  still passes, since advisory means nobody is asked to act on it (its file then lags until someone
+  runs `mix debt_ceiling.update`; a fall of an advisory rule fails as it did, as it is about the file).
+- Rows that differ at the same total fail too, whatever the tier. A local run writes them, so what it
+  writes and what `--check` accepts are the same. Only the stale file is a problem: the total did not rise.
+- With a `group_by:` rule each group is judged the same way.
+
+Two branches that each commit a rise or a fall add up in the file, which has one line for each key, so git
+merges them without a conflict when they change rows that are not next to each other. Two cases are not
+that:
+
+- Both change rows next to each other (or the same row differently): git reports a conflict in the file.
+  `mix debt_ceiling.update` replaces a file that has conflict markers with the counts, and the result is
+  committed.
+- Both make the same edit to the same row (two calls added in `lib/a.ex`, so `lib/a.ex 1` became `2` in
+  both): git sees one change and merges it cleanly, the count is 3, and `--check` on the merged commit
+  fails until someone runs `mix debt_ceiling.update` (for a rule that rose) or `mix debt_ceiling` (for a
+  fall) and commits. That is the file saying it is not the count, and it was also the case before: a hard
+  rule failed for it, and a reviewed rule passed with the stale file.
+
+CI that checks a pull request's merge ref, or a merge queue, finds both before main does.
+
+## What the report prints
+
+A rule's `message:` may have several lines: the report prints them, indented under the rule, as does
+`mix debt_ceiling.explain`. That is the one text in the output that the config's author wrote. Everything
+else in a line (file names, findings, notes, a tag's reason, what git says) is on one line, and a line break
+or other control character in it is printed as `\n` or `\xNN`, so nothing in a scanned file can make a line
+of its own, such as a `::error` line that a CI reads as a command. The package prints no such command lines
+itself.
+
 ## Commands
 
 ### `mix debt_ceiling`
@@ -122,8 +165,11 @@ seed a missing baseline above the base side's total, and writes nothing for a ru
 base-side baseline could not be read.
 
 - `--check` - CI mode: writes nothing. Also fails a rule whose committed total is above its count (a fall
-  nobody committed) and a ceiling rule with no committed baseline, whatever the tier. Stale rows with an
-  unchanged total pass.
+  nobody committed), a rule whose committed rows differ from its counts at the same total (a rise in one
+  file offset by a fall in another is allowed, but the file must say so), and a ceiling rule with no
+  committed baseline, whatever the tier. A `tier: :reviewed` rule that rose over the committed file fails
+  too (see below). Each note names the rows that changed (`lib/a.ex: 3 -> 2`), ten at most, then "and N
+  more". The fix is `mix debt_ceiling` and a commit of the file.
 - `--base REF` - also compare with the base side of `REF` (see [What the base comparison adds](#what-the-base-comparison-adds)).
 - `--rule NAME` - run only this rule; repeat for more.
 - `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC), for
@@ -170,7 +216,8 @@ regex, where it is allowed and what exempts a line.
 `mix debt_ceiling.report --format json --out report.json` writes a document with `"schema": 1`, every
 finding with its fingerprint, and the overdue tags in `"overdue"`. These fields are for tools:
 
-- Each rule has `"reasons"`, a list of why it did not pass: `rise`, `uncommitted_fall`, `no_baseline`,
+- Each rule has `"reasons"`, a list of why it did not pass: `rise`, `uncommitted_rise`, `uncommitted_fall`,
+  `stale_baseline`, `no_baseline`,
   `overdue`, `error`, `violation`.
 - In `groups[]`, `base_total` is a number or `null`, and `"base"` says which: `"known"`, `"missing"` (the
   base side has no baseline) or `"unknown"`.
