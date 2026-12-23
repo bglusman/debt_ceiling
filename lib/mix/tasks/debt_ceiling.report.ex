@@ -15,7 +15,7 @@ defmodule Mix.Tasks.DebtCeiling.Report do
       it. Required for `json`, so that compiler output on stdout cannot corrupt it.
 
   The project is compiled first when a rule's source is a module of its own, and when a rule on
-  `:debt_tags` runs.
+  `:debt_tags` runs. If it does not compile, the task stops with exit status 1 and writes nothing.
   """
 
   use Mix.Task

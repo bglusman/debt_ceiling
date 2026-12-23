@@ -1,7 +1,8 @@
 defmodule DebtCeiling.Runner do
   @moduledoc """
   Runs the configured rules and returns a `DebtCeiling.Report`. It prints nothing itself, but a source may:
-  `:debt_tags` compiles the project, and Mix prints that.
+  `:debt_tags` compiles the project, and Mix prints that. The Mix tasks compile before the run, so that a
+  file the compile generates counts for every rule; a caller of `run/2` that needs this does the same.
 
   Modes:
 
@@ -29,7 +30,7 @@ defmodule DebtCeiling.Runner do
   In `:local` and `:check` modes a baseline with merge conflict markers, or one that does not parse,
   fails its rule whatever the tier. A source that fails is a violation at the rule's tier, with its
   message in the outcome's `error`; it is never counted as zero findings, and no baseline is written for
-  it.
+  it. One that fails as the project does not compile fails the rule whatever its tier.
 
   With `base:`, ceiling rules are also judged against the base side's committed totals (read from the
   base side's baseline files whatever state its config is in), and the report lists new, removed and
@@ -213,14 +214,19 @@ defmodule DebtCeiling.Runner do
     if rule.policy == :ledger and LedgerBase.compiled?(rule) do
       {source_failed(rule, LedgerBase.compiled_message(rule)), nil}
     else
-      {head, notes} =
-        case head_findings(rule, run.context) do
-          {:ok, findings, notes} -> {{:ok, findings}, notes}
-          {:error, message} -> {{:error, message}, []}
-        end
+      case head_findings(rule, run.context) do
+        {:ok, findings, notes} ->
+          {outcome, written} = judge(rule, {:ok, findings}, run)
+          {%{outcome | notes: outcome.notes ++ notes}, written}
 
-      {outcome, written} = judge(rule, head, run)
-      {%{outcome | notes: outcome.notes ++ notes}, written}
+        # The tier is about debt, not about a project that is broken.
+        {:error, {:not_compiled, message}} ->
+          {outcome, written} = judge(rule, {:error, message}, run)
+          {%{outcome | status: :fail}, written}
+
+        {:error, message} ->
+          judge(rule, {:error, message}, run)
+      end
     end
   end
 
@@ -252,8 +258,9 @@ defmodule DebtCeiling.Runner do
          do: {:ok, base_findings, run.base.changed_files}
   end
 
-  # HEAD's findings, and the source's notes on them. A configured path that does not exist there fails the rule (a typo or a renamed
-  # directory must not count as a fall); the base side may lack a path HEAD added.
+  # HEAD's findings, and the source's notes on them. A configured path that does not exist there fails
+  # the rule (a typo or a renamed directory must not count as a fall); the base side may lack a path HEAD
+  # added.
   defp head_findings(rule, %Context{} = context) do
     case Files.missing_paths(context.config, rule) do
       [] -> findings(rule, context)
@@ -330,6 +337,12 @@ defmodule DebtCeiling.Runner do
   end
 
   defp check_findings({:error, message}, _source) when is_binary(message), do: {:error, message}
+
+  # `DebtCeiling.Build`'s.
+  defp check_findings({:error, {:not_compiled, message}} = error, _source)
+       when is_binary(message),
+       do: error
+
   defp check_findings({:error, reason}, _source), do: {:error, inspect(reason)}
 
   defp check_findings(other, source) do

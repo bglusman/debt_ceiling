@@ -24,10 +24,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
   @doc false
   # True for a rule whose source needs compiled code, which a base checkout does not have.
   @spec compiled?(Rule.t()) :: boolean()
-  def compiled?(%Rule{source: source}) do
-    Code.ensure_loaded?(source) and function_exported?(source, :needs, 0) and
-      source.needs() == :compiled
-  end
+  def compiled?(%Rule{} = rule), do: Rule.compiled?(rule)
 
   @doc false
   @spec compiled_message(Rule.t()) :: String.t()

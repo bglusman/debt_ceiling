@@ -129,33 +129,10 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert ["debt: Old is tagged as debt" <> _] = texts(run(app, config))
   end
 
-  # Mix 1.17 does not compile such a file again when what made it fail was put back.
-  test "vouches for an incomplete record only when this run wrote it", %{app: app, config: config} do
-    record = record(app, complete: false)
-    :ok = Calls.write(app.calls_dir, record)
-    result = run(app, config)
-    manifest = %Manifest{files: result.files}
-    assert Manifest.vouches?(manifest, record)
-
-    left = record(app, complete: false, compiled_at: 7)
-    :ok = Calls.write(app.calls_dir, left)
-    assert run(app, config).files == %{}
-    refute Manifest.vouches?(%Manifest{files: run(app, config, manifest).files}, left)
-
-    # Seen by the run that wrote it.
-    seen = %Manifest{files: %{"lib/a.ex" => %{compiled_at: 7, private_tags: []}}}
-    assert Manifest.vouches?(%Manifest{files: run(app, config, seen).files}, left)
-
-    :ok = Calls.write(app.calls_dir, record(app, compiled_at: 7))
-    assert %{"lib/a.ex" => %{compiled_at: 7}} = run(app, config).files
-  end
-
-  test "a file the tracer dropped a call of is reported\
-, and no ceiling holds on its account",
-       %{
-         app: app,
-         config: config
-       } do
+  test "a file the tracer dropped a call of is reported, and no ceiling holds on its account", %{
+    app: app,
+    config: config
+  } do
     # As many calls as the baseline has, at another place.
     rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.before/0", "Old"] => 2}
     :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
@@ -211,20 +188,17 @@ defmodule DebtCeiling.Compiler.CheckTest do
                   "undecided, add the :debt_ceiling compiler and the tracer to that app.", 1}
     end
 
-    test "holds with an incomplete record only if that app was checked with it", %{
+    test "holds with an incomplete record only if the file is known to rescue its failure", %{
       one: one,
       config: config,
       other: other
     } do
       :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :complete, false)))
+      seen = %{"apps/two/lib/b.ex" => %{compiled_at: other.compiled_at, private_tags: []}}
+      :ok = Manifest.write(Path.join(one.root, "two.manifest"), %Manifest{files: seen})
       assert {"Whether this raises" <> _, 1} = verdict(one, config)
 
-      two = Path.join(one.root, "two.manifest")
-      seen = &%Manifest{files: %{"apps/two/lib/b.ex" => %{compiled_at: &1, private_tags: []}}}
-      :ok = Manifest.write(two, seen.(6))
-      assert {"Whether this raises" <> _, 1} = verdict(one, config)
-
-      :ok = Manifest.write(two, seen.(7))
+      :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :complete, :rescued)))
       assert {"Its ceiling of 3 holds" <> _, 0} = verdict(one, config)
     end
 

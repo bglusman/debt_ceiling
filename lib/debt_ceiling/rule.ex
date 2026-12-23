@@ -48,6 +48,14 @@ defmodule DebtCeiling.Rule do
   end
 
   @doc false
+  # Whether the rule's source needs compiled code (`c:DebtCeiling.Source.needs/0`).
+  @spec compiled?(t()) :: boolean()
+  def compiled?(%__MODULE__{source: source}) do
+    Code.ensure_loaded?(source) and function_exported?(source, :needs, 0) and
+      source.needs() == :compiled
+  end
+
+  @doc false
   # `term` with every compiled Regex replaced by what defines it, so that it hashes the same each load.
   @spec stable_term(term()) :: term()
   def stable_term(term), do: normalize(term)

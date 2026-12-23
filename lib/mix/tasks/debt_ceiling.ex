@@ -20,7 +20,7 @@ defmodule Mix.Tasks.DebtCeiling do
     * `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC).
 
   The project is compiled first when a rule's source is a module of its own, and when a rule on
-  `:debt_tags` runs.
+  `:debt_tags` runs. If it does not compile, the task stops with exit status 1 and writes nothing.
 
   Exit status: 0, or 1 when a rule fails or on a usage error.
   """

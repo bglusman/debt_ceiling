@@ -7,9 +7,9 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # The files, the tags and the records of each app come from the compiler's own modules (`Compiler.App`,
   # `Compiler.AppTags`, `Calls`), so that both count the same calls.
 
-  alias DebtCeiling.{Calls, Context, Files, Join}
+  alias DebtCeiling.{Build, Calls, Context, Files, Join}
   alias DebtCeiling.Calls.Paths
-  alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest}
+  alias DebtCeiling.Compiler.{App, AppTags, ConfigTags}
   alias DebtCeiling.Runner.Once
   alias DebtCeiling.Tags.Tag
   alias Mix.Tasks.DebtCeiling.EachApp
@@ -26,10 +26,10 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   @doc false
   # `own` are the modules of the project itself, as opposed to its dependencies'. `glob` is for the
   # files the source reads: the compile may just have generated some.
-  @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()}
+  @spec read(Context.t(), String.t()) :: {:ok, t()} | {:error, String.t()} | Build.failure()
   def read(%Context{} = ctx, glob) do
     with :ok <- check_root(ctx.root),
-         :ok <- Once.run(ctx.once, {__MODULE__, :compile}, fn -> compile([]) end),
+         :ok <- Once.run(ctx.once, {__MODULE__, :compile}, &Build.compile/0),
          files = Files.for_rule(ctx.config, ctx.rule, glob),
          apps = EachApp.map(fn -> app(ctx) end),
          :ok <- check_compiled_here(files, apps),
@@ -105,10 +105,9 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
   # is.
   defp current_records(apps, once) do
     with {:stale, _records, stale} <- load(apps),
-         :ok <- Once.run(once, {__MODULE__, :force}, fn -> compile_again(stale) end),
-         {:stale, records, stale} <- load(apps),
-         :ok <- check_stale(stale, records) do
-      {:ok, records}
+         :ok <- Once.run(once, {__MODULE__, :force}, fn -> compile_again(apps, stale) end),
+         {:stale, records, stale} <- load(apps) do
+      {:error, stale_message(stale, records)}
     end
   end
 
@@ -116,90 +115,62 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     {records, stale} =
       for %{app: app, files: files} <- apps, reduce: {%{}, []} do
         {all_records, all_stale} ->
-          {records, stale} = Calls.load(app.root, files, app.calls_dir)
-          {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
-          # The compile that has just run may still be writing them.
-          {late, still} = Calls.await(app.root, Enum.map(missing, &elem(&1, 0)), app.calls_dir)
-          records = Map.merge(records, late)
-          stale = Enum.reject(other ++ still, &rescued?(&1, records, app))
+          {records, stale} = load_files(app, files)
           {Map.merge(all_records, records), all_stale ++ stale}
       end
 
     if stale == [], do: {:ok, records}, else: {:stale, records, stale}
   end
 
-  # The app's compiler saw this incomplete record after a compile that succeeded: the file rescued the
-  # failure of one of its modules, and another compile gives the same.
-  defp rescued?({file, :incomplete}, records, app),
-    do: Manifest.vouches?(Manifest.read(app.manifest), records[file])
+  defp load_files(app, files) do
+    {records, stale} = Calls.load(app.root, files, app.calls_dir)
+    {missing, other} = Enum.split_with(stale, &match?({_file, :missing}, &1))
+    # The compile that has just run may still be writing them.
+    {late, still} = Calls.await(app.root, Enum.map(missing, &elem(&1, 0)), app.calls_dir)
+    {Map.merge(records, late), other ++ still}
+  end
 
-  defp rescued?(_stale, _records, _app), do: false
-
-  defp compile_again(stale) do
+  defp compile_again(apps, stale) do
     have = if length(stale) == 1, do: "has", else: "have"
 
     Mix.shell().info(
       "debt: #{count(stale)} #{have} no current call record; compiling again with --force"
     )
 
-    enable_compilers()
-    compile(["--force"])
+    since = System.os_time()
+
+    with :ok <- Build.force() do
+      Enum.each(apps, &accept_rescued(&1.app, since))
+    end
   end
 
-  # Without `--return-errors`: what the task returns may be the result of another one (the last step of an
-  # alias, an umbrella's protocol consolidation), but a compile that fails always exits.
-  #
-  # Warnings are not errors here, so that a strict tag does not stop `mix debt_ceiling.update` from
-  # recording an agreed rise.
-  defp compile(args) do
-    _ = Mix.Task.run("compile", args ++ ["--no-warnings-as-errors"])
-    :ok
-  catch
-    # Mix has printed the errors. The compilers are enabled for a later run in this VM, which would
-    # otherwise take the project for compiled.
-    :exit, {:shutdown, _status} ->
-      enable_compilers()
+  # An incomplete record that a forced compile wrote, and that succeeded, is all there will be of this
+  # version of the file: it rescued the failure of one of its modules. No other compile shows that: a
+  # failed one may have left the record, and Mix does not always compile the file again. All of the app's
+  # files are looked at, for the run's other rules. The record says so from now on, until the file is
+  # compiled again; one that cannot be written stays incomplete.
+  defp accept_rescued(app, since) do
+    {records, stale} = load_files(app, App.files(app))
 
-      {:error,
-       "the project does not compile (see the errors above), so its calls cannot be counted"}
-
-    kind, reason ->
-      enable_compilers()
-
-      {:error,
-       "compiling the project failed, so its calls cannot be counted: " <>
-         Exception.format_banner(kind, reason, __STACKTRACE__)}
+    for {file, :incomplete} <- stale,
+        record = records[file],
+        record.compiled_at >= since,
+        do: Calls.write(app.calls_dir, %{record | complete: :rescued})
   end
 
-  # Mix runs a task once: each compiler must be enabled again, or nothing would compile.
-  defp enable_compilers do
-    compilers = EachApp.map(fn -> Mix.Project.config()[:compilers] || Mix.compilers() end)
+  defp stale_message(stale, records) do
+    case for {file, reason} <- stale, reason != :errors, do: file do
+      [] ->
+        failed = Enum.map(stale, &elem(&1, 0))
 
-    ["compile", "compile.all", "compile.protocols"]
-    |> Enum.concat(for name <- Enum.concat(compilers), uniq: true, do: "compile.#{name}")
-    |> Enum.each(&Mix.Task.reenable/1)
-  end
+        "DebtCeiling.Tracer failed on some calls in #{count(failed)} (#{named(failed)}), so they " <>
+          "cannot be counted: #{hd(records[hd(failed)].errors)}. This is a bug in debt_ceiling: " <>
+          "please report it at https://github.com/bglusman/debt_ceiling/issues."
 
-  # After a forced compile that succeeded, an incomplete record is all there is.
-  defp check_stale(stale, records) do
-    absent = for {file, reason} <- stale, reason in [:missing, :outdated], do: file
-    failed = for {file, :errors} <- stale, do: file
-
-    cond do
-      absent != [] ->
-        {:error,
-         "#{count(absent)} still #{if length(absent) == 1, do: "has", else: "have"} no current call " <>
-           "record after a forced compile (#{named(absent)}). Run mix clean and try again; if an alias " <>
-           "replaces mix compile, it must pass on --force."}
-
-      failed != [] ->
-        {:error,
-         "DebtCeiling.Tracer failed on some calls in #{count(failed)} (#{named(failed)}), so they " <>
-           "cannot be counted: #{hd(records[hd(failed)].errors)}. This is a bug in debt_ceiling: " <>
-           "please report it at https://github.com/bglusman/debt_ceiling/issues."}
-
-      true ->
-        :ok
+      files ->
+        "#{count(files)} still #{if length(files) == 1, do: "has", else: "have"} no current call " <>
+          "record after a forced compile (#{named(files)}). Run mix clean and try again; if an alias " <>
+          "replaces mix compile, it must pass on --force."
     end
   end
 

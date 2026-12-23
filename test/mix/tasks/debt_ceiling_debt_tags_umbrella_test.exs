@@ -173,17 +173,18 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     assert {0, _} = run(dir, ["debt_ceiling"])
     assert rows(dir) == @rows
 
-    File.rm_rf!(Path.join(dir, "_build/dev/debt_ceiling/calls"))
-    File.write!(flag, "")
-
     for args <- [[], ["--check"]] do
+      # The apps are up to date, so only the forced compile runs, and fails.
+      File.rm_rf!(Path.join(dir, "_build/dev/debt_ceiling/calls"))
+      File.write!(flag, "")
+
       assert {1, output} = run(dir, ["debt_ceiling" | args])
       assert output =~ "error: the project does not compile"
       assert rows(dir) == @rows
-    end
 
-    File.rm!(flag)
-    assert {0, _} = run(dir, ["debt_ceiling", "--check"])
+      File.rm!(flag)
+      assert {0, _} = run(dir, ["debt_ceiling", "--check"])
+    end
   end
 
   test "a config tag on a function that is not there is reported once", %{tmp_dir: dir} do

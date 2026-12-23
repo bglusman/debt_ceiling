@@ -371,14 +371,15 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       rows = Map.put(ctx.rows, ["lib/rescued.ex", "Shop.Broken.price/1", @round], 1)
 
-      # The `:debt_ceiling` compiler knows that.
-      for compiles <- [1, 0] do
+      # The compile, and a forced one that shows that there is no more to have: once for each version of
+      # the file.
+      for compiles <- [2, 0] do
         assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
         assert compiles(output) == compiles
         assert rows(ctx.tmp_dir) == rows
       end
 
-      # Without that compiler, a forced compile shows that there is no more to have: one for all rules.
+      # Without the `:debt_ceiling` compiler too, and once for all rules.
       write(ctx.tmp_dir, %{
         "mix.exs" => String.replace(mix_exs(:shop), "[:debt_ceiling]", "[]"),
         ".debt_ceiling.exs" =>
@@ -386,10 +387,94 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       })
 
       File.rm_rf!(Path.join(ctx.tmp_dir, "_build"))
-      assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
-      assert compiles(output) == 2
+
+      for compiles <- [2, 0] do
+        assert {0, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
+        assert compiles(output) == compiles
+        assert rows(ctx.tmp_dir) == rows
+        assert {:ok, %{rows: ^rows}} = Baseline.read(ctx.tmp_dir, :again)
+      end
+
+      # An alias that drops `--force` proves nothing about the file.
+      alias = ", aliases: [compile: fn _args -> Mix.Tasks.Compile.run([]) end]"
+      write(ctx.tmp_dir, %{"mix.exs" => mix_exs(:shop, alias)})
+      File.rm_rf!(Path.join(ctx.tmp_dir, "_build"))
+      assert {1, output} = run(ctx.tmp_dir, ["debt_ceiling.update"])
+
+      assert output =~
+               "error: 1 file still has no current call record after a forced compile (lib/rescued.ex)"
+
       assert rows(ctx.tmp_dir) == rows
-      assert {:ok, %{rows: ^rows}} = Baseline.read(ctx.tmp_dir, :again)
+    end
+
+    # As a compile that failed leaves it, when Mix does not compile the file again.
+    test "incomplete, whatever compile came after it, count only once a forced one gives the same",
+         ctx do
+      dir = ctx.tmp_dir
+      path = Calls.record_path(calls_dir(dir), "lib/orders.ex")
+      record = :erlang.binary_to_term(File.read!(path))
+      # Newer than any `mix` that reads it.
+      later = System.os_time() + System.convert_time_unit(3600, :second, :native)
+      left = %{record | complete: false, calls: [], compiled_at: later}
+      File.write!(path, :erlang.term_to_binary(left))
+
+      assert {0, _} = run(dir, ["compile"])
+      assert {0, output} = debt(dir)
+      assert output =~ "1 file has no current call record; compiling again with --force"
+      assert rows(dir) == ctx.rows
+    end
+
+    # Mix 1.17 and 1.18 do not compile `lib/cart.ex` again.
+    test "left by a failed compile whose cause was put back with its old mtime count in full",
+         ctx do
+      dir = ctx.tmp_dir
+
+      write(dir, %{
+        # The record of `lib/gen.ex` is gone after this, which would force a compile if it were counted.
+        ".debt_ceiling.exs" =>
+          ~s([rules: [debt_calls: [source: :debt_tags, exclude: ["lib/gen.ex"]]]]),
+        "lib/gen.ex" => """
+        defmodule Shop.Gen do
+          defmacro price(x), do: x
+        end
+        """,
+        "lib/cart.ex" => """
+        defmodule Shop.Cart do
+          require Shop.Gen
+          def a(x), do: Shop.Pricing.round(x)
+          def price(x), do: Shop.Gen.price(x)
+          def b(x), do: Shop.Pricing.round(x)
+        end
+        """,
+        "undo.exs" => """
+        compile = fn ->
+          Mix.Task.clear()
+          elem(Mix.Task.run("compile", ["--return-errors"]), 0)
+        end
+
+        good = File.read!("lib/gen.ex")
+        mtime = File.stat!("lib/gen.ex").mtime
+        Process.sleep(1100)
+        File.write!("lib/gen.ex", String.replace(good, "do: x", "do: raise(\\"half-typed\\")"))
+        :error = compile.()
+        File.write!("lib/gen.ex", good)
+        File.touch!("lib/gen.ex", mtime)
+        IO.inspect(compile.(), label: "undone")
+        """
+      })
+
+      # Mix does not take a file of this very second for unchanged.
+      for file <- ["lib/gen.ex", "lib/cart.ex"],
+          do: File.touch!(Path.join(dir, file), System.os_time(:second) - 60)
+
+      assert {0, _} = run(dir, ["debt_ceiling.update"])
+      rows = rows(dir)
+      assert map_size(rows) == map_size(ctx.rows) + 2
+
+      assert {0, output} = run(dir, ["run", "--no-start", "undo.exs"])
+      assert output =~ "undone: "
+      assert {0, _} = debt(dir)
+      assert rows(dir) == rows
     end
 
     test "with the tracer's own errors fail the rule, naming the bug", ctx do
@@ -426,30 +511,41 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
   end
 
   describe "a compile that fails" do
-    @failed "error: the project does not compile (see the errors above), so its calls cannot be counted"
+    @failed "the project does not compile (see the errors above), so its calls cannot be counted"
 
-    test "fails each debt tag rule, and no other", %{tmp_dir: dir} do
+    test "stops the task before any rule runs, whatever the tier", %{tmp_dir: dir} do
       shop(dir, %{
         ".debt_ceiling.exs" => """
         [
           rules: [
-            debt_calls: [source: :debt_tags],
+            sleeps: [pattern: {:call, Process, :sleep}],
+            debt_calls: [source: :debt_tags, tier: :reviewed],
             # Without the file that fails, nothing shows but the compile.
-            pricing: [source: :debt_tags, paths: ["lib/pricing.ex"]],
-            sleeps: [pattern: {:call, Process, :sleep}]
+            pricing: [source: :debt_tags, tier: :advisory, paths: ["lib/pricing.ex"]]
           ]
         ]
         """,
         "lib/orders.ex" => "defmodule Shop.Orders do\n  def total(x), do: y\nend\n"
       })
 
-      assert {1, output} = debt(dir)
-      assert output =~ "undefined variable \"y\""
-      assert compiles(output) == 1
-      assert length(String.split(output, @failed)) == 3
-      assert output =~ "ok sleeps: 0"
-      assert Baseline.read(dir, :debt_calls) == :missing
-      assert Baseline.read(dir, :pricing) == :missing
+      for args <- [
+            ["debt_ceiling"],
+            ["debt_ceiling", "--check"],
+            ["debt_ceiling", "--rule", "pricing"],
+            ["debt_ceiling.update"],
+            ["debt_ceiling.report"]
+          ] do
+        assert {1, output} = run(dir, args)
+        assert output =~ "undefined variable \"y\""
+        assert output =~ @failed
+        assert compiles(output) == 1
+        refute output =~ "sleeps"
+        refute File.exists?(Path.join(dir, ".debt_ceiling"))
+      end
+
+      # A rule that reads files only does not need it.
+      assert {0, output} = debt(dir, ["--rule", "sleeps"])
+      assert compiles(output) == 0
     end
 
     # An alias returns the result of its last step, whatever became of the compile.
@@ -458,6 +554,16 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
 
       shop(dir, %{
         "mix.exs" => mix_exs(:shop, aliases),
+        # A forced compile that fails is no count that a tier could let pass.
+        ".debt_ceiling.exs" => """
+        [
+          rules: [
+            debt_calls: [source: :debt_tags, tier: :advisory],
+            again: [source: :debt_tags, tier: :reviewed],
+            sleeps: [pattern: {:call, Process, :sleep}]
+          ]
+        ]
+        """,
         "lib/orders.ex" => """
         defmodule Shop.Orders do
           def total(x), do: Shop.Pricing.compute(x, 2)
@@ -471,18 +577,22 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       before = rows(dir)
       assert map_size(before) == 4
 
-      File.rm_rf!(calls_dir(dir))
-      File.write!(Path.join(dir, "FLAG"), "")
+      for args <- [["debt_ceiling"], ["debt_ceiling", "--check"], ["debt_ceiling.update"]] do
+        # The project is up to date, so only the forced compile runs, and fails.
+        File.rm_rf!(calls_dir(dir))
+        File.write!(Path.join(dir, "FLAG"), "")
 
-      for args <- [[], ["--check"]] do
-        assert {1, output} = debt(dir, args)
-        assert output =~ @failed
+        assert {1, output} = run(dir, args)
+        assert output =~ "FAIL debt_calls: error\n  error: #{@failed}"
+        assert output =~ "FAIL again: error\n  error: #{@failed}"
+        assert output =~ "ok sleeps: 0"
+        assert compiles(output) == 1
         assert rows(dir) == before
-      end
 
-      # What the failed compile left behind is not taken for the file's calls.
-      File.rm!(Path.join(dir, "FLAG"))
-      assert {0, _} = debt(dir, ["--check"])
+        # What the failed compile left behind is not taken for the file's calls.
+        File.rm!(Path.join(dir, "FLAG"))
+        assert {0, _} = debt(dir, ["--check"])
+      end
     end
   end
 
@@ -542,7 +652,10 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
     end
   end
 
-  test "a file that the compile generates counts on a fresh checkout", %{tmp_dir: dir} do
+  test "a file that the compile generates counts on a fresh checkout, for the rules before too",
+       %{
+         tmp_dir: dir
+       } do
     generator = """
     defmodule Mix.Tasks.Compile.Generated do
       use Mix.Task.Compiler
@@ -558,9 +671,18 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
     mix_exs =
       String.replace(mix_exs(:shop), "Mix.compilers() ++", "[:generated] ++ Mix.compilers() ++")
 
-    shop(dir, %{"mix.exs" => generator <> mix_exs})
+    shop(dir, %{
+      "mix.exs" => generator <> mix_exs,
+      # Not named in the config itself.
+      "rules.exs" =>
+        "[rounds: [pattern: {:call, Shop.Pricing, :round}], debt_calls: [source: :debt_tags]]",
+      ".debt_ceiling.exs" => "[rules: elem(Code.eval_file(\"rules.exs\"), 0)]"
+    })
+
     assert {0, _} = debt(dir)
     assert rows(dir)[["lib/generated.ex", "Shop.Generated.a/0", @round]] == 1
+    assert {:ok, %{rows: rounds}} = Baseline.read(dir, :rounds)
+    assert rounds == %{["lib/generated.ex"] => 1}
   end
 
   test "a .exs file named by the rule is an error, those in its directories a note", %{
@@ -580,7 +702,8 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
              "error: test/shop_test.exs is not compiled by Mix, so the calls in it are not recorded. " <>
                "Remove it from the rule's paths: list."
 
-    assert compiles(output) == 0
+    # Before the rules run, and not again.
+    assert compiles(output) == 1
 
     write(dir, %{".debt_ceiling.exs" => rule.(["lib", "test"])})
     assert {0, output} = debt(dir)

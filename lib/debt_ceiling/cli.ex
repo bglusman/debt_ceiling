@@ -3,14 +3,13 @@ defmodule DebtCeiling.CLI do
   # Shared plumbing for the Mix tasks: option parsing, the project root, output and exit status.
   # All output goes through `Mix.shell/0`; every error ends the task with `exit({:shutdown, 1})`.
 
-  alias DebtCeiling.{Baseline, Config, Format, Report, Runner}
+  alias DebtCeiling.{Baseline, Build, Config, Format, Report, Rule, Runner}
 
   @doc "The project root: the current directory."
   @spec root() :: String.t()
   def root, do: File.cwd!()
 
-  # The sources of this package. None needs the project compiled before the run: `:debt_tags` does that
-  # itself, wherever its rule came from.
+  # The sources of this package, which a config can name before the project is compiled.
   @builtin_sources [
     :pattern,
     :regex,
@@ -24,9 +23,10 @@ defmodule DebtCeiling.CLI do
   Makes the project's code available to the run: its dependencies' load paths, and the project
   compiled when a rule in `.debt_ceiling.exs` is on a source module of the project's own (one in `lib/`
   is not there on a fresh checkout, and a stale one would run old code). The built-in sources do not
-  need that. The config is parsed, not evaluated (the run evaluates it once): any `source:` whose value
-  is not a built-in one, written literally, compiles the project. A config that does not parse
-  compiles nothing; the run reports it.
+  need that to be configured (`run_report!/1` compiles for the one that reads compiled code). The config
+  is parsed, not evaluated (the run evaluates it once): any `source:` whose value is not a built-in one,
+  written literally, compiles the project. A config that does not parse compiles nothing; the run
+  reports it.
 
   Warnings are not errors in that compile, whatever the project's `elixirc_options`: a new call of a
   strict debt tag would fail it before `mix debt_ceiling.update` could record an agreed rise.
@@ -144,10 +144,24 @@ defmodule DebtCeiling.CLI do
     end
   end
 
-  @doc "Runs the rules at the project root; an error ends the task."
+  @doc """
+  Runs the rules at the project root; an error ends the task.
+
+  When one of them needs compiled code, wherever the config has it from, the project is compiled before
+  any rule runs: a file that the compile generates then counts for all of them. A project that does not
+  compile ends the task, whatever the rule's tier, with nothing written.
+  """
   @spec run_report!(keyword()) :: Report.t()
   def run_report!(run_opts) do
-    case Runner.run(root(), run_opts) do
+    config = run_opts[:config] || load_config!()
+    names = run_opts[:rules]
+    rules = Enum.filter(config.rules, &(names == nil or &1.name in names))
+
+    if Enum.any?(rules, &Rule.compiled?/1) do
+      with {:error, {:not_compiled, message}} <- Build.compile(), do: fail!(message)
+    end
+
+    case Runner.run(root(), Keyword.put(run_opts, :config, config)) do
       {:ok, %Report{} = report} -> report
       {:error, message} -> fail!(message)
     end

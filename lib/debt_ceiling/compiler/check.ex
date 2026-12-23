@@ -197,21 +197,13 @@ defmodule DebtCeiling.Compiler.Check do
 
   defp compiled(records, manifest) do
     for {file, record} <- records,
-        not Manifest.vouches?(manifest, record),
+        manifest.files[file][:compiled_at] != record.compiled_at,
         into: MapSet.new(),
         do: file
   end
 
-  # An incomplete record that this run did not write was left by a compile that failed: it is not vouched
-  # for, though Mix may not compile the file again.
   defp manifest_files(app, records, manifest, compiled) do
-    left = fn {file, record} ->
-      not record.complete and file in compiled and not Manifest.since_start?(record)
-    end
-
-    records
-    |> Enum.reject(left)
-    |> Map.new(fn {file, record} ->
+    Map.new(records, fn {file, record} ->
       if file in compiled do
         tags =
           case File.read(Path.join(app.root, file)) do
@@ -328,8 +320,7 @@ defmodule DebtCeiling.Compiler.Check do
 
     unrecorded =
       for {file, reason} <- stale,
-          reason in [:missing, :outdated] or
-            (reason == :incomplete and not accepted?(recorded[file], context.pending.manifests)),
+          reason != :errors,
           into: MapSet.new(),
           do: file
 
@@ -357,7 +348,4 @@ defmodule DebtCeiling.Compiler.Check do
         into: %{},
         do: {Path.basename(path, Path.extname(path)), source_paths}
   end
-
-  defp accepted?(record, manifests),
-    do: Enum.any?(manifests, fn {_path, manifest} -> Manifest.vouches?(manifest, record) end)
 end

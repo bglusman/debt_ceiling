@@ -184,9 +184,11 @@ fingerprint is given one. A rule names it with `source:`, as in
 `slow_queries: [source: MyApp.Debt.SlowQueries, policy: :ledger]`.
 
 When a rule's source is a module of your own, the Mix tasks compile the project before they run, so a
-source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. A `:debt_tags`
-rule compiles it too, when it runs. With only pattern and regex rules nothing is compiled. Warnings are
-never errors in that compile, so a [strict tag](#debt-tags) cannot stop `mix debt_ceiling.update`.
+source in your `lib/` works on a fresh checkout (CI included) and never runs stale code. They do so too
+when a rule they run is on `:debt_tags`, or on another source whose `needs/0` is `:compiled`. With only
+pattern and regex rules nothing is compiled. Warnings are never errors in that compile, so a
+[strict tag](#debt-tags) cannot stop `mix debt_ceiling.update`. When the project does not compile, the
+task stops with exit status 1 before any rule runs, and writes nothing.
 
 ### Policies
 
@@ -227,8 +229,9 @@ never errors in that compile, so a [strict tag](#debt-tags) cannot stop `mix deb
 - `:advisory` - a violation is reported only. The default for ledger and signal rules.
 
 A source that fails (an unreadable file, a missing configured path) is a violation at the rule's tier,
-never a count of zero. An advisory rule with such an error is listed as `REVIEW` too, not as `ok`. A
-baseline with merge conflict markers, or one that does not parse, fails its rule whatever the tier.
+never a count of zero. An advisory rule with such an error is listed as `REVIEW` too, not as `ok`. A project
+that does not compile fails the run whatever the tier. A baseline with merge conflict markers, or one that
+does not parse, fails its rule whatever the tier.
 
 ## Commands
 
@@ -253,8 +256,8 @@ source or base-side baseline could not be read.
 - `--today YYYY-MM-DD` - the date the run treats as today (default: today, UTC).
 
 Exit status: 1 when any rule fails (a hard violation, a hard rule whose source failed, a baseline in
-conflict or unreadable, or a `--check` failure) or on a usage error; otherwise 0, whatever the
-reviewed and advisory rules found.
+conflict or unreadable, or a `--check` failure), when the project had to compile and did not, or on a
+usage error; otherwise 0, whatever the reviewed and advisory rules found.
 
 ### `mix debt_ceiling.update`
 
@@ -393,10 +396,9 @@ A `.ex` file in the rule's paths that the current environment does not compile (
 fails the rule, as its calls are unknown: run the task in the environment that compiles it, or leave the
 file out with `paths:` or `exclude:`.
 
-The rule compiles the project first and needs a record of each file as it is now. When one is missing or
-out of date, as with a `_build` from a CI cache, it compiles once more with `--force`. If that does not
-help, if the project does not compile, or if an app with counted files has no tracer, the rule fails: it
-never counts such a file as zero.
+The project is compiled first, and the rule needs a record of each file as it is now. When one is missing
+or out of date, as with a `_build` from a CI cache, it compiles once more with `--force`. If that does not
+help, or if an app with counted files has no tracer, the rule fails: it never counts such a file as zero.
 
 ### Warnings
 

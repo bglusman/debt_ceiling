@@ -9,7 +9,7 @@ defmodule DebtCeiling.Calls do
   #       sha256: content hash,
   #       version: package version,
   #       compiled_at: when the record was written,
-  #       complete: boolean,
+  #       complete: true | false | :rescued,
   #       calls: [call],
   #       errors: [String.t()]
   #     }
@@ -24,9 +24,11 @@ defmodule DebtCeiling.Calls do
   # `compiled_at` (`System.os_time/0`) only tells one compile of a file from the next, for a reader that
   # keeps the one it saw last.
   #
-  # `complete` is false when a module of the file failed to compile, so later calls may be missing.
+  # `complete` is false when a module of the file failed to compile, so later calls may be missing. The
+  # `:debt_tags` source makes it `:rescued` once a forced compile that succeeded wrote such a record: the
+  # file rescues that failure, and there are no more calls to have.
   #
-  # A record is current when it is complete and without errors, its hash matches the file's content and
+  # A record is current when `complete` is not false, it has no errors, its hash matches the file's content and
   # its version the package's. Content, not mtime, decides, so a CI cache restored with reset mtimes
   # stays current.
   #
@@ -50,7 +52,7 @@ defmodule DebtCeiling.Calls do
           sha256: String.t(),
           version: String.t(),
           compiled_at: integer(),
-          complete: boolean(),
+          complete: boolean() | :rescued,
           calls: [call()],
           errors: [String.t()]
         }
@@ -175,8 +177,8 @@ defmodule DebtCeiling.Calls do
   #     another package version;
   #   * `:errors`: the record is of this content, but the tracer failed on some of its calls (the
   #     record's `errors`), which are therefore not in it. Compiling the file again gives the same;
-  #   * `:incomplete`: the record is of this content, but a module of the file failed to compile. After
-  #     a compile that succeeded, the file rescued that failure, and compiling it again gives the same.
+  #   * `:incomplete`: the record is of this content, but a module of the file failed to compile, and it is
+  #     not known (`:rescued`) whether that failed the compile too.
   #
   # The parallel compiler can count a file as done before the file's `:stop` event, which writes the
   # record. Straight after a compile in the same VM a record may thus still be missing for a moment:
@@ -188,7 +190,7 @@ defmodule DebtCeiling.Calls do
     cond do
       not matches?(record, root) -> :outdated
       record.errors != [] -> :errors
-      not record.complete -> :incomplete
+      record.complete == false -> :incomplete
       true -> nil
     end
   end

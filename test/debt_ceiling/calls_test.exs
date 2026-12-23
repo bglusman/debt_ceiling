@@ -227,6 +227,17 @@ defmodule DebtCeiling.CallsTest do
       assert %{"lib/a.ex" => %{complete: false}} = Calls.read_all(ctx.calls)
     end
 
+    test "a record of a file known to rescue a failure is current, until it is written again",
+         ctx do
+      rescued = record(ctx.root, "lib/a.ex", complete: :rescued)
+      :ok = Calls.write(ctx.calls, rescued)
+
+      assert Calls.load(ctx.root, ["lib/a.ex"], ctx.calls) == {%{"lib/a.ex" => rescued}, []}
+
+      :ok = Calls.write(ctx.calls, %{rescued | sha256: Calls.hash("other")})
+      assert Calls.stale(ctx.root, ["lib/a.ex"], ctx.calls) == [{"lib/a.ex", :outdated}]
+    end
+
     test "a record the tracer dropped a call from is stale, whatever compiles again", ctx do
       errors = [":remote_function: ** (RuntimeError) boom"]
       :ok = Calls.write(ctx.calls, record(ctx.root, "lib/a.ex", errors: errors))

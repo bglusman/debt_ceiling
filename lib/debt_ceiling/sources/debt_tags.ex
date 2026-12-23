@@ -34,18 +34,18 @@ defmodule DebtCeiling.Sources.DebtTags do
 
   ## Compiling
 
-  The rule compiles the project first, as `mix compile` does, with warnings that are not errors. Mix
-  does that once in an Erlang VM: a program that calls `DebtCeiling.Runner.run/2` again after a change
-  must first call `Mix.Task.reenable/1` for the compilers.
+  The project is compiled first, as `mix compile` does, with warnings that are not errors: by the Mix
+  tasks before any rule runs, and by this source for a caller of `DebtCeiling.Runner.run/2`. Mix does
+  that once in an Erlang VM: a program that runs the rules again after a change must first call
+  `Mix.Task.reenable/1` for the compilers.
 
   A file's record must be of the file's content now. When one is not (`_build` came from a CI cache,
   say), the project is compiled once more with `--force`, at most once in a run. The rule fails if that
-  does not help, if the project does not compile, or if an app with counted files does not have the
-  tracer.
+  does not help, or if an app with counted files does not have the tracer. If the project does not
+  compile, the run fails whatever the rule's tier.
 
-  A file that rescues the failure of one of its own modules never has a complete record. The
-  `:debt_ceiling` compiler knows such a file; without that compiler, it costs a forced compile in every
-  run.
+  A file that rescues the failure of one of its own modules never has a complete record. Only a forced
+  compile that succeeds tells it from one whose compile failed, so each version of such a file costs one.
   """
 
   @behaviour DebtCeiling.Source

@@ -626,9 +626,27 @@ defmodule DebtCeiling.RunnerTest do
       end
     end
 
-    test "a source's notes are the outcome's last, whatever the policy, HEAD's only", %{
-      repo: repo
-    } do
+    test "a project that does not compile fails the rule whatever its tier", %{repo: repo} do
+      config(repo, adv: [tier: :advisory], rev: [tier: :reviewed], sig: [policy: :signal])
+      raw = {:raw, {:error, {:not_compiled, "no compile"}}}
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{adv: raw, rev: raw, sig: raw}))
+
+      for mode <- [:local, :check, :update] do
+        report = run!(repo, mode: mode)
+        assert report.written == []
+
+        for rule <- [:adv, :rev, :sig] do
+          assert %Outcome{status: :fail, error: "no compile", violation: false} =
+                   outcome(report, rule)
+        end
+      end
+    end
+
+    test "a source's notes are the outcome's last\
+, whatever the policy, HEAD's only",
+         %{
+           repo: repo
+         } do
       config(repo, debt: [], led: [policy: :ledger], sig: [policy: :signal])
       raw = {:raw, {:ok, [], ["at the base"]}}
       GitRepo.write(repo, "stub_findings.exs", inspect(%{debt: raw, led: raw, sig: raw}))

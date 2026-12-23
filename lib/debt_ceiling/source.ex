@@ -11,6 +11,9 @@ defmodule DebtCeiling.Source do
   under the rule: something the reader should know that is no finding, such as files left out. Notes
   fail nothing. For the base side of a ledger rule they are dropped. `{:error, message}` fails the rule.
 
+  A source whose `needs/0` is `:compiled` reads what a compile of the project leaves behind. The Mix
+  tasks then compile the project before any rule runs.
+
   `option_keys/0` lists the rule keys the source accepts beyond the common ones; a source without it
   accepts none. `validate_opts/1` is called once per rule when the config loads and may normalise the
   options; the options it returns replace the rule's options.

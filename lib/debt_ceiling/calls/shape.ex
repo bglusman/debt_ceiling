@@ -10,7 +10,7 @@ defmodule DebtCeiling.Calls.Shape do
   def record?(%{} = record) do
     Enum.sort(Map.keys(record)) == @record_keys and is_binary(record.file) and
       is_binary(record.sha256) and is_binary(record.version) and is_integer(record.compiled_at) and
-      is_boolean(record.complete) and
+      record.complete in [true, false, :rescued] and
       list_of?(record.errors, &is_binary/1) and list_of?(record.calls, &call?/1)
   end
 
