@@ -557,7 +557,8 @@ defmodule DebtCeiling.ConfigTest do
 
     test "a bad entry is a config error naming it", %{tmp_dir: dir} do
       assert Config.from_keyword([debt_tags: [{HTTPoison, untill: ~D[2027-01-01]}]], dir) ==
-               {:error, "debt_tags[0] (HTTPoison): unknown key :untill; reason is required"}
+               {:error,
+                "debt_tags[0] (HTTPoison): unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline; reason is required"}
 
       assert Config.from_keyword([debt_tags: :none], dir) ==
                {:error,

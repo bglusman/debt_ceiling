@@ -144,7 +144,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       })
 
       expected = [
-        "debt: the tag of Shop.Pricing.compute/2 (lib/pricing.ex:3) has problems: unknown key :untill",
+        "debt: the tag of Shop.Pricing.compute/2 (lib/pricing.ex:3) has problems: unknown key :untill (known: reason, instead, until, strict, on_due); it may hide a deadline",
         "debt: @doc debt: on the private helper/2 (lib/pricing.ex:5) has no effect: Elixir drops the " <>
           "docs of private functions. Tag a public function or the module."
       ]

@@ -132,12 +132,16 @@ defmodule DebtCeiling.Tags do
 
       {normalized,
        Enum.map(duplicates, &"duplicate key #{inspect(&1)}") ++
-         Enum.map(unknown, &"unknown key #{inspect(&1)}") ++
+         Enum.map(unknown, &unknown_key/1) ++
          Enum.reverse(problems) ++ no_until(normalized, keys)}
     else
       {@defaults, [@not_keyword]}
     end
   end
+
+  # A misspelt `until` or `on_due` hides a deadline, which is why a tag with an unknown key is for review.
+  defp unknown_key(key),
+    do: "unknown key #{inspect(key)} (known: #{Enum.join(@keys, ", ")}); it may hide a deadline"
 
   defp no_until(normalized, keys),
     do: if(normalized[:on_due] != nil and :until not in keys, do: [@no_until], else: [])
