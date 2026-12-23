@@ -382,6 +382,7 @@ defmodule DebtCeiling.Config do
          :ok <- check_duplicate_keys(spec, what),
          {:ok, source} <- resolve_source(name, spec),
          {:ok, source_keys} <- source_option_keys(name, source),
+         :ok <- check_needs_and_version(name, source),
          {:ok, policy} <- policy(name, source, spec),
          :ok <- check_rule_keys(spec, name, policy, source_keys),
          {:ok, tier} <- tier(name, policy, spec),
@@ -524,6 +525,45 @@ defmodule DebtCeiling.Config do
   end
 
   defp callback_name(source, {fun, arity}), do: "#{inspect(source)}.#{fun}/#{arity}"
+
+  # `needs/0` and `version/0` are read later (when a rule is run, and for the ledger's cache), where a
+  # bad one would crash: they are checked once, here.
+  defp check_needs_and_version(name, source) do
+    with :ok <-
+           check_callback(
+             name,
+             source,
+             {:needs, 0},
+             &(&1 in [:source, :compiled]),
+             "one of [:source, :compiled]"
+           ) do
+      check_callback(
+        name,
+        source,
+        {:version, 0},
+        &(is_integer(&1) and &1 > 0),
+        "a positive integer"
+      )
+    end
+  end
+
+  defp check_callback(name, source, callback, valid?, expected) do
+    case callback(name, source, callback, []) do
+      {:ok, :undefined} ->
+        :ok
+
+      {:ok, value} ->
+        if valid?.(value),
+          do: :ok,
+          else:
+            {:error,
+             "rule #{inspect(name)}: #{callback_name(source, callback)} returned " <>
+               "#{inspect(value)}; expected #{expected}"}
+
+      error ->
+        error
+    end
+  end
 
   defp source_option_keys(name, source) do
     case callback(name, source, {:option_keys, 0}, []) do

@@ -81,6 +81,10 @@ defmodule DebtCeiling.TestCallbackSource do
   def validate_opts(opts), do: act(:validate_opts, {:ok, opts})
   @impl true
   def explain(_opts), do: act(:explain, "explained")
+  @impl true
+  def needs, do: act(:needs, :source)
+  @impl true
+  def version, do: act(:version, 1)
 
   defp act(callback, default) do
     case Process.get({__MODULE__, callback}) do
