@@ -333,12 +333,59 @@ defmodule DebtCeiling.Compiler.CheckTest do
       rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1}
       :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
       assert {[_], %{failed: 2, messages: messages}} = overdue(app, config, ~D[2027-07-02])
-      assert Enum.any?(messages, &(&1.text =~ "A.run/0 now calls Old (r, due 2027-06-30)"))
+      # The new call comes last.
+      assert [_, new] = messages
+      assert new.text =~ "A.run/0 now calls Old (r, due 2027-06-30)"
 
       File.write!(Path.join(app.root, ".debt_ceiling/debt_calls.txt"), "<<<<<<< HEAD\n")
       assert {[_], %{messages: messages}} = overdue(app, config, ~D[2027-07-02])
       assert Enum.any?(messages, &(&1.text =~ "merge conflict markers"))
     end
+  end
+
+  test "of more than ten overdue lines the rest is a number, and has its diagnostics", %{
+    app: app
+  } do
+    modules = for i <- 1..13, do: Module.concat(Old, "M#{i}")
+
+    # The last one fails the run, and the one before it is the oldest.
+    tags =
+      for {module, i} <- Enum.with_index(modules, 1) do
+        until = if i == 12, do: ~D[2026-01-01], else: ~D[2027-06-30]
+        {module, [reason: "r", until: until] ++ if(i == 13, do: [on_due: :fail], else: [])}
+      end
+
+    {:ok, config} = Config.from_keyword([debt_tags: tags], app.root)
+
+    calls =
+      for {module, i} <- Enum.with_index(modules, 1), caller <- [:a, :b] do
+        %{
+          caller: {A, caller, 0},
+          callee: {module, :go, 1},
+          line: i,
+          kind: :remote_function,
+          via_macro: false
+        }
+      end
+
+    :ok = Calls.write(app.calls_dir, record(app, calls: calls))
+    result = Check.run(app, config, %Manifest{}, false, ~D[2027-07-02])
+    overdue = Enum.filter(result.messages, &(&1.text =~ "overdue"))
+    {printed, silent} = Enum.split_with(overdue, & &1.print?)
+
+    assert [
+             "debt: 2 calls of Old.M13 in lib/a.ex, overdue since" <> _,
+             "debt: 2 calls of Old.M12" <> _ | _
+           ] =
+             Enum.map(printed, & &1.text)
+
+    assert length(printed) == 11
+
+    assert List.last(printed).text ==
+             "debt: and 6 more calls of overdue tags: run mix debt_ceiling"
+
+    assert length(silent) == 3
+    assert length(Enum.flat_map(overdue, & &1.places)) == 26
   end
 
   test "the debt rule's name, tier, paths and options apply", %{app: app, config: config} do

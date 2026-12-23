@@ -188,7 +188,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
   end
 
   describe "an overdue tag" do
-    test "is printed for each call in the files just compiled, and never fails the compile", %{
+    test "is printed for the files just compiled, and never fails the compile", %{
       tmp_dir: dir
     } do
       overdue = String.replace(strict(@pricing), "2999-06-30]", "2020-01-31], on_due: :fail")
@@ -211,15 +211,16 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       days = fn -> Date.diff(Date.utc_today(), ~D[2020-01-31]) end
       first = days.()
 
-      assert {0, [cart, total, tax, "debt: 3 known call sites" <> _], _} =
+      assert {0, [cart, orders, "debt: 3 known call sites" <> _], _} =
                compile(dir, ["--warnings-as-errors"])
 
-      for {line, caller} <- [{cart, "Cart.total"}, {total, "Orders.total"}, {tax, "Orders.tax"}] do
+      for {line, calls} <- [
+            {cart, "Shop.Cart.total/1 calls Shop.Pricing.compute/2"},
+            {orders, "2 calls of Shop.Pricing.compute/2 in lib/orders.ex"}
+          ] do
         assert line in for(
                  n <- first..days.(),
-                 do:
-                   "debt: Shop.#{caller}/1 calls Shop.Pricing.compute/2, overdue since 2020-01-31 " <>
-                     "(#{n} days): pricing v1."
+                 do: "debt: #{calls}, overdue since 2020-01-31 (#{n} days): pricing v1."
                )
       end
 

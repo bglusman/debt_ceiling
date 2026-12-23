@@ -32,6 +32,8 @@ defmodule DebtCeiling.Compiler.Check do
   @source DebtCeiling.Sources.DebtTags
   @default_rule :debt_calls
 
+  @overdue_lines 10
+
   @doc false
   # `known` is the number of known call sites in files just compiled, `failed` that of the new calls
   # that fail the compile (only with `warnings_as_errors?`), and `files`, `missing` and
@@ -86,7 +88,7 @@ defmodule DebtCeiling.Compiler.Check do
             dropped(stale, records) ++
             tag_messages ++
             missing_functions(app, config, calling) ++
-            private_tags(result.files) ++ judged.messages ++ overdue(context, tags, today)
+            private_tags(result.files) ++ overdue(context, tags, today) ++ judged.messages
 
         Map.merge(result, %{judged | messages: messages})
 
@@ -96,16 +98,27 @@ defmodule DebtCeiling.Compiler.Check do
   end
 
   # The calls of overdue tags in the app's files just compiled, also those the baseline has. Neither the
-  # baseline nor a later app changes what is said of them.
-  defp overdue(%{records: records, compiled: compiled} = context, tags, today) do
-    records
-    |> Map.take(MapSet.to_list(compiled))
-    |> sites(context, tags)
-    |> Enum.filter(&Deadlines.days_overdue(&1.callee_tag, today))
-    |> Enum.group_by(&Join.site_key/1)
-    |> Map.values()
-    |> Enum.sort_by(&{hd(&1).file, hd(&1).line})
-    |> Enum.map(&Messages.overdue(&1, Deadlines.days_overdue(hd(&1).callee_tag, today)))
+  # baseline nor a later app changes what is said of them. They are old news, so past the first lines
+  # there is only a number: what the reader has just done must not drown in them.
+  defp overdue(%{records: records, compiled: compiled, config: config} = context, tags, today) do
+    {shown, rest} =
+      records
+      |> Map.take(MapSet.to_list(compiled))
+      |> sites(context, tags)
+      |> Enum.group_by(&{&1.file, &1.callee_tag})
+      |> Enum.flat_map(fn {{_file, tag}, sites} ->
+        if days = Deadlines.days_overdue(tag, today), do: [{tag, days, sites}], else: []
+      end)
+      |> Enum.sort_by(fn {tag, days, [site | _]} ->
+        {Deadlines.on_due(tag, config) != :fail, -days, site.file, site.line}
+      end)
+      |> Enum.split(@overdue_lines)
+
+    silent = for {_tag, days, sites} <- rest, do: %{Messages.overdue(sites, days) | print?: false}
+    more = Enum.sum(for {_tag, _days, sites} <- rest, do: length(sites))
+
+    for({_tag, days, sites} <- shown, do: Messages.overdue(sites, days)) ++
+      if(more > 0, do: [Messages.more_overdue(more)], else: []) ++ silent
   end
 
   # In an umbrella only by the apps that have or call the module, not by each app.

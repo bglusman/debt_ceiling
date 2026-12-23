@@ -177,26 +177,44 @@ defmodule DebtCeiling.Compiler.MessagesTest do
              Message.diagnostics(message, "/project")
   end
 
-  test "overdue/2, once for the calls of one caller, with each place" do
-    tag = tag(reason: "pricing\n  v1.")
+  describe "overdue/2" do
+    test "the line for one caller, exactly" do
+      assert %{severity: :warning, print?: true, places: [{"lib/orders.ex", 8}], text: text} =
+               Messages.overdue([site(tag(reason: "pricing\n  v1."))], 12)
 
-    assert %{severity: :warning, places: [{"lib/orders.ex", 8}], text: text} =
-             Messages.overdue([site(tag)], 12)
+      assert text ==
+               "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 " <>
+                 "(12 days): pricing v1."
 
-    assert text ==
-             "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 " <>
-               "(12 days): pricing v1."
+      assert Messages.overdue([site(tag(reason: nil))], 1).text =~ "(1 day): no reason given."
+      assert Messages.overdue([site(tag(reason: "Use x!"))], 1).text =~ ~r/\(1 day\): Use x!\z/
+    end
 
-    sites = [site(tag), site(tag, line: 3, at: {"lib/page.eex", 3})]
+    test "one line for the calls of a file, with each place" do
+      tag = tag()
+      again = site(tag, line: 3, at: {"lib/page.eex", 3})
 
-    assert %{places: [{"lib/orders.ex", 8}, {"lib/page.eex", 3}], text: text} =
-             Messages.overdue(sites, 1)
+      assert %{places: [{"lib/orders.ex", 8}, {"lib/page.eex", 3}], text: text} =
+               Messages.overdue([site(tag), again], 1)
 
-    assert text ==
-             "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2 (2 times), overdue since " <>
-               "2027-06-30 (1 day): pricing v1."
+      assert text ==
+               "debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2 (2 times), overdue since " <>
+                 "2027-06-30 (1 day): pricing v1."
 
-    assert Messages.overdue([site(tag(reason: nil))], 1).text =~ "(1 day): no reason given."
+      other = site(tag, caller: {MyApp.Orders, :tax, 1}, line: 9)
+      assert %{places: [_, _, _], text: text} = Messages.overdue([site(tag), again, other], 1)
+
+      assert text ==
+               "debt: 3 calls of MyApp.Pricing.compute/2 in lib/orders.ex, overdue since 2027-06-30 " <>
+                 "(1 day): pricing v1."
+    end
+  end
+
+  test "more_overdue/1 has no place" do
+    message = Messages.more_overdue(12)
+    assert message.text == "debt: and 12 more calls of overdue tags: run mix debt_ceiling"
+    assert Message.diagnostics(message, "/project") == []
+    assert Messages.more_overdue(1).text =~ "and 1 more call of"
   end
 
   test "failed/2 says why the compile fails" do

@@ -90,17 +90,39 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   @doc false
-  # The calls of one caller to a tag whose deadline passed `days` ago. A warning whatever `on_due:` is: a
+  # The calls in one file of a tag whose deadline passed `days` ago. A warning whatever `on_due:` is: a
   # date fails `mix debt_ceiling`, never a compile.
   @spec overdue([Join.site(), ...], pos_integer()) :: Message.t()
-  def overdue([%{caller: caller, callee_tag: tag} | _] = sites, days) do
-    times = if match?([_], sites), do: "", else: " (#{length(sites)} times)"
+  def overdue([%{caller: caller, callee_tag: tag, file: file} | _] = sites, days) do
+    callee = Join.callee_name(tag.target)
+
+    calls =
+      cond do
+        Enum.any?(sites, &(&1.caller != caller)) ->
+          "#{length(sites)} calls of #{callee} in #{file}"
+
+        match?([_], sites) ->
+          "#{Join.caller_name(caller)} calls #{callee}"
+
+        true ->
+          "#{Join.caller_name(caller)} calls #{callee} (#{length(sites)} times)"
+      end
 
     %Message{
       text:
-        "debt: #{Join.caller_name(caller)} calls #{Join.callee_name(tag.target)}#{times}, overdue " <>
-          "since #{tag.until} (#{count(days, "day")}): #{Words.reason(tag.reason)}",
+        "debt: #{calls}, overdue since #{tag.until} (#{count(days, "day")}): " <>
+          Words.reason(tag.reason),
       places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
+    }
+  end
+
+  @doc false
+  # What stands for the overdue calls that are not printed.
+  @spec more_overdue(pos_integer()) :: Message.t()
+  def more_overdue(calls) do
+    %Message{
+      text: "debt: and #{count(calls, "more call")} of overdue tags: run mix debt_ceiling",
+      places: []
     }
   end
 

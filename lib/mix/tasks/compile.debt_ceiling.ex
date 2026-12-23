@@ -35,7 +35,13 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
       debt: MyApp.Orders.total/1 calls MyApp.Pricing.compute/2, overdue since 2027-06-30 (12 days): pricing v1.
 
-  Today is the date in UTC, and the day of the deadline itself is not overdue.
+  When more than one function of a file calls it, they share a line:
+
+      debt: 10 calls of MyApp.Pricing.compute/2 in lib/orders.ex, overdue since 2027-06-30 (12 days): pricing v1.
+
+  After ten such lines there is only the number of the calls left. Editors get a diagnostic for each call.
+  Today is the date in UTC, and the day of the deadline itself is not overdue. A dependency's own tags are
+  never overdue.
 
   A counted file that no app compiles in this environment (`test/support` in `:dev`, say) counts with its
   rows in the baseline, and the message says how many of the calls are counted so.
@@ -139,7 +145,7 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
     # Mix prints nothing for a custom compiler's diagnostics.
     shell = Mix.shell()
-    Enum.each(result.messages, &shell.error(&1.text))
+    for %{print?: true, text: text} <- result.messages, do: shell.error(text)
     if result.failed > 0, do: shell.error(Messages.failed(result.failed, App.siblings(app) != []))
     if result.known > 0, do: shell.info(Messages.known(result.known))
 
