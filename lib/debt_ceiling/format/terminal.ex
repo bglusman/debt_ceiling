@@ -61,7 +61,8 @@ defmodule DebtCeiling.Format.Terminal do
     oneline(
       "  #{entry.tag} was due #{entry.until} (#{Words.count(entry.days, "day")} ago): " <>
         "#{Words.reason(entry.reason)} #{Words.count(entry.call_sites, "call site")} in " <>
-        "#{Words.some(entry.files)}." <> if(fails?, do: " Fails the run.", else: "")
+        "#{Words.some(entry.files)}." <>
+        if(fails?, do: " Fails the run.", else: "") <> Words.use_instead(entry.instead)
     )
   end
 
@@ -125,29 +126,38 @@ defmodule DebtCeiling.Format.Terminal do
 
   defp counts(%Outcome{} = o), do: "#{o.total || length(o.findings)} findings"
 
-  # `total (baseline n, base n)`, leaving out a side that has no total.
-  defp totals(total, baseline_total, base_total) do
+  # `total (baseline n, base n)`, leaving out a side that has no total, and ending with `remark` when given.
+  defp totals(total, baseline_total, base_total, remark \\ nil) do
     extras =
       [baseline: baseline_total, base: base_total]
       |> Enum.filter(fn {_, v} -> is_integer(v) end)
-      |> Enum.map_join(", ", fn {k, v} -> "#{k} #{v}" end)
+      |> Enum.map(fn {k, v} -> "#{k} #{v}" end)
+      |> Enum.concat(List.wrap(remark))
+      |> Enum.join(", ")
 
     if extras == "", do: "#{total}", else: "#{total} (#{extras})"
   end
 
-  # A new group's line says what its `new <group>: <total>` note says.
-  defp notes(%Outcome{groups: groups, notes: notes}) do
-    shown =
-      for g <- groups, g.status == :new, into: MapSet.new(), do: "new #{g.group}: #{g.total}"
+  # A group's line says what the notes `group_notes` hold say.
+  defp notes(%Outcome{notes: notes, group_notes: group_notes}), do: notes -- group_notes
 
-    Enum.reject(notes, &MapSet.member?(shown, &1))
+  # A grouped ceiling's groups that rose or are new. A debt tag's group says why the code is debt and what
+  # to use instead, which the tag's own finding holds; its count includes the tag itself.
+  defp groups(%Outcome{groups: groups, findings: findings}) do
+    tags = for %{kind: :debt_tag, key: key} = f <- findings, into: %{}, do: {List.last(key), f}
+
+    for g <- groups, g.status in [:rose, :new] do
+      tag = tags[g.group]
+      counts = totals(g.total, g.baseline_total, g.base_total, tag && "the tag counts as one")
+      "  #{g.status} #{oneline(g.group)}: #{counts}#{why(tag)}"
+    end
   end
 
-  # A grouped ceiling's groups that rose or are new.
-  defp groups(%Outcome{groups: groups}) do
-    for g <- groups, g.status in [:rose, :new] do
-      "  #{g.status} #{oneline(g.group)}: #{totals(g.total, g.baseline_total, g.base_total)}"
-    end
+  defp why(nil), do: ""
+
+  defp why(%Finding{data: data}) do
+    reason = if data[:reason], do: Words.reason(data[:reason]), else: "no reason given."
+    oneline(": " <> reason <> Words.use_instead(data[:instead]))
   end
 
   defp rose({key, old, new}, findings),

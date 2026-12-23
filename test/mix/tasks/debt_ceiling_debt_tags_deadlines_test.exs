@@ -32,7 +32,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
         assert String.trim_trailing(report(output), "\n") <> "\n" == """
                Overdue debt
-                 #{@compute} was due 2999-06-30 (12 days ago): pricing v1. 2 call sites in lib/orders.ex.
+                 #{@compute} was due 2999-06-30 (12 days ago): pricing v1. 2 call sites in lib/orders.ex. Use Shop.Pricing.quote/2.
 
                ok debt_calls: 4 (baseline 4)
                """
@@ -59,7 +59,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsDeadlinesTest do
 
       refute output =~ "Ask."
       refute output =~ "note: #{@round}"
-      assert output =~ " in lib/orders.ex. Fails the run.\n"
+      assert output =~ " in lib/orders.ex. Fails the run. Use Shop.Pricing.quote/2.\n"
       assert output =~ "Updated .debt_ceiling/debt_calls.txt (none -> 4)"
       assert {1, _} = debt(dir, ["--check"])
 

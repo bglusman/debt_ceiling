@@ -14,6 +14,9 @@ defmodule DebtCeiling.Outcome do
   count exceeds its row before: the base branch's row when the total rose against the base branch,
   otherwise the committed row.
 
+  `group_notes` are those of `notes` that only restate a group's line (a group that rose, or is new): a
+  renderer that lists the groups leaves them out. They stay in `notes`.
+
   `reasons` says why the rule is not simply passing, for a reader that must not parse `notes`. Any of, in
   this order: `:rise` (a ceiling's count is above the committed baseline or the base branch's),
   `:uncommitted_fall` and `:no_baseline` (a `--check` failure about the committed file: it must be
@@ -59,6 +62,7 @@ defmodule DebtCeiling.Outcome do
     resolved: [],
     groups: [],
     notes: [],
+    group_notes: [],
     reasons: []
   ]
 
@@ -90,6 +94,7 @@ defmodule DebtCeiling.Outcome do
           resolved: [Finding.t()],
           groups: [group()],
           notes: [String.t()],
+          group_notes: [String.t()],
           error: String.t() | nil,
           violation: boolean(),
           reasons: [reason()]

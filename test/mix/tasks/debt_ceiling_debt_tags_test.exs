@@ -38,7 +38,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       for args <- [[], ["--check"]] do
         assert {1, output} = debt(dir, args)
         assert output =~ "FAIL debt_calls: 4 (baseline 4)"
-        assert output =~ "rose #{@round}: 2 (baseline 1)"
+        assert output =~ "rose #{@round}: 2 (baseline 1, the tag counts as one): rounds twice."
         assert output =~ "lib/orders.ex Shop.Orders.tax/1 #{@round}: 0 -> 1 (line 3)"
         assert rows(dir) == before
       end

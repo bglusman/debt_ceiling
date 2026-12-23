@@ -45,6 +45,18 @@ defmodule DebtCeiling.Words do
   def one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   @doc """
+  The sentence that says what to use instead, with a leading space; nothing without it.
+
+      iex> DebtCeiling.Words.use_instead("MyApp.quote/2")
+      " Use MyApp.quote/2."
+      iex> DebtCeiling.Words.use_instead(nil)
+      ""
+  """
+  @spec use_instead(String.t() | nil) :: String.t()
+  def use_instead(nil), do: ""
+  def use_instead(instead), do: " Use #{one_line(instead)}."
+
+  @doc """
   A tag's reason as the end of a sentence, or a sentence of its own when it is one.
 
       iex> DebtCeiling.Words.reason("pricing v1")

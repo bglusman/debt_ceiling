@@ -118,7 +118,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUmbrellaTest do
     })
 
     assert {1, output} = run(dir, ["debt_ceiling", "--check"])
-    assert output =~ "rose #{@compute}: 4 (baseline 3)"
+    assert output =~ "rose #{@compute}: 4 (baseline 3, the tag counts as one): v1."
     assert output =~ "apps/back/lib/more.ex Back.More.one/0 #{@compute}: 0 -> 1 (line 2)"
   end
 

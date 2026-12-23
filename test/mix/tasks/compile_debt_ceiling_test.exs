@@ -39,7 +39,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
       warning = """
       debt: Shop.Orders.tax/1 now calls Shop.Pricing.compute/2 (pricing v1, due 2999-06-30).
-        Use Shop.Pricing.quote/2. This raises its ceiling 2 -> 3; CI refuses the rise.\
+        Use Shop.Pricing.quote/2. This raises its ceiling 2 -> 3 (the tag counts as one); CI refuses the rise.\
       """
 
       assert {0, [^warning, "debt: 1 known call site" <> _], _} = compile(dir)
@@ -86,7 +86,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
       assert {0, [line], _} = compile(dir)
       assert line =~ "debt: Shop.Orders.total/1 now calls"
-      assert line =~ "This raises its ceiling 1 -> 2."
+      assert line =~ "This raises its ceiling 1 -> 2 (the tag counts as one)."
     end
 
     test "a config tag covers a dependency and wins over a doc tag", %{tmp_dir: dir} do
@@ -167,7 +167,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
           ] do
         assert line in for(
                  n <- first..days.(),
-                 do: "debt: #{calls}, overdue since 2020-01-31 (#{n} days): pricing v1."
+                 do:
+                   "debt: #{calls}, overdue since 2020-01-31 (#{n} days): pricing v1. Use Shop.Pricing.quote/2."
                )
       end
 
@@ -207,7 +208,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
       assert {0, [line], _} = compile(dir)
       assert line =~ "debt: Shop.Orders.two/1 now calls Shop.Pricing.compute/2 (v1)."
-      assert line =~ "This raises its ceiling 2 -> 3."
+      assert line =~ "This raises its ceiling 2 -> 3 (the tag counts as one)."
 
       # The same call with one more argument is the same debt.
       write(dir, %{
@@ -276,14 +277,14 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
         assert {1, [raised, _failed], _} = compile(dir, @strict_args)
 
         assert raised =~
-                 "This raises its ceiling 2 -> 3. 1 of its calls is counted from the baseline, as its " <>
+                 "This raises its ceiling 2 -> 3 (the tag counts as one). 1 of its calls is counted from the baseline, as its " <>
                    "file is not compiled in this environment."
       end
 
       # The test environment has the call itself.
       for _run <- 1..2 do
         assert {1, [raised, _failed | _], _} = compile(dir, @strict_args, "test")
-        assert raised =~ ~r/This raises its ceiling 2 -> 3\.\z/
+        assert raised =~ ~r/This raises its ceiling 2 -> 3 \(the tag counts as one\)\.\z/
       end
     end
 

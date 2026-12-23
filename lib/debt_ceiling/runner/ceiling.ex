@@ -140,7 +140,7 @@ defmodule DebtCeiling.Runner.Ceiling do
       :missing ->
         # "no baseline yet" is the local-mode note; here the failure note says it.
         outcome
-        |> Map.update!(:notes, &List.delete(&1, "no baseline yet"))
+        |> Map.update!(:notes, &List.delete(&1, CeilingPolicy.no_baseline_yet()))
         |> check_failure(:no_baseline, no_baseline_message(rule.name))
     end
   end

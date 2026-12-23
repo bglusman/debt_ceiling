@@ -49,7 +49,7 @@ defmodule DebtCeiling.E2EDebtTagsTest do
 
     assert [new_call] = debt_lines(output) |> Enum.filter(&(&1 =~ "now calls"))
     assert new_call =~ "debt: Shop.Orders.refund/1 now calls Shop.Pricing.compute/2 (pricing v1"
-    assert new_call =~ "raises its ceiling 3 -> 4"
+    assert new_call =~ "raises its ceiling 3 -> 4 (the tag counts as one)"
 
     GitRepo.commit(repo, "add a call")
     assert {output, 1} = mix(repo, ["debt_ceiling", "--check", "--base", "main"])

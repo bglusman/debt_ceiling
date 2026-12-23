@@ -12,6 +12,13 @@ defmodule DebtCeiling.Policy.Ceiling do
   alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
   alias DebtCeiling.Policy.Tier
 
+  @no_baseline_yet "no baseline yet"
+
+  @doc false
+  # The note of a rule with no committed baseline; a run that writes one or fails for it drops the note.
+  @spec no_baseline_yet() :: String.t()
+  def no_baseline_yet, do: @no_baseline_yet
+
   @typedoc """
   A rule's baseline: the count of each key (`[file]` by default, or a composite key's columns), as
   read from `.debt_ceiling/<rule>.txt`. The total is the sum of the rows.
@@ -104,7 +111,7 @@ defmodule DebtCeiling.Policy.Ceiling do
     }
   end
 
-  defp judge_committed(:missing, _counted, _total), do: {nil, [], ["no baseline yet"], false}
+  defp judge_committed(:missing, _counted, _total), do: {nil, [], [@no_baseline_yet], false}
 
   defp judge_committed(%Baseline{} = committed, counted, total) do
     committed_total = Baseline.total(committed)
@@ -184,19 +191,17 @@ defmodule DebtCeiling.Policy.Ceiling do
       |> Enum.map(&judge_group(&1, counted_groups, committed_groups, base_groups))
 
     committed_notes =
-      if committed == :missing,
-        do: ["no baseline yet"],
-        else:
-          for(
-            {g, _rose, true, _} <- judged,
-            do:
-              "#{g.group} rose from #{g.baseline_total} to #{g.total} against the committed baseline"
-          )
+      for {g, _rose, true, _} <- judged,
+          committed != :missing,
+          do:
+            "#{g.group} rose from #{g.baseline_total} to #{g.total} against the committed baseline"
 
     base_notes =
       for {g, _rose, _, base_rose?} <- judged,
           note = group_base_note(g, base_rose?, is_map(base_groups)),
           do: note
+
+    no_baseline = if committed == :missing, do: [@no_baseline_yet], else: []
 
     gone_notes = for {%{status: :gone} = g, _, _, _} <- judged, do: gone_note(g, rule.source)
 
@@ -216,7 +221,8 @@ defmodule DebtCeiling.Policy.Ceiling do
       reasons: if(violation?, do: [:rise], else: []),
       findings: findings,
       groups: Enum.map(judged, &elem(&1, 0)),
-      notes: committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes
+      notes: no_baseline ++ committed_notes ++ rule_base_notes ++ base_notes ++ gone_notes,
+      group_notes: committed_notes ++ base_notes
     }
   end
 

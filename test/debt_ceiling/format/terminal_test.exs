@@ -371,6 +371,7 @@ defmodule DebtCeiling.Format.TerminalTest do
           until: ~D[2027-06-30],
           days: 12,
           reason: "pricing v1",
+          instead: nil,
           call_sites: 3,
           files: ["lib/a.ex", "lib/b.ex"],
           on_due: :warn,
@@ -398,6 +399,21 @@ defmodule DebtCeiling.Format.TerminalTest do
              """)
 
       assert out =~ "Note: a note"
+    end
+
+    test "ends with what to use instead, after the failing mark" do
+      entries = [
+        overdue(instead: "MyApp.Pricing.quote/2"),
+        overdue(on_due: :fail, days: 1, instead: "MyApp.Pricing.quote/2\n")
+      ]
+
+      out = text(report(overdue: entries, mode: :check))
+
+      assert out =~
+               "(12 days ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex. Use MyApp.Pricing.quote/2.\n"
+
+      assert out =~
+               "(1 day ago): pricing v1. 3 call sites in lib/a.ex, lib/b.ex. Fails the run. Use MyApp.Pricing.quote/2.\n"
     end
 
     test "is not there without an overdue tag" do
@@ -455,13 +471,77 @@ defmodule DebtCeiling.Format.TerminalTest do
       ]
     }
 
-    out = text(report(outcomes: [%{o | notes: ["new C: 6", "new rule: 9"]}]))
+    notes = ["new C: 6", "new rule: 9", "B rose from 1 to 2 against the base branch"]
+
+    o = %{
+      o
+      | notes: notes,
+        group_notes: ["new C: 6", "B rose from 1 to 2 against the base branch"]
+    }
+
+    out = text(report(outcomes: [o]))
     assert out =~ "\n  rose B: 2 (baseline 1, base 1)\n"
     # The group line says it; the note stays in the JSON.
     refute out =~ "note: new C: 6"
+    refute out =~ "note: B rose"
     assert out =~ "note: new rule: 9"
     assert out =~ "\n  new C: 6 (baseline 4)\n"
     refute out =~ " A: "
     refute out =~ " D: "
+  end
+
+  test "a debt tag's group says why it is debt and what to use" do
+    tag = fn instead ->
+      finding(:debt, "lib/pricing.ex", "tagged",
+        kind: :debt_tag,
+        key: ["lib/pricing.ex", "(tag)", "MyApp.Pricing.compute/2"],
+        data: %{reason: "pricing v1\n", instead: instead, until: nil, overdue: false}
+      )
+    end
+
+    o = fn instead ->
+      %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        total: 4,
+        baseline_total: 2,
+        violation: true,
+        findings: [tag.(instead)],
+        groups: [
+          %{
+            group: "MyApp.Pricing.compute/2",
+            total: 4,
+            baseline_total: 2,
+            base_total: nil,
+            base: :unknown,
+            status: :rose
+          },
+          %{
+            group: "Other.f/0",
+            total: 1,
+            baseline_total: 0,
+            base_total: nil,
+            base: :unknown,
+            status: :rose
+          }
+        ],
+        notes: ["MyApp.Pricing.compute/2 rose from 2 to 4 against the committed baseline"],
+        group_notes: ["MyApp.Pricing.compute/2 rose from 2 to 4 against the committed baseline"]
+      }
+    end
+
+    out = text(report(outcomes: [o.("MyApp.Pricing.quote/2")]))
+
+    assert out =~
+             "\n  rose MyApp.Pricing.compute/2: 4 (baseline 2, the tag counts as one): pricing v1. Use MyApp.Pricing.quote/2.\n"
+
+    refute out =~ "note: MyApp.Pricing.compute/2 rose"
+    # A group that is no tag's has nothing to add.
+    assert out =~ "\n  rose Other.f/0: 1 (baseline 0)\n"
+
+    assert text(report(outcomes: [o.(nil)])) =~
+             "(baseline 2, the tag counts as one): pricing v1.\n"
   end
 end

@@ -38,10 +38,10 @@ defmodule DebtCeiling.Compiler.Messages do
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
       {:rises, total} ->
-        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} (the tag counts as one)#{refused(rule)}#{assumed(new)}"
 
       {:rises_at_least, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} or more (the tag counts as one)#{refused(rule)}#{assumed(new)}"
 
       :holds ->
         "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}." <>
@@ -111,7 +111,7 @@ defmodule DebtCeiling.Compiler.Messages do
     %Message{
       text:
         "debt: #{calls}, overdue since #{tag.until} (#{count(days, "day")}): " <>
-          Words.reason(tag.reason),
+          Words.reason(tag.reason) <> Words.use_instead(tag.instead),
       places: Enum.map(sites, &(&1.at || {&1.file, &1.line}))
     }
   end

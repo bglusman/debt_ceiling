@@ -239,7 +239,9 @@ defmodule DebtCeiling.Compiler.CheckTest do
       :ok = Manifest.write(one.manifest, %Manifest{undecided: undecided})
       result = Check.run(two, config, %Manifest{}, false)
 
-      assert ["debt: A.run/0 now calls Old (r).\n  This raises its ceiling 2 -> 3."] =
+      assert [
+               "debt: A.run/0 now calls Old (r).\n  This raises its ceiling 2 -> 3 (the tag counts as one)."
+             ] =
                texts(result)
 
       # Warnings are errors for the app of the call, which is what counts.
@@ -466,15 +468,15 @@ defmodule DebtCeiling.Compiler.CheckTest do
     end
 
     assert [text] = texts(run(app, %{config | rules: [rule.([])]}))
-    assert text =~ "This raises its ceiling 1 -> 3; CI refuses the rise."
+    assert text =~ "This raises its ceiling 1 -> 3 (the tag counts as one); CI refuses the rise."
 
     assert [text] = texts(run(app, %{config | rules: [rule.(tier: :reviewed)]}))
-    assert text =~ ~r/1 -> 3\.\z/
+    assert text =~ ~r/1 -> 3 \(the tag counts as one\)\.\z/
 
     assert [text] =
              texts(run(app, %{config | rules: [rule.(opts: [count_macro_generated: false])]}))
 
-    assert text =~ "1 -> 2;"
+    assert text =~ "1 -> 2 (the tag counts as one);"
 
     assert texts(run(app, %{config | rules: [rule.(paths: ["src"])]})) == []
   end
