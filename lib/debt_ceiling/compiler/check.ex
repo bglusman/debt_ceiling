@@ -116,14 +116,17 @@ defmodule DebtCeiling.Compiler.Check do
     end
   end
 
-  # Where the rule reads is not there: nothing it counts is a count of none (`mix debt_ceiling` fails it).
-  # Without a rule nothing counts.
+  # A rule that reads the default paths, none of which exists, counts nothing, and `mix debt_ceiling` fails it.
+  # (A path that the config names and that is not there is for that task alone.) Without a rule nothing
+  # counts.
   defp paths(_config, _rule, nil), do: []
 
   defp paths(config, rule, _tier) do
-    case Files.check_paths(config, rule) do
-      :ok -> []
-      {:error, message} -> [Messages.problem(message)]
+    with true <- is_nil(rule.paths) and config.default_paths?,
+         {:error, message} <- Files.check_paths(config, rule) do
+      [Messages.problem(message)]
+    else
+      _ -> []
     end
   end
 

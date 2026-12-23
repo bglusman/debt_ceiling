@@ -36,7 +36,9 @@ defmodule DebtCeiling.Tracer do
   record is found by content rather than by mtime. The previous record is removed when the file
   starts compiling. When Mix runs the whole `compile` task, and not only `compile.elixir`, one that
   fails leaves no record of the files it compiled, and in one that succeeds the record of a file that
-  rescues the failure of one of its own modules is marked as such. Paths are relative to the project
+  rescues the failure of one of its own modules is marked as such. That takes one callback for the
+  compile, not one for each file; `compile.elixir` run on its own, as a code reloader does, leaves
+  nothing in Mix and judges nothing: what it records stays as written. Paths are relative to the project
   root (the umbrella's in an umbrella); files outside it are not recorded. The tracer never raises
   into the compiler: an internal error drops the event and is noted in the record, and without a Mix
   project it records nothing.
@@ -54,9 +56,6 @@ defmodule DebtCeiling.Tracer do
   # innermost file, never to `env.file`, which `@file` and `location: :keep` change. A file that is
   # not recorded has `nil` on the stack, so that every `:stop` pops its own `:start`.
   @stack {__MODULE__, :files}
-
-  # In the process that runs a compile: until when its callbacks wait for records (`await_stop/3`).
-  @deadline {__MODULE__, :deadline}
 
   @doc false
   @spec trace(tuple() | atom(), Macro.Env.t()) :: :ok
@@ -139,74 +138,175 @@ defmodule DebtCeiling.Tracer do
     end
   end
 
-  # What the callback of a file and its `:stop` event tell each other, in an `:atomics`: the result of the
-  # compile (`result/1`), 1 once the event is over, and 1 before that if the record is not complete. Almost
-  # every record is, so that the callbacks, which run one after the other, need not read them all again.
+  # What the callback of a compile and the `:stop` event of each of its files tell each other, in an
+  # `:atomics` of the file: the result of the compile (`result/1`), 1 once the event is over, and 1 before
+  # that if the record is not complete. Almost every record is, so that the callback, which goes through
+  # the files one after the other, need not read them all again.
   @result 1
   @stopped 2
   @incomplete 3
 
-  # For how long the callbacks of a compile wait, in all.
+  # For how long the callback of a compile waits, in all.
   @wait_ms 1_000
 
-  # Only the result of the whole compile says what a record is worth. One callback for each file: files
-  # compile in processes of their own, which share nothing that says the first has registered. Mix runs
-  # the callbacks once `compile.elixir` returns. When that task is run directly, as a code reloader does,
-  # they wait for the next whole `compile` in the VM and get its result, which is not theirs.
+  # Only the result of the whole compile says what a record is worth, and Mix gives it to a callback it
+  # runs once `compile.elixir` returns, in a `compile`. So the files of a `compile` are written down as they
+  # start, with one callback for all of them. Files compiled by `compile.elixir` on its own, as a code
+  # reloader does, are not: no callback of theirs would ever run, they would pile up in Mix, and the next
+  # `compile` would run them with its own result, which is not theirs (it could fail, and take the records
+  # of files that compiled well).
   #
+  # Each run of the parallel compiler has a process of its own that runs it, and the files are in a table of
+  # the whole VM by that process. The table's owner never ends: records are written in processes that do.
+  @table Module.concat(__MODULE__, Registry)
+
+  # A compile run for longer than this is not waited for by anyone.
+  @stale_seconds 60
+
   # The compile can be over before the file's `:stop` event has written the record, and Mix may end the VM
-  # right after the callbacks. So the callback waits for that event, but not for long. The result is kept
+  # right after the callback. So the callback waits for that event, but not for long. The result is kept
   # where a record that comes later still finds it: whichever comes last, the callback or the record,
   # settles it.
   defp after_compile(root, dir, rel) do
     shared = :atomics.new(3, [])
-    compiler = self()
-    started_at = System.monotonic_time()
+    if Paths.mix_project?(), do: enroll(shared, root, dir, rel)
+    shared
+  end
 
-    if Paths.mix_project?() do
-      Mix.Task.Compiler.after_compiler(:elixir, fn compiled ->
-        :atomics.put(shared, @result, result(compiled))
-        await_stop(shared, compiler, started_at)
-        settle(shared, root, dir, rel)
-        compiled
-      end)
+  defp enroll(shared, root, dir, rel) do
+    with run when is_pid(run) <- compiler(),
+         table = table(),
+         true <- whole_compile?(table, run) do
+      :ets.insert(table, {{:file, run, rel}, self(), shared, root, dir})
     end
 
-    shared
+    :ok
+  end
+
+  # The process that runs the parallel compiler, whose workers compile the files. It is new for each run.
+  defp compiler do
+    case :erlang.get(:elixir_compiler_info) do
+      {run, _file} when is_pid(run) -> run
+      _ -> nil
+    end
+  end
+
+  # Whether the run is part of `mix compile`, which gives the callback its result. Many files start at once:
+  # each may find out, and one registers the callback.
+  defp whole_compile?(table, run) do
+    case :ets.lookup(table, {:run, run}) do
+      [{_run, whole?, _at}] ->
+        whole?
+
+      [] ->
+        whole? = in_whole_compile?(run)
+
+        if :ets.insert_new(table, {{:run, run}, whole?, System.monotonic_time(:second)}) do
+          forget_dead(table)
+          if whole?, do: Mix.Task.Compiler.after_compiler(:elixir, &finish(table, run, &1))
+        end
+
+        whole?
+    end
+  end
+
+  # The stack of the process that runs the compile, or of the one that started it (Mix runs the parallel
+  # compiler in a process of its own), has the task that runs the callbacks if this is a whole compile. The
+  # depth of a stack trace is limited, a backtrace is not.
+  defp in_whole_compile?(run) do
+    starter =
+      case Process.info(run, :parent) do
+        {:parent, pid} when is_pid(pid) -> [pid]
+        _ -> []
+      end
+
+    Enum.any?([run | starter], fn pid ->
+      case Process.info(pid, :backtrace) do
+        {:backtrace, trace} -> :binary.match(trace, "Mix.Tasks.Compile.All") != :nomatch
+        _ -> false
+      end
+    end)
+  end
+
+  # What runs that never ended, or are not waited for, left: the direct ones, once they are over, and the
+  # others after a while.
+  defp forget_dead(table) do
+    now = System.monotonic_time(:second)
+
+    for [run, whole?, at] <- :ets.match(table, {{:run, :"$1"}, :"$2", :"$3"}),
+        not Process.alive?(run) and (not whole? or now - at > @stale_seconds) do
+      :ets.delete(table, {:run, run})
+      :ets.match_delete(table, {{:file, run, :_}, :_, :_, :_, :_})
+    end
+
+    :ok
+  end
+
+  # The table, made by a process of its own when it is not there. Two may try at once; one wins.
+  defp table do
+    case :ets.whereis(@table) do
+      :undefined ->
+        caller = self()
+        ref = make_ref()
+
+        spawn(fn ->
+          made? =
+            try do
+              :ets.new(@table, [:named_table, :public, :set, write_concurrency: true])
+              true
+            rescue
+              ArgumentError -> false
+            end
+
+          send(caller, {ref, :made})
+          if made?, do: Process.sleep(:infinity)
+        end)
+
+        receive do
+          {^ref, :made} -> @table
+        after
+          5_000 -> @table
+        end
+
+      _ ->
+        @table
+    end
+  end
+
+  # The callback of a compile: the result is the same for each of its files.
+  defp finish(table, run, compiled) do
+    :ets.delete(table, {:run, run})
+    files = :ets.match_object(table, {{:file, run, :_}, :_, :_, :_, :_})
+    :ets.match_delete(table, {{:file, run, :_}, :_, :_, :_, :_})
+
+    if files != [] do
+      result = result(compiled)
+      for {_key, _worker, shared, _root, _dir} <- files, do: :atomics.put(shared, @result, result)
+
+      deadline =
+        System.monotonic_time() + System.convert_time_unit(@wait_ms, :millisecond, :native)
+
+      for {{:file, _run, rel}, worker, shared, root, dir} <- files do
+        await_stop(shared, worker, deadline)
+        settle(shared, root, dir, rel)
+      end
+    end
+
+    compiled
   end
 
   # Until the file's `:stop` event is over, or the process that compiled the file, without which no record
   # comes.
-  defp await_stop(shared, compiler, started_at) do
-    if not stopped?(shared, compiler),
-      do: await_stop_until(shared, compiler, deadline(started_at))
-  end
-
-  defp await_stop_until(shared, compiler, deadline) do
-    if not stopped?(shared, compiler) and System.monotonic_time() < deadline do
+  defp await_stop(shared, worker, deadline) do
+    if not stopped?(shared, worker) and System.monotonic_time() < deadline do
       Process.sleep(1)
-      await_stop_until(shared, compiler, deadline)
+      await_stop(shared, worker, deadline)
     end
   end
 
   # A callback cannot wait for its own process.
-  defp stopped?(shared, compiler),
-    do: :atomics.get(shared, @stopped) == 1 or compiler == self() or not Process.alive?(compiler)
-
-  # One for all files of a compile, whose callbacks run in one process after all of them have started. One
-  # set before this file started is of an earlier compile.
-  defp deadline(started_at) do
-    case Process.get(@deadline) do
-      {set_at, deadline} when set_at >= started_at ->
-        deadline
-
-      _none_or_earlier ->
-        now = System.monotonic_time()
-        deadline = now + System.convert_time_unit(@wait_ms, :millisecond, :native)
-        Process.put(@deadline, {now, deadline})
-        deadline
-    end
-  end
+  defp stopped?(shared, worker),
+    do: :atomics.get(shared, @stopped) == 1 or worker == self() or not Process.alive?(worker)
 
   @not_known 0
   @failed -1
