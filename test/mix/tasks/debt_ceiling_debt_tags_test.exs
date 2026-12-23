@@ -588,6 +588,61 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert rows(dir) == rows
     end
 
+    # A code reloader runs `compile.elixir` directly, and Mix then keeps the tracer's callbacks for the next
+    # full compile in the VM. This can fail only on Elixir 1.17 and 1.18, where that compile leaves
+    # `lib/cart.ex` alone.
+    test "of a failed compile.elixir do not get the result of a later compile", ctx do
+      dir = ctx.tmp_dir
+
+      write(dir, %{
+        # A missing record of `lib/gen.ex` would force a compile.
+        ".debt_ceiling.exs" =>
+          ~s([rules: [debt_calls: [source: :debt_tags, exclude: ["lib/gen.ex"]]]]),
+        "lib/gen.ex" => """
+        defmodule Shop.Gen do
+          defmacro price(x), do: x
+        end
+        """,
+        "lib/cart.ex" => """
+        defmodule Shop.Cart do
+          require Shop.Gen
+          def a(x), do: Shop.Pricing.round(x)
+          def price(x), do: Shop.Gen.price(x)
+          def b(x), do: Shop.Pricing.round(x)
+        end
+        """,
+        "reload.exs" => """
+        good = File.read!("lib/gen.ex")
+        mtime = File.stat!("lib/gen.ex").mtime
+        File.write!("lib/gen.ex", String.replace(good, "do: x", "do: raise(\\"half-typed\\")"))
+        Mix.Task.clear()
+        {:error, _} = Mix.Task.run("compile.elixir", ["--return-errors"])
+
+        File.write!("lib/gen.ex", good)
+        File.touch!("lib/gen.ex", mtime)
+        File.write!("lib/more.ex", "defmodule Shop.More, do: def(a, do: 1)")
+        # Mix gives the time of a compile in seconds.
+        Process.sleep(1100)
+        Mix.Task.clear()
+        {:ok, _} = Mix.Task.run("compile", ["--return-errors"])
+        IO.puts("reloaded")
+        """
+      })
+
+      # Mix does not take a file of this very second for unchanged.
+      for file <- ["lib/gen.ex", "lib/cart.ex"],
+          do: File.touch!(Path.join(dir, file), System.os_time(:second) - 60)
+
+      assert {0, _} = run(dir, ["debt_ceiling.update"])
+      rows = rows(dir)
+      assert map_size(rows) == map_size(ctx.rows) + 2
+
+      assert {0, output} = run(dir, ["run", "--no-start", "reload.exs"])
+      assert output =~ "reloaded"
+      assert {0, _} = debt(dir)
+      assert rows(dir) == rows
+    end
+
     test "with the tracer's own errors fail the rule, naming the bug", ctx do
       # A compiler that writes an error into a record, as the tracer does when it fails on a call.
       broken = """

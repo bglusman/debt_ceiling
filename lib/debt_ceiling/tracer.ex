@@ -34,11 +34,12 @@ defmodule DebtCeiling.Tracer do
   Each file's calls are written when the file finishes compiling, to
   `_build/<env>/debt_ceiling/calls/`, with the file's SHA-256 and the package version, so a stale
   record is found by content rather than by mtime. The previous record is removed when the file
-  starts compiling, and a compile that fails leaves no record of the files it compiled. A file that
-  rescues the failure of one of its own modules has a record, marked as such. Paths are relative to
-  the project root (the umbrella's in an umbrella); files outside it are not recorded. The tracer
-  never raises into the compiler: an internal error drops the event and is noted in the record, and
-  without a Mix project it records nothing.
+  starts compiling. When Mix runs the whole `compile` task, and not only `compile.elixir`, one that
+  fails leaves no record of the files it compiled, and in one that succeeds the record of a file that
+  rescues the failure of one of its own modules is marked as such. Paths are relative to the project
+  root (the umbrella's in an umbrella); files outside it are not recorded. The tracer never raises
+  into the compiler: an internal error drops the event and is noted in the record, and without a Mix
+  project it records nothing.
   """
 
   alias DebtCeiling.Calls
@@ -135,7 +136,8 @@ defmodule DebtCeiling.Tracer do
 
   # Only the result of the whole compile says what a record is worth. One callback for each file: files
   # compile in processes of their own, which share nothing that says the first has registered. Mix runs
-  # the callbacks once `compile.elixir` returns, but not when that task is run directly.
+  # the callbacks once `compile.elixir` returns. When that task is run directly, as a code reloader does,
+  # they wait for the next whole `compile` in the VM and get its result, which is not theirs.
   #
   # The compile can be over before the file's `:stop` event has written the record, so the result is kept
   # where that event finds it: whichever comes last, the callback or the record, settles it.
@@ -154,25 +156,37 @@ defmodule DebtCeiling.Tracer do
   end
 
   @not_known 0
-  @failed 1
-  @succeeded 2
+  @failed -1
 
-  # With `:noop` nothing was compiled: the callback is left from a compile that did not run it.
+  # `@failed`, or the time in seconds at which the compile that succeeded started. With `:noop` nothing was
+  # compiled: the callback is left from a compile that did not run it.
   #
   # With `--warnings-as-errors`, Elixir 1.18 and later save the compile, so that the next one has nothing
   # to do, and then return an error with nothing but warnings. Its records are as good as any.
   defp result({:noop, _diagnostics}), do: @not_known
-  defp result({:ok, _diagnostics}), do: @succeeded
+  defp result({:ok, _diagnostics}), do: started()
 
   defp result({:error, diagnostics}) do
     if diagnostics != [] and Enum.all?(diagnostics, &(&1.severity != :error)),
-      do: @succeeded,
+      do: started(),
       else: @failed
+  end
+
+  # Mix gives its manifest the time at which the compile started.
+  defp started do
+    times =
+      for manifest <- Mix.Tasks.Compile.Elixir.manifests(),
+          {:ok, %File.Stat{mtime: mtime}} <- [File.stat(manifest, time: :posix)],
+          do: mtime
+
+    Enum.max(times, fn -> @not_known end)
   end
 
   # A failed compile may have expanded a macro that is not there any more, and Mix does not always
   # compile the file again (1.17 and 1.18 do not when the cause is put back with its old mtime), so its
-  # records go, complete or not. In one that succeeded, the file rescued the failure of its module.
+  # records go, complete or not. In one that succeeded, the file rescued the failure of its module, if the
+  # record is of that compile. One written before it started stays incomplete, which costs a forced compile
+  # at most.
   defp settle(result, root, dir, rel) do
     case :atomics.get(result, 1) do
       @not_known ->
@@ -181,8 +195,9 @@ defmodule DebtCeiling.Tracer do
       @failed ->
         Calls.delete(dir, [rel])
 
-      @succeeded ->
+      started ->
         with {%{^rel => record}, [{^rel, :incomplete}]} <- Calls.load(root, [rel], dir),
+             true <- System.convert_time_unit(record.compiled_at, :native, :second) >= started,
              do: Calls.write(dir, %{record | complete: :rescued})
     end
   end
