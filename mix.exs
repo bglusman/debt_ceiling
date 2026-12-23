@@ -1,7 +1,7 @@
 defmodule DebtCeiling.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.1.0-alpha.1"
   @source_url "https://github.com/bglusman/debt_ceiling"
 
   def project do
@@ -41,14 +41,14 @@ defmodule DebtCeiling.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib priv mix.exs README.md LICENSE)
+      files: ~w(lib priv mix.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 
   defp docs do
     [
       main: "readme",
-      extras: ["README.md"],
+      extras: ["README.md", "CHANGELOG.md"],
       source_ref: "elixir-v#{@version}",
       # ExDoc lists the Mix tasks on their own.
       groups_for_modules: [

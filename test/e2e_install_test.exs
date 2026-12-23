@@ -26,7 +26,8 @@ defmodule DebtCeiling.E2EInstallTest do
 
     [cli] = Regex.run(~r/```elixir\n(def cli do\n.*?)```/s, readme, capture: :all_but_first)
 
-    deps = replace(deps, ~s("~> 0.1"), "path: #{inspect(@root)}")
+    [version] = Regex.run(~r/"~> [^"]+"/, deps)
+    deps = replace(deps, version, "path: #{inspect(@root)}")
 
     project =
       replace(project, "# ...\n", ~s(app: :shop, version: "0.1.0", deps: deps\(\),\n))

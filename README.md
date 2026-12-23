@@ -9,6 +9,8 @@ planned as further sources (see [Status](#status)).
 
 ## Status
 
+This is an alpha: the config keys and the baseline format may still change before 0.1.0.
+
 Version 0.1 is the engine: the ratchet, pattern and regex rules, [debt tags](#debt-tags), the `ceiling`,
 `ledger` and `signal` policies, `--base` comparison for CI, and terminal and JSON reports.
 
@@ -51,7 +53,7 @@ commit what it writes.
 ```elixir
 def deps do
   [
-    {:debt_ceiling, "~> 0.1", only: [:dev, :test], runtime: false}
+    {:debt_ceiling, "~> 0.1.0-alpha", only: [:dev, :test], runtime: false}
   ]
 end
 ```
