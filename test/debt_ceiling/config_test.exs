@@ -302,6 +302,13 @@ defmodule DebtCeiling.ConfigTest do
     end
   end
 
+  test "a module that implements no source is said so, not asked for a policy", %{tmp_dir: dir} do
+    assert {:error, message} = Config.from_keyword([rules: [x: [source: String]]], dir)
+
+    assert message ==
+             "rule :x: String is not a source: it does not implement DebtCeiling.Source (it has no findings/2)"
+  end
+
   test "a rule set to false is dropped", %{tmp_dir: dir} do
     rules = [keep: [source: TestSource], gone: false]
     assert {:ok, %Config{rules: [%Rule{name: :keep}]}} = Config.from_keyword([rules: rules], dir)
@@ -332,15 +339,27 @@ defmodule DebtCeiling.ConfigTest do
                Config.from_keyword([paths: ["lib"]], dir)
     end
 
-    test "is apps when mix.exs does not say, or is not there", %{tmp_dir: dir} do
+    test "is apps only where there is no mix.exs to say", %{tmp_dir: dir} do
       assert {:ok, %Config{paths: ["apps/z/lib"]}} = Config.from_keyword([], dir)
+    end
 
+    # An `apps/` directory with a `lib` in it does not make a project an umbrella: `lib` would be
+    # dropped from every rule, and what is in it would count as nothing.
+    test "a project that is not an umbrella has lib, whatever apps/ holds", %{tmp_dir: dir} do
       File.write!(
         Path.join(dir, "mix.exs"),
         "defmodule M do\n  use Mix.Project\n  def project, do: []\nend\n"
       )
 
-      assert {:ok, %Config{paths: ["apps/z/lib"]}} = Config.from_keyword([], dir)
+      assert {:ok, %Config{paths: ["lib"], default_paths?: true}} = Config.from_keyword([], dir)
+    end
+
+    test "a mix.exs that is not Elixir cannot be judged", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "mix.exs"), "defmodule M do\n  def project, do: [\n")
+
+      assert {:error, message} = Config.from_keyword([], dir)
+      assert message =~ "mix.exs cannot be read"
+      assert {:ok, %Config{paths: ["lib"]}} = Config.from_keyword([paths: ["lib"]], dir)
     end
 
     test "that mix.exs computes is an error naming the remedy, unless paths: are given", %{

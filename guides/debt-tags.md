@@ -176,8 +176,8 @@ FAIL debt_calls: 3 (baseline 2)
 ```
 
 These lines come from a plain `mix compile`. When `mix debt_ceiling` and its other tasks compile the
-project themselves (they pass the hidden switch `--debt-quiet`), the compiler does not print the
-new-call, no-ceiling and overdue lines, because the report has them. Errors always print.
+project themselves, the compiler does not print the new-call, no-ceiling and overdue lines, nor a config
+error, because the report has them. Errors of the compile always print.
 
 These are warnings; a compile still succeeds. With `mix compile --warnings-as-errors`, or
 `warnings_as_errors: true` in `elixirc_options`, a new call that raises the ceiling fails it if its tag has

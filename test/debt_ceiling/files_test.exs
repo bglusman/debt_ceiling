@@ -185,39 +185,34 @@ defmodule DebtCeiling.FilesTest do
   end
 
   describe "a directory that cannot be read" do
+    @describetag :unreadable_dir
+
     setup %{tmp_dir: dir} do
       for f <- ["lib/a.ex", "lib/sub/b.ex", "lib/sub/deeper/c.md", "lib/other/d.ex"],
           do: touch(dir, f)
 
       File.chmod!(Path.join(dir, "lib/sub"), 0o000)
       on_exit(fn -> File.chmod(Path.join(dir, "lib/sub"), 0o755) end)
-      %{running_as_root?: File.ls(Path.join(dir, "lib/sub")) != {:error, :eacces}}
     end
 
-    test "is an error naming it, for each glob, not no files", %{tmp_dir: dir} = ctx do
-      unless ctx.running_as_root? do
-        for glob <- ["**/*.ex", "**/*.{ex,exs}", "**/*.md"] do
-          error =
-            assert_raise Files.Error, fn ->
-              Files.for_rule(config(dir, paths: ["lib"]), rule([]), glob)
-            end
+    test "is an error naming it, for each glob, not no files", %{tmp_dir: dir} do
+      for glob <- ["**/*.ex", "**/*.{ex,exs}", "**/*.md"] do
+        error =
+          assert_raise Files.Error, fn ->
+            Files.for_rule(config(dir, paths: ["lib"]), rule([]), glob)
+          end
 
-          assert error.message =~ "cannot read lib/sub: permission denied"
-        end
+        assert error.message =~ "cannot read lib/sub: permission denied"
       end
     end
 
-    test "is not looked at when the glob cannot match in it", %{tmp_dir: dir} = ctx do
-      unless ctx.running_as_root? do
-        assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), "*.ex") == ["lib/a.ex"]
-      end
+    test "is not looked at when the glob cannot match in it", %{tmp_dir: dir} do
+      assert Files.for_rule(config(dir, paths: ["lib"]), rule([]), "*.ex") == ["lib/a.ex"]
     end
 
-    test "as a configured path too", %{tmp_dir: dir} = ctx do
-      unless ctx.running_as_root? do
-        assert_raise Files.Error, ~r{cannot read lib/sub}, fn ->
-          Files.for_rule(config(dir, paths: ["lib/sub"]), rule([]))
-        end
+    test "as a configured path too", %{tmp_dir: dir} do
+      assert_raise Files.Error, ~r{cannot read lib/sub}, fn ->
+        Files.for_rule(config(dir, paths: ["lib/sub"]), rule([]))
       end
     end
   end
@@ -311,6 +306,20 @@ defmodule DebtCeiling.FilesTest do
 
       touch(dir, "apps/b/lib/x.ex")
       assert Files.check_paths(config, rule([])) == :ok
+    end
+
+    test "names the apps' lib of an umbrella, not lib", %{tmp_dir: dir} do
+      File.write!(
+        Path.join(dir, "mix.exs"),
+        ~s(defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: "services"]\nend\n)
+      )
+
+      File.mkdir_p!(Path.join(dir, "services/web"))
+      config = config(dir, paths: ["lib"], default_paths?: true)
+
+      assert Files.check_paths(config, rule([])) ==
+               {:error,
+                "none of the default paths exists (services/*/lib): set paths: in .debt_ceiling.exs"}
     end
 
     test "names configured paths that do not exist", %{tmp_dir: dir} do

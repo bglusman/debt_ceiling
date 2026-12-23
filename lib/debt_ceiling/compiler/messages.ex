@@ -266,4 +266,10 @@ defmodule DebtCeiling.Compiler.Messages do
   @spec problem(String.t(), :warning | :error) :: Message.t()
   def problem(text, severity \\ :warning),
     do: %Message{text: "debt: " <> text, severity: severity}
+
+  @doc false
+  # A problem that `mix debt_ceiling` reports itself, as the error of the rule or of the config: the
+  # compile it makes does not print it a second time.
+  @spec reported_problem(String.t()) :: Message.t()
+  def reported_problem(text), do: %{problem(text) | reported?: true}
 end

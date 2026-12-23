@@ -90,7 +90,36 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
     end
   end
 
+  describe "what mix debt_ceiling reports itself" do
+    @not_a_source "debt: rule :x: String is not a source"
+
+    test "a config error is printed once by the tasks, and by a plain compile", %{tmp_dir: dir} do
+      shop(dir, %{".debt_ceiling.exs" => "[rules: [x: [source: String]]]"})
+
+      assert {0, lines, _} = compile(dir)
+      assert Enum.count(lines, &(&1 =~ @not_a_source)) == 1
+
+      assert {0, lines, _} = compile(dir, ["--force", "--debt-quiet"])
+      assert Enum.count(lines, &(&1 =~ @not_a_source)) == 0
+
+      assert {output, 1} = mix(dir, ["debt_ceiling"])
+      assert length(Regex.scan(~r/rule :x: String is not a source/, output)) == 1
+    end
+
+    test "none of the default paths is printed once by the tasks", %{tmp_dir: dir} do
+      shop(dir, %{
+        ".debt_ceiling.exs" => "[rules: [debt_calls: [source: :debt_tags]]]",
+        "src/pricing.ex" => @pricing
+      })
+
+      File.rm_rf!(Path.join(dir, "lib"))
+      assert {0, lines, _} = compile(dir, ["--debt-quiet"])
+      refute Enum.any?(lines, &(&1 =~ "default paths"))
+    end
+  end
+
   describe "an unreadable directory" do
+    @tag :unreadable_dir
     test "is said, and nothing is judged, not even a crash of the compile", %{tmp_dir: dir} do
       shop(dir, %{"lib/sub/c.ex" => "defmodule Shop.C do\nend\n"})
       baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
@@ -98,11 +127,9 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       File.chmod!(Path.join(dir, "lib/sub"), 0o000)
       on_exit(fn -> File.chmod(Path.join(dir, "lib/sub"), 0o755) end)
 
-      if File.ls(Path.join(dir, "lib/sub")) == {:error, :eacces} do
-        write(dir, %{"lib/orders.ex" => with_new_call()})
-        assert {0, [problem], _} = compile(dir)
-        assert problem =~ "cannot read lib/sub: permission denied"
-      end
+      write(dir, %{"lib/orders.ex" => with_new_call()})
+      assert {0, [problem], _} = compile(dir)
+      assert problem =~ "cannot read lib/sub: permission denied"
     end
   end
 

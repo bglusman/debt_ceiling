@@ -243,6 +243,7 @@ defmodule DebtCeiling.RunnerTest do
       assert %Outcome{status: :pass, error: nil} = outcome(report, :other)
     end
 
+    @tag :unreadable_dir
     test "an unreadable directory fails the rule and leaves the baseline, whatever the source", %{
       repo: repo
     } do
@@ -255,14 +256,12 @@ defmodule DebtCeiling.RunnerTest do
       File.chmod!(Path.join(repo, "lib/sub"), 0o000)
       on_exit(fn -> File.chmod(Path.join(repo, "lib/sub"), 0o755) end)
 
-      if File.ls(Path.join(repo, "lib/sub")) == {:error, :eacces} do
-        for mode <- [:local, :check, :update] do
-          report = run!(repo, mode: mode)
-          assert %Outcome{status: :fail, error: error, total: nil} = outcome(report, :hard)
-          assert error =~ "cannot read lib/sub: permission denied"
-          assert report.written == []
-          assert baseline_text(repo, :hard) == before
-        end
+      for mode <- [:local, :check, :update] do
+        report = run!(repo, mode: mode)
+        assert %Outcome{status: :fail, error: error, total: nil} = outcome(report, :hard)
+        assert error =~ "cannot read lib/sub: permission denied"
+        assert report.written == []
+        assert baseline_text(repo, :hard) == before
       end
     end
 

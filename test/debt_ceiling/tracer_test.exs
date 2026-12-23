@@ -632,4 +632,51 @@ defmodule DebtCeiling.TracerTest do
       assert Tracer.compile_kind(ctx.run, no_parent) == :unknown
     end
   end
+
+  describe "forget_dead/2, the rows of runs that are over" do
+    setup do
+      table = :ets.new(:rows, [:public, :set])
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, _, _, _}
+      %{table: table, dead: dead}
+    end
+
+    defp rows(table, run), do: :ets.match_object(table, {{:file, run, :_}, :_, :_, :_, :_})
+
+    test "a direct run's rows go at once", %{table: table, dead: dead} do
+      :ets.insert(table, [{{:run, dead}, false, 0}, {{:file, dead, "lib/a.ex"}, self(), 1, 2, 3}])
+      Tracer.forget_dead(table, 1)
+      assert rows(table, dead) == []
+      assert :ets.lookup(table, {:run, dead}) == []
+    end
+
+    # The callback runs after the compile's process has ended, however long the compile took, so a
+    # compile that started a minute ago keeps its rows for the callback.
+    test "a whole run that is over keeps its rows for a minute, whatever its age", ctx do
+      %{table: table, dead: dead} = ctx
+      :ets.insert(table, [{{:run, dead}, true, 0}, {{:file, dead, "lib/a.ex"}, self(), 1, 2, 3}])
+
+      Tracer.forget_dead(table, 500)
+      assert [_] = rows(table, dead)
+
+      Tracer.forget_dead(table, 560)
+      assert [_] = rows(table, dead)
+
+      Tracer.forget_dead(table, 561)
+      assert rows(table, dead) == []
+      assert :ets.lookup(table, {:run, dead}) == []
+      assert :ets.lookup(table, {:ended, dead}) == []
+    end
+
+    test "a run that is alive keeps its rows", %{table: table} do
+      :ets.insert(table, [
+        {{:run, self()}, true, 0},
+        {{:file, self(), "lib/a.ex"}, self(), 1, 2, 3}
+      ])
+
+      Tracer.forget_dead(table, 10_000)
+      assert [_] = rows(table, self())
+    end
+  end
 end

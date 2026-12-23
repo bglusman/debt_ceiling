@@ -155,14 +155,14 @@ defmodule DebtCeiling.Runner.BaseConfig do
 
   # The text of the base commit's `mix.exs` says where its umbrella's apps are, as Mix tells HEAD's.
   defp base_default_paths(root, commit) do
-    with {:ok, apps} <- base_apps_dir(root, commit),
-         do: Config.default_paths(apps, &Git.ls_dirs(root, commit, &1))
+    with {:ok, layout} <- base_layout(root, commit),
+         do: Config.default_paths(layout, &Git.ls_dirs(root, commit, &1))
   end
 
-  defp base_apps_dir(root, commit) do
+  defp base_layout(root, commit) do
     case Git.show(root, commit, "mix.exs") do
       {:ok, text} -> Config.apps_dir_of(text)
-      :missing -> {:ok, Config.default_apps_dir()}
+      :missing -> {:ok, {:guess, Config.default_apps_dir()}}
       {:error, _} = error -> error
     end
   end

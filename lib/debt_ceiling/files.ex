@@ -185,7 +185,7 @@ defmodule DebtCeiling.Files do
           do: :ok,
           else:
             {:error,
-             "none of the default paths exists (#{Enum.join(config.paths, ", ")}): set paths: in " <>
+             "none of the default paths exists (#{default_paths_text(config)}): set paths: in " <>
                ".debt_ceiling.exs"}
 
       [] ->
@@ -196,6 +196,14 @@ defmodule DebtCeiling.Files do
 
       paths ->
         {:error, "configured paths #{Enum.join(paths, ", ")} do not exist"}
+    end
+  end
+
+  # An umbrella's defaults are the `lib` of its apps, not `lib`.
+  defp default_paths_text(%Config{root: root} = config) do
+    case Config.apps_dir(root) do
+      {:ok, {:umbrella, dir}} -> Path.join(dir, "*/lib")
+      _ -> Enum.join(config.paths, ", ")
     end
   end
 

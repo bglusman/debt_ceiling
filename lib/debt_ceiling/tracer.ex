@@ -167,7 +167,8 @@ defmodule DebtCeiling.Tracer do
   # the whole VM by that process. The table's owner never ends: records are written in processes that do.
   @table Module.concat(__MODULE__, Registry)
 
-  # A compile run for longer than this is not waited for by anyone.
+  # A whole compile that has ended is not waited for by anyone after this many seconds: its callback
+  # would have run.
   @stale_seconds 60
 
   # The compile can be over before the file's `:stop` event has written the record, and Mix may end the VM
@@ -264,14 +265,22 @@ defmodule DebtCeiling.Tracer do
   end
 
   # What runs that never ended, or are not waited for, left: the direct ones, once they are over, and the
-  # others after a while.
-  defp forget_dead(table) do
-    now = System.monotonic_time(:second)
+  # others a while after they are over. The callback of a whole compile runs after its process has ended
+  # (Mix writes its manifest in between), however long the compile took, so it is the time since the run
+  # was last seen alive that counts, not the time it started; `{:ended, run}` has the first time it was
+  # seen over.
+  @doc false
+  @spec forget_dead(atom() | :ets.tid(), integer()) :: :ok
+  def forget_dead(table, now \\ System.monotonic_time(:second)) do
+    for [run, whole?] <- :ets.match(table, {{:run, :"$1"}, :"$2", :_}), not Process.alive?(run) do
+      :ets.insert_new(table, {{:ended, run}, now})
+      [{_key, ended}] = :ets.lookup(table, {:ended, run})
 
-    for [run, whole?, at] <- :ets.match(table, {{:run, :"$1"}, :"$2", :"$3"}),
-        not Process.alive?(run) and (not whole? or now - at > @stale_seconds) do
-      :ets.delete(table, {:run, run})
-      :ets.match_delete(table, {{:file, run, :_}, :_, :_, :_, :_})
+      if not whole? or now - ended > @stale_seconds do
+        :ets.delete(table, {:run, run})
+        :ets.delete(table, {:ended, run})
+        :ets.match_delete(table, {{:file, run, :_}, :_, :_, :_, :_})
+      end
     end
 
     :ok
@@ -311,6 +320,7 @@ defmodule DebtCeiling.Tracer do
   # The callback of a compile: the result is the same for each of its files.
   defp finish(table, run, compiled) do
     :ets.delete(table, {:run, run})
+    :ets.delete(table, {:ended, run})
     files = :ets.match_object(table, {{:file, run, :_}, :_, :_, :_, :_})
     :ets.match_delete(table, {{:file, run, :_}, :_, :_, :_, :_})
 

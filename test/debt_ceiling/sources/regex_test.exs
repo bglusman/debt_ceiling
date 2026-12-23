@@ -294,20 +294,14 @@ defmodule DebtCeiling.Sources.RegexTest do
     assert found(dir, regex: regex) == [{"lib/b.ex", 1}]
   end
 
+  @tag :unreadable_dir
   test "a source file that cannot be read is an error naming it", %{tmp_dir: dir} do
     write(dir, [{"lib/a.ex", "TODO\n"}])
     path = Path.join(dir, "lib/a.ex")
     File.chmod!(path, 0o000)
     on_exit(fn -> File.chmod(path, 0o644) end)
 
-    case File.read(path) do
-      {:error, :eacces} ->
-        assert {:error, msg} = run(dir, regex: ~r/TODO/)
-        assert msg =~ "lib/a.ex" and msg =~ "cannot be read"
-
-      {:ok, _} ->
-        # Running as root: chmod does not stop the read, so the file is searched.
-        assert found(dir, regex: ~r/TODO/) == [{"lib/a.ex", 1}]
-    end
+    assert {:error, msg} = run(dir, regex: ~r/TODO/)
+    assert msg =~ "lib/a.ex" and msg =~ "cannot be read"
   end
 end

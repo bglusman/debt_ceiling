@@ -25,10 +25,10 @@ defmodule DebtCeiling.Format.JSON do
 
   In the findings of a rule on `:debt_tags`, `data.overdue` is a boolean on both kinds: a call of an overdue
   tag (kind `"debt_call"`) has `true`. The tag's own finding (kind `"debt_tag"`) has what the tag says,
-  `reason`, `instead` and `until`, and `overdue` is `true` while it is called after its date; then `deadline` is
+  `reason`, `instead` and `until`, and `overdue` is `true` while it is called after its date; `deadline` is then
   `{"until", "days", "reason", "on_due", "set_in"}`, where `set_in` says where `on_due` is from: `"tag"`
   (the tag's own), `"deadlines"` (the config's `deadlines:`) or `"default"` (neither says, so it is
-  `"warn"`). `invalid_deadline` is `{"problems", "on_due"}` when the tag has problems that may hide a
+  `"warn"`), and `null` when it is not overdue. `invalid_deadline` is `{"problems", "on_due"}` when the tag has problems that may hide a
   deadline.
 
   Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_fall"`,

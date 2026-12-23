@@ -248,7 +248,7 @@ defmodule DebtCeiling.Sources.DebtTags do
           %{reason: tag.reason, instead: tag.instead, until: tag.until},
           if(called?,
             do: Deadlines.tag_data(tag, ctx.config, ctx.today),
-            else: %{overdue: false}
+            else: %{overdue: false, deadline: nil}
           )
         )
     )

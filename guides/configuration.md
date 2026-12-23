@@ -99,7 +99,8 @@ A symlink to a directory that was already walked is not followed, so a file that
 once, and a cycle is no loop.
 
 The default paths are `lib`, or in an umbrella `<apps_path>/*/lib`, where `<apps_path>` is the umbrella's
-`apps_path:` in `mix.exs` (`apps` if it sets none). A rule fails when none of its default paths exists, so
+`apps_path:` in `mix.exs`. A project whose `mix.exs` sets no `apps_path:` is not an umbrella, and has `lib`
+whatever an `apps/` directory holds (`apps` is looked at only where there is no `mix.exs` to read). A rule fails when none of its default paths exists, so
 renaming `lib` to `src` is not a fall to zero (`--check --base` fails it on the pull request):
 
 ```
@@ -107,9 +108,13 @@ FAIL reads: error
   error: none of the default paths exists (lib): set paths: in .debt_ceiling.exs
 ```
 
+(An umbrella says `(apps/*/lib)`, with its own apps directory.)
+
 An umbrella app without a `lib` directory beside others that have one is fine. In the project itself Mix
 gives the value of `apps_path:`, computed or not. On the base side, under `--base`, only the text of
-`mix.exs` is read: a value that is not a string there is an error that tells you to set `paths:`.
+`mix.exs` is read: a value that is not a string there, or a `mix.exs` that is not Elixir, is an error that
+tells you to set `paths:`. A compile inside one app of an umbrella knows the apps directory from where the
+app is.
 
 ### Rules
 

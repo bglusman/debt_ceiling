@@ -180,6 +180,12 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
                 "#{@compute} is tagged as debt: pricing v1 (use Shop.Pricing.quote/2)"},
                {"lib/pricing.ex", "#{@round} is tagged as debt: rounds twice"}
              ]
+
+      # A tag that is not overdue says so with a null deadline, not with a missing key.
+      for %{"kind" => "debt_tag", "data" => data} <- rule["findings"] do
+        assert %{"overdue" => false, "deadline" => nil} = data
+        assert Map.has_key?(data, "deadline")
+      end
     end
   end
 

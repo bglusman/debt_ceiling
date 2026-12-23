@@ -37,8 +37,8 @@ defmodule DebtCeiling.Deadlines do
   def on_due(%Tag{on_due: on_due}, _config), do: on_due
 
   @doc false
-  # The deadline part of the `data` of a tag's finding: `overdue` (a boolean) and, when it is true,
-  # `deadline` with what is known of it; `invalid_deadline:` when the tag has `problems/1`. Tags without
+  # The deadline part of the `data` of a tag's finding: `overdue` (a boolean) and `deadline`: what is
+  # known of it when `overdue` is true, else nil; `invalid_deadline:` when the tag has `problems/1`. Tags without
   # calls are not overdue: only calls miss a deadline.
   @spec tag_data(Tag.t(), Config.t(), Date.t()) :: map()
   def tag_data(tag, config, today) do
@@ -57,7 +57,7 @@ defmodule DebtCeiling.Deadlines do
           }
         }
       else
-        %{overdue: false}
+        %{overdue: false, deadline: nil}
       end
 
     case problems(tag) do

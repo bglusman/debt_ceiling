@@ -121,6 +121,55 @@ defmodule DebtCeiling.Runner.BaseConfigTest do
       assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == [:inherits]
     end
 
+    @plain "defmodule M do\n  use Mix.Project\n  def project, do: [app: :m]\nend\n"
+    @umbrella "defmodule M do\n  use Mix.Project\n  def project, do: [apps_path: \"apps\"]\nend\n"
+
+    test "a plain project's apps/ is not read as an umbrella's, on either side", %{repo: repo} do
+      config(repo, inherits: [])
+      GitRepo.write(repo, "mix.exs", @plain)
+      GitRepo.write(repo, "lib/a.ex", "a\n")
+      GitRepo.write(repo, "apps/ui/lib/ui.ex", "ui\n")
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      GitRepo.write(repo, "apps/ui2/lib/ui2.ex", "ui\n")
+      GitRepo.commit(repo, "another directory in apps")
+
+      assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == []
+    end
+
+    for {name, from, to} <- [
+          {"into an umbrella", :plain, :umbrella},
+          {"back into a plain project", :umbrella, :plain}
+        ] do
+      test "a PR that turns a project #{name} changes the rule, hiding nothing", %{repo: repo} do
+        mix_exs = %{plain: @plain, umbrella: @umbrella}
+        config(repo, inherits: [])
+        GitRepo.write(repo, "mix.exs", mix_exs[unquote(from)])
+        GitRepo.write(repo, "lib/a.ex", "a\n")
+        GitRepo.write(repo, "apps/ui/lib/ui.ex", "ui\n")
+        GitRepo.commit(repo, "main")
+        GitRepo.branch(repo, "feature")
+        GitRepo.write(repo, "mix.exs", mix_exs[unquote(to)])
+        GitRepo.commit(repo, "the PR")
+
+        # The paths were lib and are apps/ui/lib, or the other way: said, not hidden.
+        assert run!(repo, mode: :check, base: "main").lifecycle.changed_rules == [:inherits]
+      end
+    end
+
+    test "a base mix.exs that is not Elixir is said, not read as no apps", %{repo: repo} do
+      config(repo, inherits: [])
+      GitRepo.write(repo, "mix.exs", "defmodule M do\n  def project, do: [\n")
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      GitRepo.write(repo, "mix.exs", @plain)
+      GitRepo.write(repo, "lib/a.ex", "a\n")
+      GitRepo.commit(repo, "feature")
+
+      assert [note] = run!(repo, mode: :check, base: "main").notes
+      assert note =~ "mix.exs cannot be read"
+    end
+
     test "a computed apps_path on the base side is said, not read as no apps", %{repo: repo} do
       config(repo, inherits: [])
 

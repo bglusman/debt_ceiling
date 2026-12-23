@@ -114,6 +114,16 @@ defmodule Mix.Tasks.DebtCeiling.AppsPathTest do
       assert output =~ "FAIL naps: 2 (baseline 1, base 1)"
     end
 
+    test "a computed apps_path does not switch the compiler of an app off", %{tmp_dir: dir} do
+      umbrella(dir, "[apps_path: services(), version: \"0.1.0\", deps: []]")
+      assert {0, _} = run(dir, ["debt_ceiling"])
+
+      # The compile runs in the app, whose parent directory is the umbrella's apps directory.
+      assert {0, output} = run(dir, ["compile", "--force"])
+      refute output =~ "something other than a string"
+      assert output =~ "1 known call site"
+    end
+
     test "a computed apps_path on the base side is a notice, not zero files", %{
       tmp_dir: dir,
       git: git

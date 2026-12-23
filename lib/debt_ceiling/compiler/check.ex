@@ -124,7 +124,7 @@ defmodule DebtCeiling.Compiler.Check do
   defp paths(config, rule, _tier) do
     with true <- is_nil(rule.paths) and config.default_paths?,
          {:error, message} <- Files.check_paths(config, rule) do
-      [Messages.problem(message)]
+      [Messages.reported_problem(message)]
     else
       _ -> []
     end

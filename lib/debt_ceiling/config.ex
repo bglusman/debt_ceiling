@@ -205,7 +205,7 @@ defmodule DebtCeiling.Config do
   end
 
   defp default_paths(root) do
-    with {:ok, apps} <- apps_dir(root), do: default_paths(apps, &disk_dirs(root, &1))
+    with {:ok, layout} <- apps_dir(root), do: default_paths(layout, &disk_dirs(root, &1))
   end
 
   @doc false
@@ -213,12 +213,16 @@ defmodule DebtCeiling.Config do
   def default_apps_dir, do: @default_apps_dir
 
   @doc false
-  # The default paths: the `lib` of each app in the umbrella's `apps_dir` that has one, or `lib`. `dirs`
-  # says which directories a directory has, as paths from the root, sorted: `{:ok, [path]}`, or an error
-  # that ends it. The base side gives it git's tree, HEAD's the disk.
-  @spec default_paths(String.t(), (String.t() -> {:ok, [String.t()]} | {:error, String.t()})) ::
+  # The default paths. A project known not to be an umbrella (`:plain`) has `lib`, whatever `apps/` holds.
+  # For an umbrella (or a tree with no `mix.exs` to say, `{:guess, dir}`): the `lib` of each app in its
+  # apps directory that has one, or `lib`. `dirs` says which directories a directory has, as paths from
+  # the root, sorted: `{:ok, [path]}`, or an error that ends it. The base side gives it git's tree,
+  # HEAD's the disk.
+  @spec default_paths(layout(), (String.t() -> {:ok, [String.t()]} | {:error, String.t()})) ::
           {:ok, [String.t()]} | {:error, String.t()}
-  def default_paths(apps_dir, dirs) do
+  def default_paths(:plain, _dirs), do: {:ok, ["lib"]}
+
+  def default_paths({_kind, apps_dir}, dirs) do
     with {:ok, apps} <- dirs.(apps_dir),
          {:ok, libs} <- app_libs(apps, dirs) do
       {:ok, if(libs == [], do: ["lib"], else: libs)}
@@ -254,34 +258,69 @@ defmodule DebtCeiling.Config do
   @computed_apps_path "mix.exs sets apps_path: to something other than a string, so where the apps are " <>
                         "is not known: set paths: in .debt_ceiling.exs"
 
+  @typedoc """
+  What the project is: `:plain`, an umbrella with its apps directory, or `{:guess, dir}` where there is no
+  `mix.exs` to say (the default directory is tried).
+  """
+  @type layout :: :plain | {:umbrella | :guess, String.t()}
+
   @doc false
-  # The directory of an umbrella's apps (`apps` unless `mix.exs` says another), as Mix has it when it is
-  # running the project at `root`, else as the text of `mix.exs` has it.
-  @spec apps_dir(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  # The layout of the project at `root`, as Mix has it when it is running that project, else as the text
+  # of its `mix.exs` has it (a child app of an umbrella, running, knows its parent's directory too).
+  @spec apps_dir(String.t()) :: {:ok, layout()} | {:error, String.t()}
   def apps_dir(root) do
     case mix_apps_path(root) do
       {:ok, dir} ->
-        {:ok, Files.normalize(dir)}
+        {:ok, {:umbrella, Files.normalize(dir)}}
 
       :none ->
-        {:ok, @default_apps_dir}
+        {:ok, :plain}
 
       :text ->
         case File.read(Path.join(root, "mix.exs")) do
-          {:ok, text} -> apps_dir_of(text)
-          {:error, _} -> {:ok, @default_apps_dir}
+          {:ok, text} -> text |> apps_dir_of() |> from_child(root)
+          {:error, _} -> {:ok, {:guess, @default_apps_dir}}
         end
     end
   end
 
+  # A computed `apps_path:` in the umbrella's own `mix.exs` is not known from its text, but a child app
+  # that is being compiled is in the apps directory.
+  defp from_child({:error, @computed_apps_path} = error, root) do
+    with true <- Paths.mix_project?(),
+         file when is_binary(file) <- Mix.Project.project_file(),
+         parent = file |> Path.expand() |> Path.dirname() |> Path.dirname(),
+         true <- Path.dirname(parent) == Path.expand(root) do
+      {:ok, {:umbrella, Path.basename(parent)}}
+    else
+      _ -> error
+    end
+  end
+
+  defp from_child(other, _root), do: other
+
   @doc false
-  # The same from the text of a `mix.exs`, for one that is not on the disk (the base side's).
-  @spec apps_dir_of(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  # The same from the text of a `mix.exs`, for one that is not on the disk (the base side's). Text that
+  # is not Elixir cannot be judged.
+  @spec apps_dir_of(String.t()) :: {:ok, layout()} | {:error, String.t()}
   def apps_dir_of(text) do
-    case MixExs.apps_path(text) do
-      {:ok, dir} -> {:ok, Files.normalize(dir)}
-      :none -> {:ok, @default_apps_dir}
-      :unknown -> {:error, @computed_apps_path}
+    with {:ok, _ast} <- parse(text) do
+      case MixExs.apps_path(text) do
+        {:ok, dir} -> {:ok, {:umbrella, Files.normalize(dir)}}
+        :none -> {:ok, :plain}
+        :unknown -> {:error, @computed_apps_path}
+      end
+    end
+  end
+
+  defp parse(text) do
+    case Code.string_to_quoted(text) do
+      {:ok, ast} ->
+        {:ok, ast}
+
+      {:error, _} ->
+        {:error,
+         "mix.exs cannot be read, so where the apps are is not known: set paths: in .debt_ceiling.exs"}
     end
   end
 
@@ -576,9 +615,18 @@ defmodule DebtCeiling.Config do
 
   defp resolve_source(name, spec) do
     with {:ok, mod} <- source_module(name, spec) do
-      if Code.ensure_loaded?(mod),
-        do: {:ok, mod},
-        else: {:error, "rule #{inspect(name)}: source module #{inspect(mod)} is not available"}
+      cond do
+        not Code.ensure_loaded?(mod) ->
+          {:error, "rule #{inspect(name)}: source module #{inspect(mod)} is not available"}
+
+        not function_exported?(mod, :findings, 2) ->
+          {:error,
+           "rule #{inspect(name)}: #{inspect(mod)} is not a source: it does not implement " <>
+             "DebtCeiling.Source (it has no findings/2)"}
+
+        true ->
+          {:ok, mod}
+      end
     end
   end
 

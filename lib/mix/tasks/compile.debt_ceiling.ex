@@ -53,7 +53,8 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
   The package's own tasks (`mix debt_ceiling` and the others that compile the project) pass the switch
   `--debt-quiet`: their report lists the new calls, the tags without a ceiling and the overdue ones itself, so
-  the compile does not say them again. It still prints what is an error, and every problem.
+  the compile does not say them again, nor an error of the config or of the paths, which the task reports.
+  It still prints what is an error, and every other problem.
 
   ## What fails a compile
 
@@ -136,7 +137,14 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
 
   defp problem(app, message, args) do
     kept = Map.take(Manifest.read(app.manifest), [:files, :missing])
-    problem = %{messages: [Messages.problem(message)], known: 0, failed: 0, compiled?: false}
+
+    problem = %{
+      messages: [Messages.reported_problem(message)],
+      known: 0,
+      failed: 0,
+      compiled?: false
+    }
+
     kept |> Map.merge(problem) |> finish(app, args)
   end
 

@@ -47,7 +47,7 @@ defmodule DebtCeiling.DeadlinesTest do
 
   test "overdue is a boolean on a tag and on a call; the deadline object only on a tag that is" do
     for tag <- [tag(), tag(until: nil)] do
-      assert Deadlines.tag_data(tag, config(:fail), @until) == %{overdue: false}
+      assert Deadlines.tag_data(tag, config(:fail), @until) == %{overdue: false, deadline: nil}
       assert Deadlines.call_data(tag, @until) == %{overdue: false}
     end
 
@@ -66,7 +66,7 @@ defmodule DebtCeiling.DeadlinesTest do
       tag = tag([dependency?: true] ++ fields)
       assert Deadlines.days_overdue(tag, @today) == nil
       assert Deadlines.problems(tag) == []
-      assert Deadlines.tag_data(tag, config(:fail), @today) == %{overdue: false}
+      assert Deadlines.tag_data(tag, config(:fail), @today) == %{overdue: false, deadline: nil}
       assert Deadlines.call_data(tag, @today) == %{overdue: false}
     end
   end
@@ -96,7 +96,10 @@ defmodule DebtCeiling.DeadlinesTest do
         data:
           Map.merge(
             %{reason: tag.reason, instead: tag.instead, until: tag.until},
-            if(files == [], do: %{overdue: false}, else: Deadlines.tag_data(tag, config, @today))
+            if(files == [],
+              do: %{overdue: false, deadline: nil},
+              else: Deadlines.tag_data(tag, config, @today)
+            )
           )
       )
 

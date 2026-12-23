@@ -152,8 +152,8 @@ finding with its fingerprint, and the overdue tags in `"overdue"`. These fields 
   `overdue`, `error`, `violation`.
 - In `groups[]`, `base_total` is a number or `null`, and `"base"` says which: `"known"`, `"missing"` (the
   base side has no baseline) or `"unknown"`.
-- A debt tag finding has `data.reason`, `data.instead` and `data.until`. Once it is overdue it also has
-  the object `data.deadline`. `data.overdue` is a boolean on both kinds of finding.
+- A debt tag finding has `data.reason`, `data.instead` and `data.until`. `data.deadline` is the object
+  of the deadline once it is overdue, and `null` before. `data.overdue` is a boolean on both kinds of finding.
 - A call that is in a template has `data.at`, the template's file and line.
 - With `--base`, `lifecycle.changed_settings` lists the settings (`deadlines`, `debt_tags`, `strict`)
   that changed.
