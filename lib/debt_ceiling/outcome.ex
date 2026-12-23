@@ -9,7 +9,7 @@ defmodule DebtCeiling.Outcome do
   `:pass`: it is `:fail` for a hard rule and `:review` for any other, or `:fail` whatever the tier when the
   committed baseline is broken or the project does not compile. An evaluation failure never sets
   `violation`, and neither does a `--check` failure that is about the committed file rather than the debt
-  (an uncommitted fall, or no committed baseline), or a debt tag's missed deadline with `on_due: :fail`,
+  (an uncommitted fall or rise, a stale file, or no committed baseline), or a debt tag's missed deadline with `on_due: :fail`,
   which is `:fail` whatever the tier (`:review` in an update). `rose` lists `{key, before, counted}` for each key whose
   count exceeds its row before: the base branch's row when the total rose against the base branch,
   otherwise the committed row.
@@ -19,8 +19,10 @@ defmodule DebtCeiling.Outcome do
 
   `reasons` says why the rule is not simply passing, for a reader that must not parse `notes`. Any of, in
   this order: `:rise` (a ceiling's count is above the committed baseline or the base branch's),
-  `:uncommitted_fall` and `:no_baseline` (a `--check` failure about the committed file: it must be
-  written again, or does not exist), `:overdue` (a debt tag's date is missed, or cannot be read, and the run
+  `:uncommitted_rise` (a reviewed rule's count is above the committed baseline: under `--check` this
+  fails it, as the file is not the count), `:uncommitted_fall` and `:stale_baseline` (the committed
+  file's total is above the count, or its rows differ at the same total) and `:no_baseline` (a `--check`
+  failure about the committed file: it must be written again, or does not exist), `:overdue` (a debt tag's date is missed, or cannot be read, and the run
   fails or is reviewed for it), `:error` (`error` is set) and `:violation` (a ledger rule has new findings,
   or a signal rule a violating one). It is empty for a rule that passes, and it explains an advisory
   rule's violation too.
@@ -71,9 +73,26 @@ defmodule DebtCeiling.Outcome do
     reasons: []
   ]
 
-  @type reason :: :rise | :uncommitted_fall | :no_baseline | :overdue | :error | :violation
+  @type reason ::
+          :rise
+          | :uncommitted_rise
+          | :uncommitted_fall
+          | :stale_baseline
+          | :no_baseline
+          | :overdue
+          | :error
+          | :violation
 
-  @reasons [:rise, :uncommitted_fall, :no_baseline, :overdue, :error, :violation]
+  @reasons [
+    :rise,
+    :uncommitted_rise,
+    :uncommitted_fall,
+    :stale_baseline,
+    :no_baseline,
+    :overdue,
+    :error,
+    :violation
+  ]
 
   @typedoc """
   A hard rule's `allow_rise:`: `applied` is true when it turned a rise against the base branch into a

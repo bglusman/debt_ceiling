@@ -2,6 +2,13 @@
 
 ## 0.1.0-alpha.2 (unreleased)
 
+- `--check` makes the committed file the count. A `tier: :reviewed` rule that rose over the committed file
+  fails (reason `uncommitted_rise`; `mix debt_ceiling` still says `REVIEW`, exits 0 and says to run
+  `mix debt_ceiling.update` and commit), and rows that differ from the counts at the same total fail whatever
+  the tier (`stale_baseline`; a rise in one file offset by a fall in another stays allowed, but the file must
+  say so). An advisory rule's rise still passes. The notes name the rows that changed
+  (`lib/a.ex: 3 -> 2`), ten at most. A file that was passing `--check` with stale rows now needs
+  `mix debt_ceiling` and a commit.
 - A finding has a `count` (default 1, a non-negative integer): what it adds to its key's row in a ceiling's
   baseline. A source that measures can use it (see the custom sources guide); a bad count is an error of the
   rule. JSON findings carry `count`, and a rise that lists findings says how many there are where that is not

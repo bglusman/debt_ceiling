@@ -38,12 +38,16 @@ defmodule DebtCeiling.Format.Terminal do
   defp rise_hint(%Report{mode: :update}), do: []
 
   defp rise_hint(%Report{outcomes: outcomes}) do
-    if Enum.any?(outcomes, &(&1.status == :fail and :rise in &1.reasons)),
-      do: [
-        "",
-        "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
-      ],
-      else: []
+    # A reviewed rule that rose over its committed file has its own next step in its note.
+    if Enum.any?(
+         outcomes,
+         &(&1.status == :fail and :rise in &1.reasons and :uncommitted_rise not in &1.reasons)
+       ),
+       do: [
+         "",
+         "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
+       ],
+       else: []
   end
 
   defp overdue(%Report{overdue: []}, _ansi?), do: []

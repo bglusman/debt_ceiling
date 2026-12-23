@@ -261,7 +261,8 @@ A rule can name a module of your own with `source:`. See [Custom sources](custom
 A source that fails (an unreadable file or directory, a missing configured path) is an error, never a
 count of zero: a failure of a hard rule, and `REVIEW` for any other, advisory ones too. A project that
 does not compile fails the run whatever the tier. A baseline with merge conflict markers, or one that
-does not parse, fails its rule whatever the tier, and so does an overdue debt tag with
+does not parse, fails its rule whatever the tier (and so, under `--check`, does a file that is not the
+count: see [The file is the count](ci.md#the-file-is-the-count)), and so does an overdue debt tag with
 [`on_due: :fail`](debt-tags.md#deadlines).
 
 To land a rise that the team agreed to without loosening a hard rule for good, give it an `allow_rise:`;

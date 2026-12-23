@@ -32,8 +32,8 @@ defmodule DebtCeiling.Format.JSON do
   `"warn"`), and `null` when it is not overdue. `invalid_deadline` is `{"problems", "on_due"}` when the tag has problems that may hide a
   deadline.
 
-  Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_fall"`,
-  `"no_baseline"`, `"overdue"`, `"error"` and `"violation"` (see `DebtCeiling.Outcome`); it is empty for a
+  Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_rise"`,
+  `"uncommitted_fall"`, `"stale_baseline"`, `"no_baseline"`, `"overdue"`, `"error"` and `"violation"` (see `DebtCeiling.Outcome`); it is empty for a
   rule that passes. Each finding has `"violation"`, true where a signal source judged it over its limit, and
   `"count"`, what it adds to its key's row in a ceiling's baseline (1, unless the source says otherwise; a debt
   tag's own finding has 0). A ceiling's `"total"` is the sum of the counts, so it is not the number of

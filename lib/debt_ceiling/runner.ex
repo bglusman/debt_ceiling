@@ -12,9 +12,12 @@ defmodule DebtCeiling.Runner do
       has neither a violation nor an error: the counted total is not above the committed one nor,
       with `base:`, the base side's, and the source and the base side's baseline could be read (a
       missing file is written on the same terms). Never raises a total.
-    * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall, and
-      a ceiling rule with no committed baseline would let a later branch seed a higher one: either fails
-      the rule with a note, whatever the tier. Stale rows with an equal total pass.
+    * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall, committed
+      rows that differ from the counts at the same total are a stale file, and a ceiling rule with no
+      committed baseline would let a later branch seed a higher one: each fails the rule with a note
+      (which names up to ten rows that changed), whatever the tier. So does a `:reviewed` rule's rise over
+      the committed file (an uncommitted rise: the file is not the count, and a rise passes review
+      with nothing in the diff); a hard rule's rise fails already, and an advisory rule's never does.
     * `:update` - writes every ceiling rule's counts, rises included, replacing a file with merge
       conflict markers or one that does not parse. The written baseline is what the rule is judged
       against, so only the base side can report the rise.

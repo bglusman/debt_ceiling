@@ -130,6 +130,9 @@ defmodule DebtCeiling.Format.TerminalTest do
     refute text(report(outcomes: [%{debt | status: :pass}])) =~ "mix help"
     refute text(report(outcomes: [%{debt | reasons: [:uncommitted_fall]}])) =~ "mix help"
     refute text(report(mode: :update)) =~ "mix help"
+
+    # A reviewed rule's rise over its file has the next step in its own note.
+    refute text(report(outcomes: [%{debt | reasons: [:rise, :uncommitted_rise]}])) =~ "mix help"
   end
 
   test "baseline without base omits the base clause" do

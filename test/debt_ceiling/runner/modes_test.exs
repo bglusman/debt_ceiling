@@ -9,7 +9,7 @@ defmodule DebtCeiling.Runner.ModesTest do
   alias DebtCeiling.Test.GitRepo
 
   @conflict ".debt_ceiling/debt.txt has merge conflict markers; run mix debt_ceiling.update"
-  @fall "uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
+  @fall "uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt (changed: lib/a.ex: 3 -> 2)"
   @no_baseline "no committed baseline: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
 
   describe "local mode" do
@@ -207,17 +207,118 @@ defmodule DebtCeiling.Runner.ModesTest do
       assert Report.exit_status(run!(repo, mode: :check)) == 1
     end
 
-    test "stale rows with an equal total exit 0", %{repo: repo} do
+    test "stale rows with an equal total fail, whatever the tier, and a local run writes them", %{
+      repo: repo
+    } do
+      for tier <- [:hard, :reviewed, :advisory] do
+        config(repo, debt: [tier: tier])
+        baseline(repo, :debt, %{"lib/a.ex" => 2})
+        before = baseline_text(repo, :debt)
+        stub(repo, %{debt: %{"lib/a.ex" => 1, "lib/b.ex" => 1}})
+
+        report = run!(repo, mode: :check)
+
+        assert report.written == []
+        assert baseline_text(repo, :debt) == before
+
+        assert %Outcome{
+                 status: :fail,
+                 violation: false,
+                 notes: [note],
+                 reasons: [:stale_baseline]
+               } =
+                 outcome(report, :debt)
+
+        assert note ==
+                 "the committed file differs from the counts at the same total: run mix debt_ceiling " <>
+                   "and commit .debt_ceiling/debt.txt (changed: lib/a.ex: 2 -> 1, lib/b.ex: 0 -> 1)"
+
+        assert Report.exit_status(report) == 1
+
+        assert run!(repo, mode: :local).written == [{:debt, 2, 2}]
+        assert Report.exit_status(run!(repo, mode: :check)) == 0
+      end
+    end
+
+    test "names ten changed rows and counts the rest", %{repo: repo} do
       config(repo, debt: [])
-      baseline(repo, :debt, %{"lib/a.ex" => 2})
+      files = for n <- 1..13, do: "lib/f#{String.pad_leading("#{n}", 2, "0")}.ex"
+      baseline(repo, :debt, Map.new(files, &{&1, 2}))
+      stub(repo, %{debt: Map.new(files, &{&1, 1})})
+
+      assert %Outcome{notes: [note]} = outcome(run!(repo, mode: :check), :debt)
+      assert note =~ "(changed: lib/f01.ex: 2 -> 1, "
+      assert note =~ "lib/f10.ex: 2 -> 1 and 3 more)"
+      refute note =~ "lib/f11.ex"
+    end
+
+    test "a reviewed rule's rise over the committed file fails, with the file's next step", %{
+      repo: repo
+    } do
+      config(repo, debt: [tier: :reviewed])
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
       before = baseline_text(repo, :debt)
-      stub(repo, %{debt: %{"lib/a.ex" => 1, "lib/b.ex" => 1}})
+      stub(repo, %{debt: %{"lib/a.ex" => 2}})
 
       report = run!(repo, mode: :check)
 
       assert report.written == []
       assert baseline_text(repo, :debt) == before
-      assert %Outcome{status: :pass, notes: []} = outcome(report, :debt)
+
+      assert %Outcome{status: :fail, violation: true, notes: notes, reasons: reasons} =
+               outcome(report, :debt)
+
+      assert reasons == [:rise, :uncommitted_rise]
+
+      assert ("uncommitted rise: run mix debt_ceiling.update and commit .debt_ceiling/debt.txt " <>
+                "(changed: lib/a.ex: 1 -> 2)") in notes
+
+      assert Report.exit_status(report) == 1
+    end
+
+    test "once the rise is committed, a reviewed rule against the base stays a review", %{
+      repo: repo
+    } do
+      config(repo, debt: [tier: :reviewed])
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 1}})
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      stub(repo, %{debt: %{"lib/a.ex" => 2}})
+      baseline(repo, :debt, %{"lib/a.ex" => 2})
+
+      report = run!(repo, mode: :check, base: "main")
+
+      assert %Outcome{status: :review, reasons: [:rise]} = outcome(report, :debt)
+      assert Report.exit_status(report) == 0
+    end
+
+    test "an advisory rule's rise over the committed file still passes", %{repo: repo} do
+      config(repo, debt: [tier: :advisory])
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 2}})
+
+      assert %Outcome{status: :pass, reasons: [:rise]} = outcome(run!(repo, mode: :check), :debt)
+    end
+
+    test "a local run says what to do about a reviewed rule's rise, and writes nothing", %{
+      repo: repo
+    } do
+      config(repo, debt: [tier: :reviewed])
+      baseline(repo, :debt, %{"lib/a.ex" => 1})
+      stub(repo, %{debt: %{"lib/a.ex" => 2}})
+
+      report = run!(repo, mode: :local)
+
+      assert report.written == []
+
+      assert %Outcome{status: :review, notes: notes, reasons: [:rise]} = outcome(report, :debt)
+
+      assert Enum.any?(
+               notes,
+               &(&1 =~ "run mix debt_ceiling.update and commit .debt_ceiling/debt.txt")
+             )
+
       assert Report.exit_status(report) == 0
     end
 

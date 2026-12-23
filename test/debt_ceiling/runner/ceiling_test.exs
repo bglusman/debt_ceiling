@@ -59,7 +59,9 @@ defmodule DebtCeiling.Runner.CeilingTest do
   defp no_group_baseline(group),
     do: "no committed baseline for #{group}: run mix debt_ceiling and commit #{@path}"
 
-  defp fall(group), do: "uncommitted fall in #{group}: run mix debt_ceiling and commit #{@path}"
+  defp fall(group, changed),
+    do:
+      "uncommitted fall in #{group}: run mix debt_ceiling and commit #{@path} (changed: #{changed})"
 
   # main: committed and counted A = 2, B = 1; then the branch `feature`.
   defp on_feature(repo, counts \\ %{{"lib/a.ex", "A"} => 2, {"lib/a.ex", "B"} => 1}) do
@@ -212,7 +214,7 @@ defmodule DebtCeiling.Runner.CeilingTest do
       {_report, out} = run!(repo, mode: :check)
 
       assert %Outcome{status: :fail, violation: false, total: 3, baseline_total: 3} = out
-      assert out.notes == [fall("A"), no_group_baseline("C")]
+      assert out.notes == [fall("A", "lib/a.ex A: 2 -> 1"), no_group_baseline("C")]
       assert out.reasons == [:uncommitted_fall, :no_baseline]
     end
 
@@ -222,15 +224,40 @@ defmodule DebtCeiling.Runner.CeilingTest do
       stub(repo, %{{"lib/a.ex", "A"} => 1})
 
       assert {_report, %Outcome{status: :fail, notes: notes}} = run!(repo, mode: :check)
-      assert notes == ["gone B (baseline 1): nothing is counted in it any more", fall("B")]
+
+      assert notes == [
+               "gone B (baseline 1): nothing is counted in it any more",
+               fall("B", "lib/a.ex B: 1 -> 0")
+             ]
     end
 
-    test "stale rows with equal group totals pass", %{repo: repo} do
+    test "stale rows with equal group totals fail, and a local run writes them", %{repo: repo} do
       config(repo, [])
       baseline(repo, %{{"lib/a.ex", "A"} => 2})
       stub(repo, %{{"lib/a.ex", "A"} => 1, {"lib/b.ex", "A"} => 1})
 
+      assert {_report, %Outcome{status: :fail, violation: false, notes: [note], reasons: reasons}} =
+               run!(repo, mode: :check)
+
+      assert reasons == [:stale_baseline]
+      assert note =~ "(changed: lib/a.ex A: 2 -> 1, lib/b.ex A: 0 -> 1)"
+
+      assert {%Report{written: [{:debt, 2, 2}]}, _} = run!(repo, mode: :local)
       assert {_report, %Outcome{status: :pass, notes: []}} = run!(repo, mode: :check)
+    end
+
+    test "a reviewed rule's rise in a group fails under --check, naming the group", %{repo: repo} do
+      config(repo, tier: :reviewed)
+      baseline(repo, %{{"lib/a.ex", "A"} => 1, {"lib/a.ex", "B"} => 1})
+      stub(repo, %{{"lib/a.ex", "A"} => 1, {"lib/a.ex", "B"} => 2})
+
+      assert {_report, %Outcome{status: :fail, reasons: reasons, notes: notes}} =
+               run!(repo, mode: :check)
+
+      assert reasons == [:rise, :uncommitted_rise]
+
+      assert ("uncommitted rise in B: run mix debt_ceiling.update and commit #{@path} " <>
+                "(changed: lib/a.ex B: 1 -> 2)") in notes
     end
 
     test "a rise in one group fails", %{repo: repo} do
@@ -241,7 +268,10 @@ defmodule DebtCeiling.Runner.CeilingTest do
       assert {_report, %Outcome{status: :fail, violation: true, notes: notes}} =
                run!(repo, mode: :check)
 
-      assert notes == ["B rose from 1 to 2 against the committed baseline", fall("A")]
+      assert notes == [
+               "B rose from 1 to 2 against the committed baseline",
+               fall("A", "lib/a.ex A: 2 -> 1")
+             ]
     end
 
     test "committed rows too short for the group column are an uncommitted fall", %{repo: repo} do
@@ -252,7 +282,10 @@ defmodule DebtCeiling.Runner.CeilingTest do
       {_report, out} = run!(repo, mode: :check)
 
       assert %Outcome{status: :fail, violation: false} = out
-      assert out.notes == ["uncommitted fall: run mix debt_ceiling and commit #{@path}"]
+
+      assert out.notes == [
+               "uncommitted fall: run mix debt_ceiling and commit #{@path} (changed: lib/old.ex: 4 -> 0)"
+             ]
 
       # A local run rewrites the file without them, and --check then passes.
       assert {%Report{written: [{:debt, 5, 1}]}, _} = run!(repo, mode: :local)

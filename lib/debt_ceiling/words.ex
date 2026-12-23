@@ -7,16 +7,16 @@ defmodule DebtCeiling.Words do
   @ends for mark <- [".", "!", "?", "…"], close <- ["", "\"", "'", ")", "”"], do: mark <> close
 
   @doc """
-  At most three of `names`, and how many more there are.
+  At most three of `names` (or `limit`), and how many more there are.
 
       iex> DebtCeiling.Words.some(["a", "b"])
       "a, b"
       iex> DebtCeiling.Words.some(["a", "b", "c", "d"])
       "a, b, c and 1 more"
   """
-  @spec some([String.t()]) :: String.t()
-  def some(names) do
-    case Enum.split(names, @named) do
+  @spec some([String.t()], pos_integer()) :: String.t()
+  def some(names, limit \\ @named) do
+    case Enum.split(names, limit) do
       {names, []} -> Enum.join(names, ", ")
       {names, rest} -> "#{Enum.join(names, ", ")} and #{length(rest)} more"
     end
