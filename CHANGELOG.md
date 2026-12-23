@@ -2,6 +2,14 @@
 
 ## 0.1.0-alpha.2 (unreleased)
 
+- Fix: in a `{:match, quote(...)}` pattern `__MODULE__` was read as a variable and matched anything, so
+  `Application.get_env(_, __MODULE__)` also counted `Application.get_env(:shop, :other)`. It now matches
+  `__MODULE__` and an alias that expands to the enclosing module; `__ENV__`, `__DIR__`, `__CALLER__` and
+  `__STACKTRACE__` match themselves only, and `__MODULE__.Sub` in a pattern matches the module's child.
+  Counts of a rule that has one of these in its pattern can fall: run `mix debt_ceiling.update`.
+- In a match pattern a map matches as in Elixir (`%{}` any map, `%{a: _}` a map with that key; it was
+  an exact comparison, so `%{}` matched only an empty map), and a last `...` stands for the rest of a list
+  of arguments (it matched nothing before). `...` anywhere else is a config error.
 - A finding has a `count` (default 1, a non-negative integer): what it adds to its key's row in a ceiling's
   baseline. A source that measures can use it (see the custom sources guide); a bad count is an error of the
   rule. JSON findings carry `count`, and a rise that lists findings says how many there are where that is not

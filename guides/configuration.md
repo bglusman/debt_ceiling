@@ -162,6 +162,9 @@ compiled, and aliases and imports are resolved.
     compile_env: [pattern: {:attribute, :compile_env}],
     # A structural match: `_` and variables match anything, metadata is ignored, aliases in the
     # pattern are taken as full names, and pipes are read as calls (`:k |> Process.put(:v)` matches).
+    # `%{}` matches any map and `%{a: _}` any map with that key; a last `...` is the rest of a list of
+    # arguments (`Repo.query(...)`); `__MODULE__` is the enclosing module (or an alias of it), and
+    # `__ENV__`, `__DIR__`, `__CALLER__` and `__STACKTRACE__` match only themselves.
     process_dictionary: [
       pattern: {:match, quote(do: Process.put(_, _))},
       exempt_marker: "debt_ceiling:ok",

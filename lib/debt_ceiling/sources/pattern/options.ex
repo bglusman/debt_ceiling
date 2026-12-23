@@ -53,9 +53,18 @@ defmodule DebtCeiling.Sources.Pattern.Options do
   end
 
   defp check_pattern(pattern) do
-    if valid_pattern?(pattern),
-      do: :ok,
-      else: {:error, "pattern #{inspect(pattern)} is not valid; expected #{@forms}"}
+    cond do
+      valid_pattern?(pattern) ->
+        :ok
+
+      match?({:match, _}, pattern) and misplaced_dots?(elem(pattern, 1)) ->
+        {:error,
+         "pattern #{inspect(pattern)} is not valid; ... stands for the rest of a list of " <>
+           "arguments, so it may only be the last one"}
+
+      true ->
+        {:error, "pattern #{inspect(pattern)} is not valid; expected #{@forms}"}
+    end
   end
 
   defp valid_pattern?({:call, mod, names}), do: atom_name?(mod) and names?(names)
@@ -70,9 +79,25 @@ defmodule DebtCeiling.Sources.Pattern.Options do
   # two-element tuple or a lone variable (which would match everything).
   defp valid_pattern?({:match, {_form, meta, args} = quoted})
        when is_list(meta) and is_list(args),
-       do: Macro.validate(quoted) == :ok
+       do: Macro.validate(quoted) == :ok and not misplaced_dots?(quoted)
 
   defp valid_pattern?(_other), do: false
+
+  # `...` stands for the rest of a list of arguments, so only as its last element.
+  defp misplaced_dots?({:..., _, []}), do: true
+
+  defp misplaced_dots?({form, _, args}) when is_list(args),
+    do: misplaced_dots?(form) or misplaced_dots?(args)
+
+  defp misplaced_dots?(list) when is_list(list) and list != [] do
+    case Enum.split(list, -1) do
+      {init, [{:..., _, []}]} -> Enum.any?(init, &misplaced_dots?/1)
+      _ -> Enum.any?(list, &misplaced_dots?/1)
+    end
+  end
+
+  defp misplaced_dots?({left, right}), do: misplaced_dots?(left) or misplaced_dots?(right)
+  defp misplaced_dots?(_other), do: false
 
   # An atom that can name a module, function or attribute: not nil or a boolean.
   defp atom_name?(atom), do: is_atom(atom) and atom not in [nil, true, false]

@@ -23,7 +23,14 @@ defmodule DebtCeiling.Sources.Pattern do
       variable match any subtree, and aliases in the source are expanded while aliases in the pattern
       are taken as written (full names); a remote call's module in the pattern, Elixir or Erlang,
       matches an alias of it in the source. Pipes are read as calls on both sides, so
-      `quote(do: Process.put(_, _))` matches `:k |> Process.put(:v)`.
+      `quote(do: Process.put(_, _))` matches `:k |> Process.put(:v)`. Each variable matches any
+      subtree on its own (`f(x, x)` does not need equal arguments, and `^x` matches any pin). A map
+      matches as in Elixir: `%{}` matches any map and `%{a: _}` any map with the key `a`, extra keys
+      allowed (a struct is `%Mod{}`, matching any struct of the module). A list is matched whole,
+      but a last `...` stands for the rest of it, none included (`Repo.query(...)`, `f("q", ...)`).
+      `x.y` and `x.y()` are one node. `__MODULE__` matches `__MODULE__` and an alias that expands to
+      the enclosing module (`__MODULE__.Sub` is that module's child likewise); `__ENV__`, `__DIR__`,
+      `__CALLER__` and `__STACKTRACE__` match themselves only.
 
   `allowed_in:` lists files (exact paths or globs) where nothing is counted. `exempt_marker:` is a
   comment text: a comment containing it after code on a line exempts that line only; a comment
@@ -39,6 +46,7 @@ defmodule DebtCeiling.Sources.Pattern do
 
   @typespecs [:spec, :type, :typep, :opaque, :callback, :macrocallback]
   @special_forms Kernel.SpecialForms.__info__(:macros) |> Keyword.keys() |> Enum.uniq()
+  @own_names [:__ENV__, :__DIR__, :__CALLER__, :__STACKTRACE__]
 
   @impl true
   def id, do: :pattern
@@ -303,9 +311,38 @@ defmodule DebtCeiling.Sources.Pattern do
     end
   end
 
+  # `__MODULE__` reads as a variable in a quoted pattern but is the enclosing module: it matches
+  # `__MODULE__` and an alias that expands to the module. The other special forms match themselves.
+  defp same?({:__MODULE__, meta, ctx}, node, env) when is_list(meta) and is_atom(ctx) do
+    case node do
+      {:__MODULE__, _, node_ctx} when is_atom(node_ctx) -> true
+      {:__aliases__, _, _} -> env.module != nil and Scope.expand(node, env) == env.module
+      _ -> false
+    end
+  end
+
+  defp same?({name, meta, ctx}, node, _env)
+       when name in @own_names and is_list(meta) and is_atom(ctx),
+       do: match?({^name, _, node_ctx} when is_atom(node_ctx), node)
+
   defp same?({name, meta, ctx}, _node, _env)
        when is_atom(name) and is_list(meta) and is_atom(ctx),
        do: true
+
+  # A map matches as in Elixir: its keys are there, with these values, and others may be too. A map
+  # update (`%{m | a: 1}`) has no pairs to look up and matches as a list.
+  defp same?({:%{}, _, pairs}, {:%{}, _, node_pairs}, env)
+       when is_list(pairs) and is_list(node_pairs) do
+    if Enum.all?(pairs, &pair?/1) and Enum.all?(node_pairs, &pair?/1) do
+      Enum.all?(pairs, fn {key, value} ->
+        Enum.any?(node_pairs, fn {node_key, node_value} ->
+          same?(key, node_key, env) and same?(value, node_value, env)
+        end)
+      end)
+    else
+      same?(pairs, node_pairs, env)
+    end
+  end
 
   # A remote call's module in the pattern (an alias as written, or an Erlang module) matches the
   # source's target after alias expansion, so `:ets.new(_, _)` matches `E.new(t, o)` under
@@ -320,6 +357,10 @@ defmodule DebtCeiling.Sources.Pattern do
     target? and same?(p_fun, n_fun, env)
   end
 
+  defp same?({:__aliases__, _, [{:__MODULE__, _, ctx} | rest]}, node, env) when is_atom(ctx) do
+    env.module != nil and Scope.expand(node, env) == Module.concat([env.module | rest])
+  end
+
   defp same?({:__aliases__, _, parts}, node, env) when is_list(parts) do
     Enum.all?(parts, &is_atom/1) and Scope.expand(node, env) == Module.concat(parts)
   end
@@ -329,12 +370,23 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp same?({a, b}, {node_a, node_b}, env), do: same?(a, node_a, env) and same?(b, node_b, env)
 
+  # A last `...` is the rest of the list, none of it included.
   defp same?(list, node_list, env) when is_list(list) and is_list(node_list) do
-    length(list) == length(node_list) and
-      Enum.all?(Enum.zip(list, node_list), fn {p, n} -> same?(p, n, env) end)
+    case Enum.split(list, -1) do
+      {init, [{:..., _, []}]} ->
+        length(node_list) >= length(init) and
+          Enum.all?(Enum.zip(init, node_list), fn {p, n} -> same?(p, n, env) end)
+
+      _ ->
+        length(list) == length(node_list) and
+          Enum.all?(Enum.zip(list, node_list), fn {p, n} -> same?(p, n, env) end)
+    end
   end
 
   defp same?(literal, node, _env), do: literal === node
+
+  defp pair?({_, _}), do: true
+  defp pair?(_), do: false
 
   defp pattern_module({:__aliases__, _, parts}) when is_list(parts) do
     if Enum.all?(parts, &is_atom/1), do: Module.concat(parts)
