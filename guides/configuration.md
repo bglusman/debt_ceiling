@@ -81,20 +81,35 @@ project has). Commit the file. From then on the count may fall, never rise.
 Paths and excludes are relative to the project root and normalized (`./lib`, `lib/` and `lib` are the
 same); an absolute path, or one with a `..` segment, is a config error. Dot files and dot directories are
 skipped when a directory is walked. With `paths: ["."]`, the root's `deps/` and `_build/` are skipped too.
-A bad value is a config error, never a crash. An unknown key, in the config or in
+`exclude: nil` means no excludes. Any other bad value, and text that is not valid UTF-8 in `paths:`,
+`exclude:` or `allowed_in:`, is a config error, never a crash. An unknown key, in the config or in
 a rule, is an error naming the known ones, and so is a key given twice.
 
 A path you name in `paths:` (top-level or a rule's) that does not exist is an error of the rule (see
 [Tiers](#tiers)), `configured path <path> does not exist`, so a typo or a renamed directory is never
 counted as a fall to zero. A directory that cannot be read is an error that names it, for every kind of
-source and in the compiler; it is never counted as no files. A symlink cycle is never followed, so no file
-is counted twice.
+source and in the compiler; it is never counted as no files:
+
+```
+FAIL reads: error
+  error: cannot read lib/locked: permission denied, so the files in it cannot be counted
+```
+
+A symlink to a directory that was already walked is not followed, so a file that two links reach counts
+once, and a cycle is no loop.
 
 The default paths are `lib`, or in an umbrella `<apps_path>/*/lib`, where `<apps_path>` is the umbrella's
 `apps_path:` in `mix.exs` (`apps` if it sets none). A rule fails when none of its default paths exists, so
-renaming `lib` to `src` is not a fall to zero (`--check --base` fails it on the pull request). An umbrella
-app without a `lib` directory beside others that have one is fine. If `mix.exs` computes `apps_path:`, the
-package cannot read it from the text and says so; set `paths:` yourself.
+renaming `lib` to `src` is not a fall to zero (`--check --base` fails it on the pull request):
+
+```
+FAIL reads: error
+  error: none of the default paths exists (lib): set paths: in .debt_ceiling.exs
+```
+
+An umbrella app without a `lib` directory beside others that have one is fine. In the project itself Mix
+gives the value of `apps_path:`, computed or not. On the base side, under `--base`, only the text of
+`mix.exs` is read: a value that is not a string there is an error that tells you to set `paths:`.
 
 ### Rules
 
@@ -191,7 +206,8 @@ Options:
 A file with a NUL byte in its first 8 KB is skipped as binary. A file that is not valid UTF-8 fails a
 unicode regex's rule (a string regex, or one with the `u` flag) rather than counting as zero; a regex
 without `u` reads it as bytes. Narrow `glob:` to leave such files out. A regex that hits the match limit
-of the regular expression engine on a file is an error that names the file, never a zero.
+of the regular expression engine on a file is an error that names the file ("the regex gave up on this file"), never a zero. Simplify the
+regex or exclude the file.
 
 ### Your own sources
 

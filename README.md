@@ -29,6 +29,8 @@ FAIL config_reads: 2 (baseline 1)
   lib/my_app/billing.ex: 0 -> 1 (line 2)
   note: rose from 1 to 2 against the committed baseline
   Read config through MyApp.Settings.
+
+Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it.
 ```
 
 It counts patterns in the code, regular expressions, and calls of functions you tag as debt with
@@ -86,7 +88,7 @@ has a ceiling on its callers. When someone adds a call, the compiler says so at 
 
 ```
 debt: MyApp.Cart.price/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-  Use MyApp.Pricing.quote/2. This raises its ceiling 2 -> 3; CI refuses the rise.
+  Use MyApp.Pricing.quote/2. This raises its ceiling 2 -> 3 (the tag counts as one); CI refuses the rise.
 ```
 
 The installer sets up the compiler and tracer that this needs. By hand, and for the limits (what is not

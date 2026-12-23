@@ -54,8 +54,12 @@ This repository checks itself the same way: see its
 `--check` alone compares the counts with the committed baselines, which the branch itself can raise.
 `--base` also compares them with the baselines committed on the base side, so a raised baseline cannot
 hide a rise, and lists the rules that are new, removed, changed, or configured on the base side without a
-baseline there. A pull request that changes `deadlines:`, `debt_tags:` or `strict:` shows the debt tag
-rules as changed, with the keys that changed; that informs the reviewer and never fails by itself.
+baseline there. A pull request that changes `deadlines:`, `debt_tags:` or `strict:` shows the settings
+that changed; that informs the reviewer and never fails by itself:
+
+```
+Changed settings (they apply to the rules on debt tags): strict
+```
 
 The ledger policy needs `--base`; see [Policies](configuration.md#policies).
 
@@ -148,7 +152,11 @@ finding with its fingerprint, and the overdue tags in `"overdue"`. These fields 
   `overdue`, `error`, `violation`.
 - In `groups[]`, `base_total` is a number or `null`, and `"base"` says which: `"known"`, `"missing"` (the
   base side has no baseline) or `"unknown"`.
-- A tag's deadline is the object `data.deadline`; `data.overdue` is a boolean on both kinds of finding.
+- A debt tag finding has `data.reason`, `data.instead` and `data.until`. Once it is overdue it also has
+  the object `data.deadline`. `data.overdue` is a boolean on both kinds of finding.
+- A call that is in a template has `data.at`, the template's file and line.
+- With `--base`, `lifecycle.changed_settings` lists the settings (`deadlines`, `debt_tags`, `strict`)
+  that changed.
 - A signal finding has the boolean `violation`.
 
 The format may change before 0.1.0.

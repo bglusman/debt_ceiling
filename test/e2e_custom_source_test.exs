@@ -62,11 +62,6 @@ defmodule DebtCeiling.E2ECustomSourceTest do
     refute output =~ "warning"
   end
 
-  # The signal example uses the `violation:` field of `DebtCeiling.Finding`. It runs once that field is
-  # there, and until then it is skipped, not passed.
-  @violation_field? Map.has_key?(struct(DebtCeiling.Finding, []), :violation)
-
-  @tag skip: if(@violation_field?, do: false, else: "Finding has no violation field yet")
   test "a signal source with the violation field fails the rule", %{tmp_dir: dir} do
     write(dir, %{
       "mix.exs" => mix_exs(:shop),

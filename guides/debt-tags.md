@@ -143,10 +143,14 @@ file out with `paths:` or `exclude:`.
 
 The project is compiled first, and the rule needs a record of each file as it is now. A record also lists
 the modules the file defined. When a record is missing or out of date, as with a `_build` from a CI cache,
-or when a `.beam` file of a recorded module is gone, the project compiles once more with `--force`. If
+or when a `.beam` file of a recorded module is gone, the project compiles once more with `--force`
+(the compiler says which files have no current record). If
 that does not help, or if an app with counted files has no tracer, the rule fails: it never counts such a
 file as zero. A module that a file stopped defining, a protocol consolidated elsewhere, and a module made
 with `Module.create/3` do not make it compile again on every run.
+
+A `compile.elixir` run on its own, such as a code reloader makes, is not judged: it writes the records of
+the files it compiled, and the next `mix compile` judges them. Calls it adds are not lost.
 
 A template that a file embeds at compile time (EEx, HEEx, `@external_resource`) can go unseen in one case:
 a restored cache of `_build` holds the file, and the edited template has the same size and modification
@@ -159,15 +163,21 @@ The compiler warns when code starts to call tagged code:
 
 ```
 debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-  Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.
+  Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.
 ```
 
 The ceiling numbers are the baseline's, in which the tag counts as one, so they are one more than the
-calls: a function with one caller has a ceiling of 2.
+calls: a function with one caller has a ceiling of 2. In a report the group line says it too:
+
+```
+FAIL debt_calls: 3 (baseline 2)
+  lib/my_app/cart.ex MyApp.Cart.price/1 MyApp.Pricing.compute/2: 0 -> 1 (line 2)
+  rose MyApp.Pricing.compute/2: 3 (baseline 2, the tag counts as one): pricing v1. Use MyApp.Pricing.quote/2.
+```
 
 These lines come from a plain `mix compile`. When `mix debt_ceiling` and its other tasks compile the
-project themselves, the compiler does not print the new-call, no-ceiling and overdue lines, because the
-report has them. Errors always print.
+project themselves (they pass the hidden switch `--debt-quiet`), the compiler does not print the
+new-call, no-ceiling and overdue lines, because the report has them. Errors always print.
 
 These are warnings; a compile still succeeds. With `mix compile --warnings-as-errors`, or
 `warnings_as_errors: true` in `elixirc_options`, a new call that raises the ceiling fails it if its tag has
@@ -262,8 +272,8 @@ with `--warnings-as-errors` and `strict: true` neither.
 ## Changing the rules of a tag in a pull request
 
 A pull request that changes `deadlines:`, `debt_tags:` or `strict:` in `.debt_ceiling.exs` shows under
-`--base`: the report lists the debt tag rules as changed and says which of these keys changed, so a
-reviewer sees a weakened deadline. It informs; it never fails by itself. Reordering keys or entries is
+`--base`: the report says which of these keys changed (`Changed settings (they apply to the rules on debt
+tags): strict`), so a reviewer sees a weakened deadline. It informs; it never fails by itself. Reordering keys or entries is
 no change.
 
 ## What it costs

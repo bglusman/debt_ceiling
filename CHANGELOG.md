@@ -20,9 +20,18 @@ First release.
   GitHub Actions workflow and first baselines.
 - Elixir 1.17 to 1.20, with no runtime dependencies.
 - The top-level config key `strict: true` makes every debt tag strict; a tag's own `strict:` wins.
-- The JSON report has `reasons` for each rule, `base` next to `base_total`, `data.deadline` for a tag's
-  deadline, and a boolean `data.overdue`. A finding has a `violation` field, which the `signal` policy reads.
-- The README is short; the guides in `guides/` hold the rest.
+- A failing rule says what to do: a debt tag group names its reason and what to use instead, and a rise
+  ends with how to land an agreed one. Under `--base` the report lists changed `deadlines:`, `debt_tags:`
+  and `strict:`. A call in a template shows the template's file and line.
+- The JSON report (`"schema": 1`) gives each rule its `reasons`, each group a `base` of `known`, `missing`
+  or `unknown` next to `base_total`, and each finding a `violation` field, which the `signal` policy reads.
+- A count that cannot be made is an error and never a zero: an unreadable directory, a regex that gives
+  up on a file, a configured path or all default paths that do not exist, and a debt tag record that
+  lost its `.beam` file (the next compile counts the file again).
+- `apps_path:` of an umbrella is followed; a symlink to a directory already walked is not followed;
+  `exclude: nil` means none.
+- A `compile.elixir` run on its own, such as a code reloader makes, is not judged; the next `mix compile` is.
+- Guides in `guides/` for configuration, debt tags, custom sources and CI.
 
 ### Known limits
 
