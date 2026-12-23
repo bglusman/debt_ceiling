@@ -2,7 +2,7 @@ defmodule DebtCeiling.Policy.Signal do
   @moduledoc false
   # The signal policy: the source decides what is a violation.
   #
-  # A finding violates when `finding.data[:violation] == true`. The outcome's `total` is the number of
+  # A finding violates when `finding.violation == true`. The outcome's `total` is the number of
   # violating findings and its `findings` are every finding given.
 
   alias DebtCeiling.Policy.Tier
@@ -11,7 +11,7 @@ defmodule DebtCeiling.Policy.Signal do
   @doc "Judges `findings`; any violating finding is a violation at the rule's tier."
   @spec evaluate(Rule.t(), [Finding.t()]) :: Outcome.t()
   def evaluate(%Rule{} = rule, findings) do
-    violations = Enum.count(findings, &(Map.get(&1.data, :violation) == true))
+    violations = Enum.count(findings, &(&1.violation == true))
 
     %Outcome{
       rule: rule.name,

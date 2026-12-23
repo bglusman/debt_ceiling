@@ -4,7 +4,16 @@ defmodule DebtCeiling.Finding do
 
   `file` is relative to the project root with `/` separators. `line` is for display only and never
   takes part in identity. `key` is the ceiling key and defaults to `[file]`. `scope` is the enclosing
-  `{module, function, arity}`, or `{module, :body}` for code in a module body.
+  `{module, function, arity}`, `{module, :body}` for code in a module body, or `{module, function}`
+  for a scope without an arity, such as Credo's `"MyApp.Mod.fun"`.
+
+  `violation` is the verdict of a source whose rule has `policy: :signal`: the policy counts the
+  findings whose `violation` is `true`, and fails the rule when there is one (at the rule's tier). The
+  other policies ignore it. A source puts anything else it wants to tell in `data`, which means nothing to
+  the package, and nothing that decides.
+
+  A finding is in one file. One that spans several (a module cycle, say) names one in `file` and puts all of
+  them in `data[:files]`, so that a reader has one place to look.
   """
 
   @enforce_keys [:rule, :kind, :file, :message]
@@ -17,10 +26,11 @@ defmodule DebtCeiling.Finding do
     :scope,
     :message,
     :fingerprint,
+    violation: false,
     data: %{}
   ]
 
-  @type scope :: {module(), atom(), arity()} | {module(), :body} | nil
+  @type scope :: {module(), atom(), arity()} | {module(), :body} | {module(), atom()} | nil
 
   @type t :: %__MODULE__{
           rule: atom(),
@@ -31,6 +41,7 @@ defmodule DebtCeiling.Finding do
           scope: scope(),
           message: String.t(),
           fingerprint: String.t() | nil,
+          violation: boolean(),
           data: map()
         }
 

@@ -233,7 +233,7 @@ rule runs, and writes nothing.
     both sides.
   - `count_changed:` - `true` also counts a finding whose data changed as new (default `false`).
 - **signal** - for sources that judge each finding themselves (a threshold, a date); a finding with
-  `data[:violation] == true` is a violation. No built-in source produces signals in 0.1 (hotspots are
+  `violation: true` (a field of `DebtCeiling.Finding`) is a violation. No built-in source produces signals in 0.1 (hotspots are
   planned).
 
 ```elixir

@@ -296,7 +296,9 @@ defmodule DebtCeiling.RunnerTest do
       GitRepo.write(
         repo,
         "stub_findings.exs",
-        inspect(%{sig: [[file: "lib/a.ex", data: %{violation: true}], [file: "lib/b.ex"]]})
+        inspect(%{
+          sig: [[file: "lib/a.ex", violation: true], [file: "lib/b.ex", data: %{violation: true}]]
+        })
       )
 
       assert %Outcome{status: :fail, total: 1} = outcome(run!(repo, []), :sig)
