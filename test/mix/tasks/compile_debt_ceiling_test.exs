@@ -50,8 +50,8 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
   defp baseline(dir, rows, rule \\ :debt_calls),
     do: :ok = Baseline.write(dir, %Baseline{rule: rule, rows: Map.new(rows)})
 
-  defp compile(dir, args \\ []) do
-    {output, status} = mix(dir, ["compile" | args])
+  defp compile(dir, args \\ [], mix_env \\ nil) do
+    {output, status} = mix(dir, ["compile" | args], mix_env)
     {status, debt_lines(output), output}
   end
 
@@ -300,6 +300,77 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
 
       assert {1, [line], _} = compile(dir, ["--no-docs"])
       assert line =~ "debt: docs are missing for Shop.Pricing in shop; debt tags cannot be read."
+    end
+  end
+
+  describe "counted files that this environment does not compile" do
+    @support_row ["test/support/case.ex", "Shop.Case.total/1", "Shop.Pricing.compute/2"]
+    @strict_args ["--warnings-as-errors"]
+
+    defp with_support(dir, files) do
+      paths =
+        ~s|, elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"])|
+
+      shop(
+        dir,
+        Map.merge(
+          %{
+            "mix.exs" => mix_exs(:shop, paths),
+            ".debt_ceiling.exs" => ~s([paths: ["lib", "test"]]),
+            "lib/pricing.ex" => strict(@pricing),
+            "test/support/case.ex" => String.replace(@orders, "Shop.Orders", "Shop.Case")
+          },
+          files
+        )
+      )
+    end
+
+    test "count by their baseline rows, and the message says so", %{tmp_dir: dir} do
+      with_support(dir, %{})
+      baseline(dir, [{@tag_row, 1}, {@support_row, 1}])
+
+      # From nothing, and again.
+      for _run <- 1..2 do
+        assert {1, [raised, _failed], _} = compile(dir, @strict_args)
+
+        assert raised =~
+                 "This raises its ceiling 2 -> 3. 1 of its calls is counted from the baseline, as its " <>
+                   "file is not compiled in this environment."
+      end
+
+      # The test environment has the call itself.
+      for _run <- 1..2 do
+        assert {1, [raised, _failed | _], _} = compile(dir, @strict_args, "test")
+        assert raised =~ ~r/This raises its ceiling 2 -> 3\.\z/
+      end
+    end
+
+    test "do not keep a moved call undecided when they hold no debt", %{tmp_dir: dir} do
+      with_support(dir, %{"test/support/case.ex" => "defmodule Shop.Case do\nend\n"})
+
+      baseline(dir, [
+        {@tag_row, 1},
+        {["lib/gone.ex", "Shop.Gone.total/1", "Shop.Pricing.compute/2"], 1}
+      ])
+
+      for env <- [nil, nil, "test", "test"] do
+        assert {0, [holds], _} = compile(dir, @strict_args, env)
+        assert holds =~ ~r/Its ceiling of 2 holds; run mix debt_ceiling to update \S+\z/
+      end
+    end
+
+    test "with a known call, a moved one holds and the message says what it rests on", %{
+      tmp_dir: dir
+    } do
+      with_support(dir, %{})
+      gone = ["lib/gone.ex", "Shop.Gone.total/1", "Shop.Pricing.compute/2"]
+      baseline(dir, [{@tag_row, 1}, {@support_row, 1}, {gone, 1}])
+
+      for _run <- 1..2 do
+        assert {0, [holds], _} = compile(dir, @strict_args)
+        assert holds =~ "Its ceiling of 3 holds; "
+        assert holds =~ "1 of its calls is counted from the baseline"
+      end
     end
   end
 

@@ -35,16 +35,16 @@ defmodule DebtCeiling.Test.MixProject do
   end
 
   @doc """
-  Runs `mix args` in `dir`; returns `{output, exit status}`, with stderr merged into the output in no
-  fixed order.
+  Runs `mix args` in `dir`, in the environment `mix_env` (nil for the default); returns
+  `{output, exit status}`, with stderr merged into the output in no fixed order.
   """
-  def mix(dir, args) do
+  def mix(dir, args, mix_env \\ nil) do
     ebin = Application.app_dir(:debt_ceiling, "ebin")
 
     System.cmd(System.find_executable("elixir"), ["-pa", ebin, "-S", "mix" | args],
       cd: dir,
       stderr_to_stdout: true,
-      env: [{"MIX_ENV", nil}, {"MIX_BUILD_PATH", nil}, {"MIX_TARGET", nil}, {"NO_COLOR", "1"}]
+      env: [{"MIX_ENV", mix_env}, {"MIX_BUILD_PATH", nil}, {"MIX_TARGET", nil}, {"NO_COLOR", "1"}]
     )
   end
 

@@ -285,6 +285,11 @@ defmodule DebtCeiling.Runner do
          "#{inspect(source)}.findings/2 returned a finding whose key is not a non-empty list of " <>
            "strings: #{inspect(bad.key)}"}
 
+      bad = Enum.find(findings, &(not line?(&1.line))) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned a finding whose line is not a number: " <>
+           inspect(bad.line)}
+
       true ->
         {:ok, Finding.assign_fingerprints(findings)}
     end
@@ -300,6 +305,8 @@ defmodule DebtCeiling.Runner do
 
   defp key?([_ | _] = key), do: not List.improper?(key) and Enum.all?(key, &is_binary/1)
   defp key?(_key), do: false
+
+  defp line?(line), do: is_nil(line) or (is_integer(line) and line >= 0)
 
   defp base_outcome(rule, status, error) do
     %Outcome{rule: rule.name, policy: rule.policy, tier: rule.tier, status: status, error: error}

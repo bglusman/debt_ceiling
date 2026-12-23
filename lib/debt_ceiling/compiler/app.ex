@@ -105,18 +105,27 @@ defmodule DebtCeiling.Compiler.App do
 
   @doc false
   # Those of `modules` that belong to the app's dependencies or to another app of the umbrella, declared
-  # as a dependency or not, each with its `.beam` file and that app's name. Elixir's and Erlang's own
-  # modules are in none.
+  # as a dependency or not, each with its `.beam` file and that app's name, the declared ones first.
+  # Elixir's and Erlang's own modules are in none. The build may have more packages, but only an app
+  # that declares one knows that it is not left from before.
   @spec dep_modules(t(), [module()]) :: [{module(), Path.t(), String.t()}]
   def dep_modules(%__MODULE__{} = app, modules) do
     wanted = MapSet.new(modules, &Atom.to_string/1)
     lib = Path.join(Mix.Project.build_path(), "lib")
-    deps = for {dep, _path} <- Mix.Project.deps_paths(), do: to_string(dep)
 
-    for dep <- Enum.sort(Enum.uniq(deps ++ siblings(app))),
+    for dep <- declared() ++ undeclared(app),
         {module, beam} <- beams(Path.join([lib, dep, "ebin"]), &(&1 in wanted)),
         do: {module, beam, dep}
   end
+
+  defp declared,
+    do: Enum.sort(for {dep, _path} <- Mix.Project.deps_paths(), do: to_string(dep))
+
+  @doc false
+  # The other apps of the umbrella that are not dependencies of this one, so that Mix may compile them
+  # after it: what their compiled modules say may be out of date.
+  @spec undeclared(t()) :: [String.t()]
+  def undeclared(%__MODULE__{} = app), do: siblings(app) -- declared()
 
   defp beams(ebin, wanted?) do
     ebin = Path.expand(ebin)
@@ -153,6 +162,33 @@ defmodule DebtCeiling.Compiler.App do
       {:error, _} ->
         []
     end
+  end
+
+  @doc false
+  # Those of `files` that no app compiles in this environment (its `elixirc_paths` leave out
+  # `test/support`, say). None of them is in the app's own source paths; `checked` has those of the
+  # other apps that this run of Mix is done with. Until then an app may compile what is in its
+  # directory, and any app what is in none.
+  @spec uncompiled(t(), [String.t()], %{String.t() => [String.t()]}) :: [String.t()]
+  def uncompiled(%__MODULE__{} = app, files, checked) do
+    siblings = siblings(app)
+    apps = Path.split(Path.relative_to(Path.dirname(app.dir), app.root))
+    sources = checked |> Map.values() |> Enum.concat()
+
+    Enum.filter(files, fn file ->
+      directory = file |> Path.split() |> Enum.drop(length(apps)) |> List.first("")
+      name = if List.starts_with?(Path.split(file), apps), do: String.downcase(directory)
+
+      may_compile =
+        cond do
+          name == String.downcase(Path.basename(app.dir)) -> []
+          name in siblings -> [name]
+          true -> siblings
+        end
+
+      Enum.all?(may_compile, &is_map_key(checked, &1)) and
+        not Enum.any?(sources, &inside?(file, &1))
+    end)
   end
 
   @doc false

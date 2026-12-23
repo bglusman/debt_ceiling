@@ -180,6 +180,14 @@ defmodule DebtCeiling.Tags do
     end
   end
 
+  @doc false
+  # Whether the source file that a `.beam` file was compiled from is known and still there.
+  @spec source?(Path.t()) :: boolean()
+  def source?(beam) do
+    file = source_path(%{}, beam)
+    file != nil and File.regular?(file)
+  end
+
   defp beam_path(module) when is_atom(module), do: :code.which(module)
   defp beam_path(path), do: String.to_charlist(path)
 

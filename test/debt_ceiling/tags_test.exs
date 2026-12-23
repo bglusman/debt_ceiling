@@ -290,6 +290,24 @@ defmodule DebtCeiling.TagsTest do
     end
   end
 
+  test "source?/1 is whether the file a beam was compiled from is known and there", %{
+    tmp_dir: dir
+  } do
+    file = Path.join(dir, "gone.ex")
+    File.write!(file, "defmodule DebtCeiling.Fixtures.Gone do\nend\n")
+
+    {:ok, [module], _} =
+      Kernel.ParallelCompiler.compile_to_path([file], dir, return_diagnostics: true)
+
+    on_exit(fn -> unload(module) end)
+    beam = Path.join(dir, "#{module}.beam")
+
+    assert Tags.source?(beam)
+    File.rm!(file)
+    refute Tags.source?(beam)
+    refute Tags.source?(Path.join(dir, "none.beam"))
+  end
+
   describe "from_config/1" do
     test "builds config tags for modules and functions" do
       assert Tags.from_config([

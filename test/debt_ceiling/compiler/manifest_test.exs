@@ -10,7 +10,11 @@ defmodule DebtCeiling.Compiler.ManifestTest do
     %Manifest{
       files: %{"lib/a.ex" => %{compiled_at: 7, private_tags: [{3, "one/1"}]}},
       missing: %{"lib/b.ex" => 8, "lib/c.ex" => nil},
-      undecided: [["lib/a.ex", "A.run/0", "Old"]],
+      undecided: %{
+        ["lib/a.ex", "A.run/0", "Old"] => {true, %DebtCeiling.Tags.Tag{target: Old}},
+        ["lib/a.ex", "A.run/0", "Late"] => {false, nil}
+      },
+      source_paths: ["lib"],
       diagnostics: [
         %Diagnostic{
           compiler_name: "debt_ceiling",
@@ -26,7 +30,11 @@ defmodule DebtCeiling.Compiler.ManifestTest do
   test "round-trips, creating the directory", %{tmp_dir: dir} do
     path = Path.join(dir, "apps/my_app.manifest")
     assert Manifest.write(path, manifest()) == :ok
-    assert Manifest.read(path) == manifest()
+    read = Manifest.read(path)
+    assert %{read | vm: nil} == manifest()
+    assert Manifest.this_vm?(read)
+    refute Manifest.this_vm?(%{read | vm: read.vm - 1})
+    refute Manifest.this_vm?(%Manifest{})
   end
 
   test "a missing, corrupt or foreign manifest reads as empty", %{tmp_dir: dir} do
@@ -46,7 +54,10 @@ defmodule DebtCeiling.Compiler.ManifestTest do
           shaped.(%{manifest() | files: []}),
           shaped.(%{manifest() | files: %{"lib/a.ex" => %{compiled_at: 7}}}),
           shaped.(%{manifest() | missing: nil}),
-          shaped.(%{manifest() | undecided: [:key]}),
+          shaped.(%{manifest() | source_paths: "lib"}),
+          shaped.(%{manifest() | undecided: [["lib/a.ex", "A.run/0", "Old"]]}),
+          shaped.(%{manifest() | undecided: %{["lib/a.ex"] => nil}}),
+          shaped.(%{manifest() | undecided: %{["lib/a.ex"] => {true, :tag}}}),
           shaped.(%{manifest() | diagnostics: %{}})
         ] do
       File.write!(path, content)

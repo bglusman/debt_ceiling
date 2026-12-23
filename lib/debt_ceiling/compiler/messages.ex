@@ -38,25 +38,36 @@ defmodule DebtCeiling.Compiler.Messages do
   # A heredoc has line breaks.
   defp one_line(text), do: text |> String.split() |> Enum.join(" ")
 
-  defp effect(%{ceiling: ceiling, verdict: verdict}, rule) do
+  defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
       {:rises, total} ->
-        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}"
+        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}#{assumed(new)}"
 
       {:rises_at_least, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}"
+        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}#{assumed(new)}"
 
       :holds ->
-        "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}."
+        "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}." <>
+          assumed(new)
 
       {:undecided, files} ->
         "Whether this raises its ceiling of #{ceiling} is not decided until #{some(files)} " <>
-          if(length(files) == 1, do: "compiles.", else: "compile.")
+          if(length(files) == 1, do: "compiles.", else: "compile.") <>
+          " If it stays undecided, add the :debt_ceiling compiler and the tracer to that app."
 
       {:unknown, files} ->
         "Whether its ceiling of #{ceiling} holds is not known: not every call in #{some(files)} is " <>
           "recorded."
     end
+  end
+
+  defp assumed(%{assumed: 0}), do: ""
+
+  defp assumed(%{assumed: count}) do
+    {are, files} = if count == 1, do: {"is", "file is"}, else: {"are", "files are"}
+
+    " #{count} of its calls #{are} counted from the baseline, as #{if count == 1, do: "its", else: "their"} " <>
+      "#{files} not compiled in this environment."
   end
 
   defp refused(%{tier: :hard}), do: "; CI refuses the rise."
@@ -83,12 +94,17 @@ defmodule DebtCeiling.Compiler.Messages do
 
   @doc false
   # The last line of a compile that new calls fail.
-  @spec failed(pos_integer()) :: String.t()
-  def failed(count) do
+  @spec failed(pos_integer(), boolean()) :: String.t()
+  def failed(count, umbrella?) do
     {verb, whose} = if count == 1, do: {"fails", "its tag is"}, else: {"fail", "their tags are"}
 
     "debt: #{count(count, "new call")} of tagged code #{verb} this compile: warnings are errors, " <>
-      "and #{whose} strict or .debt_ceiling.exs sets warnings: :compiler"
+      "and #{whose} strict or .debt_ceiling.exs sets warnings: :compiler" <>
+      if(umbrella?,
+        do:
+          "\n  If an app compiled later has just lost calls, run mix compile --no-warnings-as-errors once.",
+        else: ""
+      )
   end
 
   @doc false

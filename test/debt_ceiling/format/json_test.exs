@@ -302,6 +302,25 @@ defmodule DebtCeiling.Format.JSONTest do
            }
   end
 
+  test "a fingerprint or a note that is not UTF-8 is rendered with inspect too" do
+    f = finding("lib/n.ex", fingerprint: <<158, 1>>)
+    o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+    d = decode(%Report{root: "/p", mode: :local, outcomes: [o], notes: [<<255>>]})
+
+    assert d["notes"] == ["<<255>>"]
+    assert [%{"findings" => [%{"fingerprint" => "<<158, 1>>"}]}] = d["rules"]
+  end
+
+  test "keys whose names collide are all kept" do
+    data = %{1 => "int", "1" => "str", :a => 1, "a" => 2, ":a" => 3}
+    f = finding("lib/n.ex", data: data)
+    o = %Outcome{rule: :r, policy: :signal, tier: :advisory, status: :pass, findings: [f]}
+    [rule] = decode(%Report{root: "/p", mode: :local, outcomes: [o]})["rules"]
+
+    assert hd(rule["findings"])["data"] ==
+             %{"1" => "str", ":1" => "int", "a" => 2, ":a" => 3, "::a" => 1}
+  end
+
   property "any JSON value in a finding's data survives a JSON parser" do
     scalar =
       one_of([string(:utf8), string(0..127), integer(), float(), boolean(), constant(nil)])

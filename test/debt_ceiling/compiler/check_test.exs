@@ -150,6 +150,121 @@ defmodule DebtCeiling.Compiler.CheckTest do
     assert result.failed == 0
   end
 
+  describe "a moved call, when another app of the umbrella has a file without a complete record" do
+    setup %{tmp_dir: root, app: app, config: config} do
+      for file <- ~w(apps/one/mix.exs apps/one/lib/a.ex apps/two/mix.exs apps/two/lib/b.ex) do
+        File.mkdir_p!(Path.join(root, Path.dirname(file)))
+        File.write!(Path.join(root, file), "")
+      end
+
+      one = %{
+        app
+        | dir: Path.join(root, "apps/one"),
+          source_paths: ["apps/one/lib"],
+          manifest: Path.join(root, "one.manifest")
+      }
+
+      rows = %{
+        [".debt_ceiling.exs", "(tag)", "Old"] => 1,
+        ["apps/one/lib/gone.ex", "A.x/0", "Old"] => 2
+      }
+
+      :ok = Baseline.write(root, %Baseline{rule: :debt_calls, rows: rows})
+      empty = %{sha256: Calls.hash(""), compiled_at: 7}
+      :ok = Calls.write(app.calls_dir, record(app, Map.put(empty, :file, "apps/one/lib/a.ex")))
+      other = Map.merge(empty, %{file: "apps/two/lib/b.ex", calls: []})
+      %{one: one, config: %{config | paths: ["apps"]}, other: other}
+    end
+
+    defp verdict(one, config, manifest \\ %Manifest{}) do
+      result = run(one, config, manifest)
+      assert [text] = texts(result)
+      {text |> String.split("\n  ") |> List.last(), map_size(result.undecided)}
+    end
+
+    test "is undecided without a record", %{one: one, config: config} do
+      assert verdict(one, config) ==
+               {"Whether this raises its ceiling of 3 is not decided until apps/two/lib/b.ex compiles. If it stays " <>
+                  "undecided, add the :debt_ceiling compiler and the tracer to that app.", 1}
+    end
+
+    test "holds with an incomplete record only if that app was checked with it", %{
+      one: one,
+      config: config,
+      other: other
+    } do
+      :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :complete, false)))
+      assert {"Whether this raises" <> _, 1} = verdict(one, config)
+
+      two = Path.join(one.root, "two.manifest")
+      seen = &%Manifest{files: %{"apps/two/lib/b.ex" => %{compiled_at: &1, private_tags: []}}}
+      :ok = Manifest.write(two, seen.(6))
+      assert {"Whether this raises" <> _, 1} = verdict(one, config)
+
+      :ok = Manifest.write(two, seen.(7))
+      assert {"Its ceiling of 3 holds" <> _, 0} = verdict(one, config)
+    end
+
+    test "is not known with a record that lost calls, and is left to a later app too", %{
+      one: one,
+      config: config,
+      other: other
+    } do
+      :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :errors, ["boom"])))
+      assert {"Whether its ceiling of 3 holds is not known" <> _, 1} = verdict(one, config)
+    end
+
+    test "is decided by a later app, once, in the same run of Mix only", %{
+      one: one,
+      config: config,
+      other: other
+    } do
+      rows = %{
+        [".debt_ceiling.exs", "(tag)", "Old"] => 1,
+        ["apps/two/lib/b.ex", "A.x/0", "Old"] => 1
+      }
+
+      :ok = Baseline.write(one.root, %Baseline{rule: :debt_calls, rows: rows})
+      config = %{config | warnings: :compiler}
+
+      two = %{
+        one
+        | dir: Path.join(one.root, "apps/two"),
+          source_paths: ["apps/two/lib"],
+          manifest: Path.join(one.root, "two.manifest")
+      }
+
+      :ok = Calls.write(one.calls_dir, record(one, other))
+      tag = %DebtCeiling.Tags.Tag{target: Old, reason: "r"}
+      undecided = %{["apps/one/lib/a.ex", "A.run/0", "Old"] => {true, tag}}
+      left = fn -> Manifest.read(one.manifest).undecided end
+
+      :ok = Manifest.write(one.manifest, %Manifest{undecided: undecided})
+      result = Check.run(two, config, %Manifest{}, false)
+
+      assert ["debt: A.run/0 now calls Old (r).\n  This raises its ceiling 2 -> 3."] =
+               texts(result)
+
+      # Warnings are errors for the app of the call, which is what counts.
+      assert result.failed == 2
+      assert left.() == %{}
+      assert texts(Check.run(two, config, %Manifest{}, false)) == []
+
+      :ok =
+        Manifest.write(one.manifest, %Manifest{
+          undecided: Map.new(undecided, &{elem(&1, 0), {false, tag}})
+        })
+
+      assert %{failed: 0, messages: [_]} = Check.run(two, config, %Manifest{}, true)
+
+      earlier = %Manifest{undecided: undecided, vm: 1}
+      term = {:debt_ceiling_manifest, Calls.version(), earlier}
+      File.write!(one.manifest, :erlang.term_to_binary(term))
+      assert %{failed: 0, messages: []} = Check.run(two, config, %Manifest{}, true)
+      assert left.() == undecided
+    end
+  end
+
   test "a record of another package version is reported", %{app: app, config: config} do
     :ok = Calls.write(app.calls_dir, record(app, version: "0.0.0-other"))
     assert ["debt: the calls in 1 file are not counted" <> _ | _] = texts(run(app, config))

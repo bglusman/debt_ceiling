@@ -84,7 +84,10 @@ defmodule DebtCeiling.Join do
     end
   end
 
-  defp at_every_arity(tags) do
+  @doc false
+  # The tags by what they match (`tags/2`).
+  @spec at_every_arity([Tag.t()]) :: tags()
+  def at_every_arity(tags) do
     for tag <- tags, target <- accepted(tag), into: %{}, do: {target, tag}
   end
 

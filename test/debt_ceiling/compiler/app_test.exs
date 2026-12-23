@@ -63,6 +63,7 @@ defmodule DebtCeiling.Compiler.AppTest do
 
     app = app(root, ["apps/a/lib"])
     assert App.siblings(app) == ["ab"]
+    assert App.undeclared(app) == ["ab"]
 
     manifest = Path.join(root, "manifests/a.manifest")
     File.mkdir_p!(Path.dirname(manifest))
@@ -75,6 +76,31 @@ defmodule DebtCeiling.Compiler.AppTest do
              [Path.join(root, "manifests/ab.manifest")]
 
     assert App.siblings(%{app | dir: root}) == []
+  end
+
+  test "uncompiled/3 waits for the app a file is in, or for all when it is in none", %{
+    tmp_dir: root
+  } do
+    for name <- ["a", "ab", "b"], do: write_mix_exs(root, name)
+    app = app(root, ["apps/a/lib"])
+    own = "apps/a/support/s.ex"
+    ab = "apps/ab/test/t.ex"
+    root_file = "shared/x.ex"
+    files = [own, ab, "apps/ab/lib/other.ex", root_file]
+
+    assert App.uncompiled(app, files, %{}) == [own]
+    assert App.uncompiled(app, files, %{"ab" => ["apps/ab/lib"]}) == [own, ab]
+    checked = %{"ab" => ["apps/ab/lib"], "b" => []}
+    assert App.uncompiled(app, files, checked) == [own, ab, root_file]
+    assert App.uncompiled(app, files, %{checked | "b" => ["shared"]}) == [own, ab]
+
+    # One app, at the root.
+    assert App.uncompiled(%{app | dir: root}, ["test/x.ex"], %{}) == ["test/x.ex"]
+  end
+
+  defp write_mix_exs(root, name) do
+    File.mkdir_p!(Path.join([root, "apps", name]))
+    File.write!(Path.join([root, "apps", name, "mix.exs"]), "")
   end
 
   test "current/0 is the Mix project, with its files under _build", %{} do
