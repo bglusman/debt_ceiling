@@ -795,7 +795,9 @@ defmodule Mix.Tasks.Compile.DebtCeilingUmbrellaTest do
     write(dir, undeclared(String.replace(vault, " ++ [:debt_ceiling]", "")))
 
     for from <- [dir, dir, Path.join(dir, "apps/attic")] do
-      assert {0, [@missing | _], _} = compile(from, ["--warnings-as-errors"])
+      # Which of attic and front Mix compiles first depends on the Elixir version.
+      assert {0, lines, _} = compile(from, ["--warnings-as-errors"])
+      assert Enum.count(lines, &(&1 == @missing)) == 1
     end
   end
 
