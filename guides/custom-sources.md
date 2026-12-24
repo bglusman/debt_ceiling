@@ -33,22 +33,30 @@ if Code.ensure_loaded?(DebtCeiling.Source) do
     def findings(ctx, opts) do
       max = Keyword.get(opts, :max, 98)
 
-      {:ok,
-       for file <- ctx.files,
-           {line, number} <- numbered_lines(ctx, file),
-           String.length(line) > max do
-         DebtCeiling.Finding.new(
-           rule: ctx.rule.name,
-           kind: :long_line,
-           file: file,
-           line: number,
-           message: "line longer than #{max}"
-         )
-       end}
+      with {:ok, texts} <- read_files(ctx) do
+        {:ok,
+         for {file, text} <- texts,
+             {line, number} <- text |> String.split("\n") |> Enum.with_index(1),
+             String.length(line) > max do
+           DebtCeiling.Finding.new(
+             rule: ctx.rule.name,
+             kind: :long_line,
+             file: file,
+             line: number,
+             message: "line longer than #{max}"
+           )
+         end}
+      end
     end
 
-    defp numbered_lines(ctx, file) do
-      ctx.root |> Path.join(file) |> File.stream!() |> Stream.with_index(1)
+    # A file that cannot be read fails the rule: it must never count as no debt.
+    defp read_files(ctx) do
+      Enum.reduce_while(ctx.files, {:ok, []}, fn file, {:ok, texts} ->
+        case DebtCeiling.Context.read_file(ctx, file) do
+          {:ok, text} -> {:cont, {:ok, texts ++ [{file, text}]}}
+          {:error, _message} = error -> {:halt, error}
+        end
+      end)
     end
   end
 end
@@ -60,7 +68,11 @@ Why it is written this way:
   production, `@behaviour DebtCeiling.Source` would warn that the behaviour does not exist, and
   `mix compile --warnings-as-errors` would fail. With the guard, `MIX_ENV=prod mix compile
   --warnings-as-errors` passes and the module is simply not there.
-- `ctx.files` are relative to `ctx.root`, with `/` separators, so join them to read a file.
+- `ctx.files` are relative to `ctx.root`, with `/` separators. `DebtCeiling.Context.read_file/2` reads one
+  (see "Allowed files, exempt lines and reading files" below): a file that cannot be read, or is not valid
+  UTF-8, comes back as `{:error, message}`, which `findings/2` returns as it is, so that the rule fails and
+  the file does not count as no debt. `File.stream!/1` raises on such a file, which fails the rule too, but
+  with a less direct message, and each rule of a run would read the file again.
 - `rule: ctx.rule.name` is the name the rule has in `.debt_ceiling.exs`.
 - `kind:` is an atom that says what kind of finding this is (`:long_line`). The JSON report shows it.
 - The source needs no policy of its own here: `default_policy/0` says `:ceiling`, so a rule that names no
@@ -163,18 +175,28 @@ if Code.ensure_loaded?(DebtCeiling.Source) do
     def findings(ctx, opts) do
       max = Keyword.get(opts, :max, 600)
 
-      {:ok,
-       for file <- ctx.files,
-           lines = ctx.root |> Path.join(file) |> File.stream!() |> Enum.count(),
-           lines > max do
-         DebtCeiling.Finding.new(
-           rule: ctx.rule.name,
-           kind: :lines_over_limit,
-           file: file,
-           message: "#{lines - max} lines over #{max}",
-           count: lines - max
-         )
-       end}
+      Enum.reduce_while(ctx.files, {:ok, []}, fn file, {:ok, found} ->
+        case DebtCeiling.Context.read_file(ctx, file) do
+          {:ok, text} -> {:cont, {:ok, found ++ over(ctx, file, text, max)}}
+          {:error, _message} = error -> {:halt, error}
+        end
+      end)
+    end
+
+    defp over(ctx, file, text, max) do
+      lines = text |> String.trim_trailing("\n") |> String.split("\n") |> length()
+
+      if lines > max,
+        do: [
+          DebtCeiling.Finding.new(
+            rule: ctx.rule.name,
+            kind: :lines_over_limit,
+            file: file,
+            message: "#{lines - max} lines over #{max}",
+            count: lines - max
+          )
+        ],
+        else: []
     end
   end
 end
@@ -211,19 +233,25 @@ if Code.ensure_loaded?(DebtCeiling.Source) do
     def findings(ctx, opts) do
       max = Keyword.get(opts, :max_lines, 300)
 
-      {:ok,
-       for {file, lines} <- Enum.map(ctx.files, &{&1, line_count(ctx, &1)}) do
-         DebtCeiling.Finding.new(
-           rule: ctx.rule.name,
-           kind: :big_file,
-           file: file,
-           message: "#{lines} lines",
-           violation: lines > max
-         )
-       end}
+      Enum.reduce_while(ctx.files, {:ok, []}, fn file, {:ok, found} ->
+        case DebtCeiling.Context.read_file(ctx, file) do
+          {:ok, text} -> {:cont, {:ok, found ++ [finding(ctx, file, text, max)]}}
+          {:error, _message} = error -> {:halt, error}
+        end
+      end)
     end
 
-    defp line_count(ctx, file), do: ctx.root |> Path.join(file) |> File.stream!() |> Enum.count()
+    defp finding(ctx, file, text, max) do
+      lines = text |> String.trim_trailing("\n") |> String.split("\n") |> length()
+
+      DebtCeiling.Finding.new(
+        rule: ctx.rule.name,
+        kind: :big_file,
+        file: file,
+        message: "#{lines} lines",
+        violation: lines > max
+      )
+    end
   end
 end
 ```
@@ -258,7 +286,8 @@ bin/debt_ceiling/lib/long_lines.ex
 defmodule DebtTools.MixProject do
   use Mix.Project
 
-  # Mix resolves these paths from the directory it runs in, the repository root, not from this file.
+  # Mix resolves these paths, and a `path:` dependency's, from the directory it runs in, the repository
+  # root, not from this file.
   @dir "bin/debt_ceiling"
 
   def project do
@@ -296,6 +325,9 @@ What this does, tried on a fresh project:
   `bin/debt_ceiling/mix.lock` if it has one.
 - **`--base` works.** The base side's baselines are read from git, and a ledger rule's base checkout is
   made under `_build/debt_ceiling/` at the repository root (a `.gitignore` with `/_build/` covers it).
+- **A `path:` dependency is resolved from the repository root as well**, like `@dir`: for a checkout of the
+  package next to the repository, `deps: [{:debt_ceiling, path: "../debt_ceiling"}]` is a path from the
+  repository root, not from `bin/debt_ceiling/`.
 - **The installer is not needed.** `mix igniter.install debt_ceiling` edits the app's `mix.exs` and sets up
   the compiler and tracer for debt tags; the sidecar has neither. It also does not need the app's
   dependencies: the app is never compiled.

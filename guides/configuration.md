@@ -203,11 +203,13 @@ Options:
 A call that goes round the rule is counted: `apply(MyApp.Config, :get, [key])` (also `Kernel.apply/3`,
 `:erlang.apply/3` and `x |> apply(:get, [key])`), `Function.capture(MyApp.Config, :get, 1)` and
 `defdelegate get(key), to: MyApp.Config` (`as: :fetch` for another name) are calls of
-`MyApp.Config.get/1`. "Literal" is what it is for [debt tags](debt-tags.md) (its apply/3 section):
-the module and the function are atoms after expansion (an alias, `__MODULE__`, an atom), and the
-arguments a list of known length, whose elements may be anything, or the arity an integer. A module or
-function in a variable, `apply(mod, :f, args)` and `apply(Mod, :f, [a | rest])` cannot be seen. Unlike
-debt tags, a pattern rule counts them in module-body code too. A `defdelegate` is counted as a call from
+`MyApp.Config.get/1`. The module and the function must be written as an alias, `__MODULE__` or an atom, and
+the arguments as a list of known length, whose elements may be anything, or the arity an integer. A module
+or function in a variable, a module attribute (`apply(@mod, :f, args)`) or an `unquote`, and `apply(Mod, :f,
+[a | rest])`, cannot be seen by a pattern rule, which reads the source before it is expanded.
+[Debt tags](debt-tags.md) (its apply/3 section) read the expanded code, so they do count an attribute
+or an `unquote` that expands to an atom. Unlike debt tags, a pattern rule counts these calls in module-body
+code too. A `defdelegate` is counted as a call from
 the function it defines; with a default argument it counts at each arity.
 
 Calls and structs inside typespecs do not count. An unqualified call counts when its module is imported

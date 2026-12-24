@@ -45,6 +45,8 @@ alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so
   2.3 GB (1.9 GB without sharing, which read the files one at a time; the files are now read by eight
   processes at once).
 - A `message:` with several lines is printed as those lines.
+- The docs now say which Elixir versions do not tell the tracer of an `apply/3` that a macro writes: 1.18.0 to
+  1.18.3, not all of 1.18 (found by running the fixture on each release; 1.18.4 and later report it).
 - `exempt_marker:` means the same for every source, in one module: a marker in a comment after code exempts
   that line, in a comment alone on its line the next one too. The regex source used to exempt the line after
   any line with the marker and no match, and a custom source the line after one whose marker had no letter or
@@ -60,6 +62,13 @@ alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so
 - The notes of an uncommitted fall or rise name the rows that changed.
 - A module compiled with `debug_info: false` that calls `apply/3` or `Function.capture/3` fails a debt tag
   rule, as those calls cannot be read.
+- The message for modules compiled with `debug_info: false` names each of them (up to ten), not the first only,
+  so that a project mends them in one compile.
+- The guides say that debt tags read the expanded code and a pattern rule the source: `apply(@mod, :f, args)` and
+  an `unquote` count for tags and not for a pattern rule. The custom source examples read files with
+  `DebtCeiling.Context.read_file/2`, not `File.stream!/1`, and the sidecar guide says that a `path:`
+  dependency is resolved from the repository root.
+- CI uses `actions/cache@v6` (v4 runs on a Node that GitHub is retiring).
 
 ## 0.1.0-alpha.1 (2026-12-23)
 
