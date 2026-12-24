@@ -38,6 +38,10 @@ alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so
 - The rules of a run share the files they list, read and parse. 25 rules over 1,200 files took 6.7 s instead
   of 23 s, and up to about 120 MB more memory.
 - A `message:` with several lines is printed as those lines.
+- The output cannot hold a command for a CI. What came from a scanned file, a file name, a key, a tag or git
+  was already on one line; now a `::` at the start of a line (after any white space) is printed as `\::`, `##[`
+  as `#\#[`, and C1 controls, U+2028/2029 and bidi embeddings, overrides and isolates as escapes. The
+  compiler's lines and the tasks' errors are escaped too, which left an ESC of a tag's reason raw before.
 - The notes of an uncommitted fall or rise name the rows that changed.
 - A module compiled with `debug_info: false` that calls `apply/3` or `Function.capture/3` fails a debt tag
   rule, as those calls cannot be read.

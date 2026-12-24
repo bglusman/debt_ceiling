@@ -475,6 +475,69 @@ defmodule DebtCeiling.Format.TerminalTest do
     refute out =~ "\na\nb"
   end
 
+  describe "no text of a scanned file is a command for a CI" do
+    @hostile [
+      "::error title=forged::boom.md",
+      "  ::warning::x",
+      "lib/a ##[error]forged",
+      "lib/ctl\u0085\u2028\u2029\u202E\u2066.ex"
+    ]
+
+    # What GitHub's runner would take: a line that starts with `::` once its start is trimmed, or has
+    # `##[` anywhere; and what moves or hides text in a terminal.
+    defp commands?(out) do
+      Enum.any?(String.split(out, "\n"), &(String.trim_leading(&1) =~ ~r/^::|##\[/)) or
+        out =~ ~r/[\x{80}-\x{9f}\x{2028}\x{2029}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u
+    end
+
+    test "in file names, keys, groups, findings, notes and errors" do
+      for bad <- @hostile do
+        o = %Outcome{
+          rule: :debt,
+          policy: :ceiling,
+          tier: :hard,
+          status: :fail,
+          total: 5,
+          baseline_total: 3,
+          violation: true,
+          error: bad,
+          notes: [bad],
+          rose: [{[bad], 1, 3}, {["lib/a.ex", "x"], 1, 3}],
+          groups: [%{group: bad, status: :rose, total: 2, baseline_total: 1, base_total: 1}],
+          findings: [
+            finding(:debt, "lib/a.ex", bad,
+              key: ["lib/a.ex", "x"],
+              data: %{at: %{file: bad, line: 2}}
+            )
+          ],
+          new: [finding(:debt, bad, bad)]
+        }
+
+        out =
+          text(%{report() | outcomes: [o], notes: [bad], lifecycle: %{new_rules: [:"#{bad}"]}})
+
+        refute commands?(out), "printed as it is: #{inspect(bad)}\n#{out}"
+      end
+    end
+
+    test "in an author's message, too" do
+      message = "::error::mine\n##[error]mine\n  ::x"
+
+      o = %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        total: 5,
+        violation: true
+      }
+
+      out = text(%{report() | outcomes: [o], rules: %{debt: rule(:debt, :ceiling, message)}})
+      refute commands?(out)
+      assert out =~ "\\::error::mine"
+    end
+  end
+
   test "a finding whose message is the rule's own leaves it to the rule's line" do
     render = fn violation ->
       o = %Outcome{

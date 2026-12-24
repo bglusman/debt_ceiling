@@ -26,6 +26,12 @@ defmodule DebtCeiling.Compiler.Message do
         }
 
   @doc false
+  # The text as it is printed and shown by an editor: a tag's reason, a file name or the like may hold
+  # an escape or a line a CI reads as a command, so each line is escaped like the report's.
+  @spec printable(t()) :: String.t()
+  def printable(%__MODULE__{text: text}), do: DebtCeiling.Words.escape_lines(text)
+
+  @doc false
   # A diagnostic for each place. Mix does not print a custom compiler's diagnostics, nor fail a build
   # for a warning or an error among them.
   @spec diagnostics(t(), Path.t()) :: [Diagnostic.t()]
@@ -34,7 +40,7 @@ defmodule DebtCeiling.Compiler.Message do
       %Diagnostic{
         compiler_name: "debt_ceiling",
         file: Path.expand(file, root),
-        message: message.text,
+        message: printable(message),
         position: line,
         severity: message.severity
       }

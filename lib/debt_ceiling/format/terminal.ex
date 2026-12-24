@@ -179,7 +179,7 @@ defmodule DebtCeiling.Format.Terminal do
   end
 
   defp rose({key, old, new}, findings),
-    do: "  #{oneline(Enum.join(key, " "))}: #{old} -> #{new}#{lines(key, findings)}"
+    do: "  " <> oneline("#{Enum.join(key, " ")}: #{old} -> #{new}#{lines(key, findings)}")
 
   @max_lines 10
 

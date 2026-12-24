@@ -159,6 +159,25 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     end
   end
 
+  test "printable/1 escapes what a tag's text can hold, line by line" do
+    tag = tag(reason: "v1\e[31mred ##[error]x\u202E", instead: "::error::y")
+    message = Messages.new_call(new(tag), @rule, false)
+
+    printed = Message.printable(message)
+    refute printed =~ "\e"
+    refute printed =~ "##["
+    refute printed =~ "\u202E"
+    assert printed =~ "v1\\x1B[31mred #\\#[error]x\\u{202E}"
+    # Each of the message's own lines is kept.
+    assert length(String.split(printed, "\n")) == length(String.split(message.text, "\n"))
+
+    assert [diagnostic] = Message.diagnostics(message, "/project")
+    assert diagnostic.message == printed
+
+    lines = Message.printable(%Message{text: "debt: a\n::error::b\n  ::c"})
+    assert lines == "debt: a\n\\::error::b\n  \\::c"
+  end
+
   test "unset/4: a tag without a ceiling says how to set one" do
     tag = tag(until: nil)
 
