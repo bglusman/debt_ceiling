@@ -1,27 +1,42 @@
 # Changelog
 
-## 0.1.0-alpha.2 (unreleased)
+## 0.1.0-alpha.2 (2026-12-24)
 
 ### Upgrading from alpha.1
 
-Run `mix debt_ceiling.update` once, read the diff of `.debt_ceiling/` and commit it. Counts can move:
+Upgrade in a pull request that changes nothing else: the version, then `mix debt_ceiling.update`, and commit
+`.debt_ceiling/`. An alpha.1 file is no crash, but `--check` fails it as an uncommitted fall until it is
+written again, and a call added in the same pull request would be hidden by what the file holds too much.
+Counts can move:
 
-- A debt tag no longer counts as one of its own calls, so each tagged function's total falls by one. An
-  alpha.1 file is read as if it already had, so a new call in the same pull request still shows as a rise.
+- A debt tag no longer counts as one of its own calls, so each tagged function's total falls by one.
 - `{:call, Module, :fun}` also counts `apply(Module, :fun, [a, b])`, `Function.capture(Module, :fun, 2)` and
   `defdelegate fun(a, b), to: Module`. Debt tags count such an `apply/3` and `Function.capture/3` too.
 - `__MODULE__` in a `{:match, quote(...)}` pattern matched anything. It now matches the enclosing module only.
 - Maps in a match pattern match as in Elixir: `%{}` is any map, not only an empty one.
 
+A hard rule whose count rose this way fails `--check --base`, though nothing was added: the package counts
+more. In that same pull request give each such rule `allow_rise: [to: <its new total>, reason: "alpha.2
+counts more"]`; the run then says `REVIEW` and passes. Remove the line in the next pull request. As the
+allowance would excuse a real rise made in the same pull request too, nothing else may change in it. A debt
+tag rule is judged per tagged function: the rises of the functions that rose must add up to at most `to`
+minus the base total, whatever falls elsewhere, and the failing note names that sum, so set `to` to the base
+total plus it.
+
 `--check` is stricter: the committed file must be the count. It fails for a `tier: :reviewed` rule that rose
 over the committed file (`uncommitted_rise`), and for rows that changed at the same total (`stale_baseline`).
 
 alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so upgrade everyone together.
+Compile records and caches of an older build are not read: the next compile or run counts the files again.
 
 ### Added
 
 - `allow_rise: [to: 24, reason: "..."]` on a hard ceiling rule: against the base branch, a rise up to `to` is
-  a `REVIEW` instead of a `FAIL`, so an agreed rise no longer needs a looser tier. `--base` shows who added it.
+  a `REVIEW` instead of a `FAIL`, so an agreed rise no longer needs a looser tier. `--base` shows who added it,
+  and lists every rule whose allowance still has room, with what is left, on every run: the room stays open
+  to every pull request until the line is deleted. For a rule with groups only a rise of the total is
+  covered, never a call moved from one group to another, and the groups' rises together must fit in `to`
+  minus the base total.
 - `pattern:` takes a list of patterns, and `except:` leaves out what a pattern matches and everything inside
   it: `except: {:match, quote(do: Application.get_env(_, __MODULE__))}`.
 - `...` as the last argument of a match pattern stands for the rest of the arguments.
@@ -30,7 +45,8 @@ alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so
   them. `DebtCeiling.Context.read_file/2` and `parse_file/3` read and parse a file, with errors that name it.
 - The custom sources guide says how to keep sources in a small Mix project of their own, so that a run does
   not compile the app.
-- JSON: `count` on findings, `allow_rise` on rules, `raised_allowances` under `lifecycle`, and the two new
+- JSON: `count` on findings, `allow_rise` on rules (`applied` is true only when the allowance is why a rise
+  did not fail; `left` is the room under `to`), `raised_allowances` under `lifecycle`, and the two new
   `reasons`.
 
 ### Changed
@@ -38,7 +54,11 @@ alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so
 - The rules of a run share the files they list, read and parse. 25 rules over 1,200 files took 6.7 s instead
   of 23 s, and up to about 120 MB more memory.
 - A `message:` with several lines is printed as those lines.
-- The notes of an uncommitted fall or rise name the rows that changed.
+- The notes of an uncommitted fall or rise name the rows that fell or rose, once each. Their advice works
+  where it is printed: a rule that rose against the base is fixed with `mix debt_ceiling.update`, as a plain
+  run writes nothing for it.
+- `mix help debt_ceiling`, `debt_ceiling.update`, `debt_ceiling.report` and `debt_ceiling.explain` say what
+  the tasks do now.
 - A module compiled with `debug_info: false` that calls `apply/3` or `Function.capture/3` fails a debt tag
   rule, as those calls cannot be read.
 
