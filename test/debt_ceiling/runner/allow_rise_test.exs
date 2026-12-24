@@ -90,6 +90,14 @@ defmodule DebtCeiling.Runner.AllowRiseTest do
     report = check(repo)
     assert %Outcome{status: :fail, reasons: reasons} = outcome(report, :debt)
     assert :uncommitted_fall in reasons and :rise in reasons
+    # The allowance is not why the run passes, as it does not: `applied` is for when it is.
+    assert outcome(report, :debt).allow_rise.applied == false
+
+    # A plain run writes nothing for a rise against the base, so the note names the task that does.
+    assert Enum.any?(
+             outcome(report, :debt).notes,
+             &(&1 =~ "run mix debt_ceiling.update and commit")
+           )
 
     File.rm!(Path.join(repo, ".debt_ceiling/debt.txt"))
     GitRepo.commit(repo, "no baseline")
@@ -99,6 +107,57 @@ defmodule DebtCeiling.Runner.AllowRiseTest do
     stub(repo, %{debt: {:error, "boom"}})
     GitRepo.commit(repo, "broken")
     assert %Outcome{status: :fail, error: "boom"} = outcome(check(repo), :debt)
+  end
+
+  test "a run with a base says what an allowance leaves, rise or no rise", %{repo: repo} do
+    branch(repo, 2, allow_rise: @allow)
+
+    # Nothing rose: the room is still open to every pull request.
+    report = check(repo)
+
+    assert %Outcome{status: :pass, allow_rise: %{applied: false, left: 2}} =
+             outcome(report, :debt)
+
+    assert [note] = outcome(report, :debt).notes
+    assert note =~ "room for 2 more (base 2, up to 4), open to every pull request"
+    assert note =~ "tenant migration, paid back in January"
+
+    # Without a base, the run has nothing to compare with and says nothing of it.
+    assert outcome(run!(repo, mode: :check), :debt).notes == []
+  end
+
+  # A call moved from one group to another is not a rise of the total, which is what `to:` is for.
+  test "a call moved between groups is not excused by an allowance", %{repo: repo} do
+    keyed = fn counts ->
+      for {{file, group}, n} <- counts, _ <- 1..n//1, do: [file: file, key: [file, group]]
+    end
+
+    write = fn counts ->
+      GitRepo.write(repo, "stub_findings.exs", inspect(%{debt: keyed.(counts)}, limit: :infinity))
+
+      rows = Map.new(counts, fn {{file, group}, n} -> {[file, group], n} end)
+
+      GitRepo.write(
+        repo,
+        ".debt_ceiling/debt.txt",
+        DebtCeiling.Baseline.format(%DebtCeiling.Baseline{rule: :debt, rows: rows})
+      )
+    end
+
+    config(repo, debt: [group_by: 1])
+    write.(%{{"lib/a.ex", "A"} => 2, {"lib/a.ex", "B"} => 1})
+    GitRepo.commit(repo, "main")
+    GitRepo.branch(repo, "feature")
+
+    config(repo, debt: [group_by: 1, allow_rise: [to: 4, reason: "headroom"]])
+    write.(%{{"lib/a.ex", "A"} => 0, {"lib/a.ex", "B"} => 3})
+    GitRepo.commit(repo, "move")
+
+    report = check(repo)
+    assert %Outcome{status: :fail, total: 3, base_total: 3} = outcome(report, :debt)
+    assert outcome(report, :debt).allow_rise.applied == false
+    assert Report.exit_status(report) == 1
+    assert Enum.any?(outcome(report, :debt).notes, &(&1 =~ "the total did not rise"))
   end
 
   # Adding it is in the first test: `main` has none there.

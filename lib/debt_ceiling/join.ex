@@ -211,29 +211,12 @@ defmodule DebtCeiling.Join do
   def caller_name({module, fun, arity}), do: Exception.format_mfa(module, fun, arity)
 
   @doc false
-  # Each callee's committed total: its calls, and 0 for a tag's own row, whatever that says. A callee
-  # without a row has no ceiling yet; one with only its tag's row has the ceiling 0.
+  # Each callee's committed total: the sum of its rows, a tag's own row (0) included. A callee without a
+  # row has no ceiling yet; one with only its tag's row has the ceiling 0.
   @spec ceilings(Baseline.t()) :: %{String.t() => non_neg_integer()}
-  def ceilings(%Baseline{} = baseline) do
-    %Baseline{rows: rows} = zero_tags(baseline)
-
+  def ceilings(%Baseline{rows: rows}) do
     for {[_file, _caller, callee], count} <- rows, reduce: %{} do
       totals -> Map.update(totals, callee, count, &(&1 + count))
     end
   end
-
-  @doc false
-  # The baseline with the count of each tag's own row set to 0. A baseline written by alpha.1 has 1
-  # there, which would hide the first new call of the tag in a total that is one too high.
-  @spec zero_tags(Baseline.t()) :: Baseline.t()
-  def zero_tags(%Baseline{rows: rows} = baseline) do
-    zeroed = Map.new(rows, fn {key, count} -> {key, if(tag_key?(key), do: 0, else: count)} end)
-    %{baseline | rows: zeroed}
-  end
-
-  @doc false
-  # Whether a baseline has a tag row that is not 0: one that alpha.1 wrote.
-  @spec old_tag_rows?(Baseline.t()) :: boolean()
-  def old_tag_rows?(%Baseline{rows: rows}),
-    do: Enum.any?(rows, fn {key, count} -> tag_key?(key) and count != 0 end)
 end

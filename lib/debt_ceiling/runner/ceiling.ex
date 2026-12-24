@@ -3,11 +3,10 @@ defmodule DebtCeiling.Runner.Ceiling do
   # A ceiling rule's run: reads the committed baseline, judges the counts in the run's mode (see
   # `DebtCeiling.Runner`) and writes the baseline where the mode allows.
 
-  alias DebtCeiling.{Baseline, Finding, Join, Outcome, Rule, Words}
+  alias DebtCeiling.{Baseline, Finding, Outcome, Rule, Words}
   alias DebtCeiling.Policy.Ceiling, as: CeilingPolicy
   alias DebtCeiling.Policy.Tier
   alias DebtCeiling.Runner.Base
-  alias DebtCeiling.Sources.DebtTags
 
   @doc false
   # Judges a ceiling rule in `mode` and writes its baseline where the mode allows. `findings` is the
@@ -27,7 +26,7 @@ defmodule DebtCeiling.Runner.Ceiling do
     {base_total, base_error} =
       case base_total do
         {:error, message} -> {nil, message}
-        total -> {as_judged(rule, total), nil}
+        total -> {total, nil}
       end
 
     {outcome, written} =
@@ -63,12 +62,6 @@ defmodule DebtCeiling.Runner.Ceiling do
     {base_failed(outcome, rule, base_error), written}
   end
 
-  # What a baseline is judged as. A debt tag's own row counts 0 whatever the file says: a file of alpha.1
-  # has 1 there, and a total that is one too high would hide the first new call of the tag. The file
-  # itself is compared as it is, so that a run writes it again, and `--check` calls it a fall.
-  defp as_judged(%Rule{source: DebtTags}, %Baseline{} = baseline), do: Join.zero_tags(baseline)
-  defp as_judged(_rule, baseline), do: baseline
-
   # A finding key without the `group_by:` column fails the rule like a failing source.
   defp check_keys(rule, {:ok, findings}) do
     with :ok <- CeilingPolicy.check_keys(rule, findings), do: {:ok, findings}
@@ -98,7 +91,7 @@ defmodule DebtCeiling.Runner.Ceiling do
   # or, with a base, against the base side) or an error (a base baseline git cannot read, like a
   # failing source, which never reaches here), so a missing file is not seeded above a base total.
   defp local(rule, findings, committed, base_total, base_error, root) do
-    outcome = CeilingPolicy.evaluate(rule, findings, as_judged(rule, committed), base_total)
+    outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
     counted = Baseline.from_findings(rule.name, findings)
 
     case committed do
@@ -130,7 +123,7 @@ defmodule DebtCeiling.Runner.Ceiling do
   # uncommitted fall, an uncommitted rise of a reviewed rule, rows that differ from the counts at the
   # same total, or no committed baseline (which would let the next branch seed a higher one).
   defp check(rule, findings, committed, base_total) do
-    outcome = CeilingPolicy.evaluate(rule, findings, as_judged(rule, committed), base_total)
+    outcome = CeilingPolicy.evaluate(rule, findings, committed, base_total)
 
     # Counts a local run could not write fail here too, so they cannot pass CI and then break every
     # later local run.
@@ -162,7 +155,7 @@ defmodule DebtCeiling.Runner.Ceiling do
         # "no baseline yet" is the local-mode note; here the failure note says it.
         outcome
         |> Map.update!(:notes, &List.delete(&1, CeilingPolicy.no_baseline_yet()))
-        |> check_failure(:no_baseline, no_baseline_message(rule.name))
+        |> check_failure(:no_baseline, no_baseline_message(rule.name, fix(outcome)))
     end
   end
 
@@ -176,7 +169,7 @@ defmodule DebtCeiling.Runner.Ceiling do
       fall_problems(rule, outcome, old, counted) ++ rise_problems(rule, outcome, old, counted)
 
     if problems == [] and not rose?(outcome) and old.rows != counted.rows,
-      do: [{:stale_baseline, stale_message(rule.name, old, counted)}],
+      do: [{:stale_baseline, stale_message(rule.name, old, counted, fix(outcome))}],
       else: problems
   end
 
@@ -187,28 +180,26 @@ defmodule DebtCeiling.Runner.Ceiling do
     case Keyword.get(rule.opts, :group_by) do
       nil ->
         if Baseline.total(old) > outcome.total,
-          do: [{:uncommitted_fall, fall_message(rule.name, old, counted)}],
+          do: [{:uncommitted_fall, fall_message(rule.name, old, counted, fix(outcome))}],
           else: []
 
       column ->
+        # Only the short rows are this note's: the groups say what happened in them.
         short =
           if CeilingPolicy.short_rows?(old, column),
-            do: [{:uncommitted_fall, fall_message(rule.name, old, counted)}],
-            else: []
-
-        # A tag's own row of alpha.1 says 1: the file is to be written again.
-        old_tags =
-          if rule.source == DebtTags and Join.old_tag_rows?(old),
-            do: [{:uncommitted_fall, fall_message(rule.name, old, counted)}],
+            do: [
+              {:uncommitted_fall,
+               fall_message(rule.name, old, counted, fix(outcome), &(length(&1) <= column))}
+            ],
             else: []
 
         found =
           for f <- outcome.findings, f.key != [], into: MapSet.new(), do: Enum.at(f.key, column)
 
         short ++
-          old_tags ++
           for g <- outcome.groups,
-              problem = group_problem(rule.name, g, g.group in found, column, old, counted),
+              problem =
+                group_problem(rule.name, g, g.group in found, column, {old, counted}, outcome),
               do: problem
     end
   end
@@ -239,10 +230,10 @@ defmodule DebtCeiling.Runner.Ceiling do
 
   # `found?`: the group has findings, which may all count 0 (a tag nobody calls: a total of 0 that is
   # still a group).
-  defp group_problem(name, %{baseline_total: nil} = g, true, _column, _old, _counted),
+  defp group_problem(name, %{baseline_total: nil} = g, true, _column, _files, outcome),
     do:
       {:no_baseline,
-       "no committed baseline for #{g.group}: run mix debt_ceiling and commit #{path(name)}"}
+       "no committed baseline for #{g.group}: #{run_and_commit(name, fix(outcome))}"}
 
   # A group the committed file has with nothing left in it, even at 0, is to be dropped.
   defp group_problem(
@@ -250,16 +241,16 @@ defmodule DebtCeiling.Runner.Ceiling do
          %{baseline_total: before, total: total} = g,
          found?,
          column,
-         old,
-         counted
+         {old, counted},
+         outcome
        )
        when is_integer(before) and (before > total or not found?),
        do:
          {:uncommitted_fall,
-          "uncommitted fall in #{g.group}: run mix debt_ceiling and commit #{path(name)}" <>
-            changed(old, counted, &(Enum.at(&1, column) == g.group))}
+          "uncommitted fall in #{g.group}: #{run_and_commit(name, fix(outcome))}" <>
+            changed(old, counted, &(Enum.at(&1, column) == g.group), :fell)}
 
-  defp group_problem(_name, _group, _found?, _column, _old, _counted), do: nil
+  defp group_problem(_name, _group, _found?, _column, _files, _outcome), do: nil
 
   defp path(name), do: Baseline.relative_path(name)
 
@@ -308,10 +299,15 @@ defmodule DebtCeiling.Runner.Ceiling do
   defp conflict_message(name),
     do: "#{Baseline.relative_path(name)} has merge conflict markers; run mix debt_ceiling.update"
 
-  defp fall_message(name, old, counted),
-    do:
-      "uncommitted fall: run mix debt_ceiling and commit #{Baseline.relative_path(name)}" <>
-        changed(old, counted)
+  # What fixes the committed file. A local run writes nothing for a rule that rose (against the committed
+  # file or the base), so the advice there is the update, which does.
+  defp fix(%Outcome{violation: true}), do: "mix debt_ceiling.update"
+  defp fix(%Outcome{}), do: "mix debt_ceiling"
+
+  defp run_and_commit(name, command), do: "run #{command} and commit #{path(name)}"
+
+  defp fall_message(name, old, counted, command, only \\ fn _key -> true end),
+    do: "uncommitted fall: #{run_and_commit(name, command)}" <> changed(old, counted, only, :fell)
 
   defp rise_message(name, old, counted, group \\ nil, column \\ nil) do
     {what, only} =
@@ -320,24 +316,26 @@ defmodule DebtCeiling.Runner.Ceiling do
         else: {"", fn _key -> true end}
 
     "uncommitted rise#{what}: run mix debt_ceiling.update and commit #{path(name)}" <>
-      changed(old, counted, only)
+      changed(old, counted, only, :rose)
   end
 
-  defp stale_message(name, old, counted),
+  defp stale_message(name, old, counted, command),
     do:
-      "the committed file differs from the counts at the same total: run mix debt_ceiling and " <>
-        "commit #{path(name)}" <> changed(old, counted)
+      "the committed file differs from the counts at the same total: " <>
+        run_and_commit(name, command) <> changed(old, counted, fn _key -> true end, :changed)
 
   @shown_rows 10
 
-  # The rows that differ, ` (changed: lib/a.ex: 3 -> 2, ...)`, ten at most.
-  defp changed(old, counted, only \\ fn _key -> true end) do
+  # The rows that differ, ` (fell: lib/a.ex: 3 -> 2, ...)`, ten at most. A note about a fall lists the rows
+  # that fell, one about a rise those that rose, and one about a file that is not the count (`:changed`)
+  # all of them.
+  defp changed(old, counted, only, kind) do
     rows =
       for key <- Enum.uniq(Map.keys(old.rows) ++ Map.keys(counted.rows)),
           only.(key),
           before = Map.get(old.rows, key, 0),
           now = Map.get(counted.rows, key, 0),
-          before != now,
+          kind == :changed or (kind == :fell and now < before) or (kind == :rose and now > before),
           do: {key, before, now}
 
     case Enum.sort(rows) do
@@ -346,10 +344,10 @@ defmodule DebtCeiling.Runner.Ceiling do
 
       rows ->
         shown = Enum.map(rows, fn {key, b, n} -> "#{Enum.join(key, " ")}: #{b} -> #{n}" end)
-        " (changed: #{Words.some(shown, @shown_rows)})"
+        " (#{kind}: #{Words.some(shown, @shown_rows)})"
     end
   end
 
-  defp no_baseline_message(name),
-    do: "no committed baseline: run mix debt_ceiling and commit #{Baseline.relative_path(name)}"
+  defp no_baseline_message(name, command \\ "mix debt_ceiling"),
+    do: "no committed baseline: #{run_and_commit(name, command)}"
 end

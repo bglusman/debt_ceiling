@@ -29,7 +29,7 @@ defmodule DebtCeiling.E2ESidecarTest do
   defp sidecar_mix_exs do
     String.replace(
       guide_source("DebtTools.MixProject"),
-      ~s|deps: [{:debt_ceiling, "~> 0.1.0-alpha"}]|,
+      ~s|deps: [{:debt_ceiling, "~> 0.1.0-alpha.2"}]|,
       "prune_code_paths: false, deps: []"
     )
   end

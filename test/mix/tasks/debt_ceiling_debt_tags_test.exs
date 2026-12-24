@@ -78,8 +78,10 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert rows(dir) == Map.new([@compute_tag])
     end
 
-    # Files of alpha.1 have 1 in a tag's own row. A total that is one too high would hide a new call.
-    test "a baseline of alpha.1 is a fall to write again, and hides no new call", %{tmp_dir: dir} do
+    # Files of alpha.1 have 1 in a tag's own row. They are no crash, and no quiet pass: `--check` asks for
+    # the file to be written again. The upgrade is a pull request of its own (see the CHANGELOG), as a
+    # new call in the same one is hidden by that 1 once the file is written.
+    test "a baseline of alpha.1 is a file to write again, never a pass", %{tmp_dir: dir} do
       shop(dir)
       assert {0, _} = debt(dir)
       new = rows(dir)
@@ -94,7 +96,6 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
         :ok = Baseline.write(dir, %Baseline{rule: :debt_calls, rows: rows})
       end
 
-      # The upgrade alone: `--check` asks for the file to be written again, and a run does it.
       alpha1.(old)
       assert {1, output} = debt(dir, ["--check"])
       assert output =~ "uncommitted fall"
@@ -104,7 +105,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
       assert rows(dir) == new
       assert {0, _} = debt(dir, ["--check"])
 
-      # The upgrade and one new call: the call is a rise, as the fall of the tags' rows does not pay for it.
+      # With a new call in the same change `--check` still fails: the file is not the count.
       alpha1.(old)
 
       write(dir, %{
@@ -116,17 +117,9 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsTest do
           )
       })
 
-      for args <- [["--check"], []] do
-        assert {1, output} = debt(dir, args)
-        assert output =~ "rose #{@compute}: 3 (baseline 2)"
-        assert output =~ "lib/orders.ex Shop.Orders.more/1 #{@compute}: 0 -> 1"
-        assert rows(dir) == old
-      end
-
-      # The compiler counts the same.
-      assert {0, output} = run(dir, ["compile", "--force"])
-      assert output =~ "now calls #{@compute}"
-      assert output =~ "raises its ceiling 2 -> 3"
+      assert {1, output} = debt(dir, ["--check"])
+      assert output =~ "uncommitted fall"
+      assert rows(dir) == old
     end
 
     test "a tag added later seeds its own ceiling and is listed", %{tmp_dir: dir} do

@@ -268,7 +268,7 @@ defmodule DebtTools.MixProject do
       build_path: "#{@dir}/_build",
       deps_path: "#{@dir}/deps",
       lockfile: "#{@dir}/mix.lock",
-      deps: [{:debt_ceiling, "~> 0.1.0-alpha"}]
+      deps: [{:debt_ceiling, "~> 0.1.0-alpha.2"}]
     ]
   end
 end

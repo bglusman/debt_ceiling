@@ -9,7 +9,7 @@ defmodule DebtCeiling.Runner.ModesTest do
   alias DebtCeiling.Test.GitRepo
 
   @conflict ".debt_ceiling/debt.txt has merge conflict markers; run mix debt_ceiling.update"
-  @fall "uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt (changed: lib/a.ex: 3 -> 2)"
+  @fall "uncommitted fall: run mix debt_ceiling and commit .debt_ceiling/debt.txt (fell: lib/a.ex: 3 -> 2)"
   @no_baseline "no committed baseline: run mix debt_ceiling and commit .debt_ceiling/debt.txt"
 
   describe "local mode" do
@@ -247,7 +247,7 @@ defmodule DebtCeiling.Runner.ModesTest do
       stub(repo, %{debt: Map.new(files, &{&1, 1})})
 
       assert %Outcome{notes: [note]} = outcome(run!(repo, mode: :check), :debt)
-      assert note =~ "(changed: lib/f01.ex: 2 -> 1, "
+      assert note =~ "(fell: lib/f01.ex: 2 -> 1, "
       assert note =~ "lib/f10.ex: 2 -> 1 and 3 more)"
       refute note =~ "lib/f11.ex"
     end
@@ -271,7 +271,7 @@ defmodule DebtCeiling.Runner.ModesTest do
       assert reasons == [:rise, :uncommitted_rise]
 
       assert ("uncommitted rise: run mix debt_ceiling.update and commit .debt_ceiling/debt.txt " <>
-                "(changed: lib/a.ex: 1 -> 2)") in notes
+                "(rose: lib/a.ex: 1 -> 2)") in notes
 
       assert Report.exit_status(report) == 1
     end

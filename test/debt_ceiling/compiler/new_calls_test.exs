@@ -120,21 +120,6 @@ defmodule DebtCeiling.Compiler.NewCallsTest do
     assert %{new: [%{verdict: {:rises, 2}} | _]} = judge(new, committed, unsure: ["lib/c.ex"])
   end
 
-  test "a tag's own row counts 0 whatever it says, so a baseline of alpha.1 hides no new call" do
-    for tag_count <- [0, 1] do
-      committed =
-        baseline([
-          {["lib/old.ex", "(tag)", "Old"], tag_count},
-          {["lib/a.ex", "A.known/0", "Old"], 1}
-        ])
-
-      known = site("lib/a.ex", :known, 3)
-      new = site("lib/a.ex", :new, 5)
-
-      assert %{new: [%{ceiling: 1, verdict: {:rises, 2}}]} = judge([known, new], committed)
-    end
-  end
-
   test "a tag with only its row of 0 has the ceiling 0: its first call is a rise, not unset" do
     committed = baseline([{["lib/old.ex", "(tag)", "Old"], 0}])
     first = site("lib/a.ex", :run, 3)

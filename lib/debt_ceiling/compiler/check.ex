@@ -393,8 +393,7 @@ defmodule DebtCeiling.Compiler.Check do
   # and, for each callee, the rise of its ceiling. Calls that moved add nothing, and falls elsewhere are
   # not known here.
   defp total_with(committed, new) do
-    total =
-      if committed == :missing, do: 0, else: committed |> Join.zero_tags() |> Baseline.total()
+    total = if committed == :missing, do: 0, else: Baseline.total(committed)
 
     rises =
       new

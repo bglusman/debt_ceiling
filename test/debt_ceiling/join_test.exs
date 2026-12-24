@@ -248,9 +248,9 @@ defmodule DebtCeiling.JoinTest do
     end
   end
 
-  test "ceilings/1 sums each callee's call rows and counts a tag's own row as 0, whatever it says" do
+  test "ceilings/1 sums each callee's call rows, a tag's own row (0) included" do
     rows = %{
-      ["lib/old.ex", "(tag)", "Old"] => 1,
+      ["lib/old.ex", "(tag)", "Old"] => 0,
       ["lib/solo.ex", "(tag)", "Solo"] => 0,
       ["lib/a.ex", "A.run/0", "Old"] => 2,
       ["lib/a.ex", "A.run/0", "New"] => 4,
@@ -259,11 +259,5 @@ defmodule DebtCeiling.JoinTest do
 
     assert Join.ceilings(%Baseline{rule: :debt_calls, rows: rows}) ==
              %{"Old" => 2, "New" => 4, "Solo" => 0}
-
-    baseline = %Baseline{rule: :debt_calls, rows: rows}
-    assert Join.old_tag_rows?(baseline)
-    refute Join.old_tag_rows?(Join.zero_tags(baseline))
-    assert Join.zero_tags(baseline).rows[["lib/old.ex", "(tag)", "Old"]] == 0
-    assert Join.zero_tags(baseline).rows[["lib/a.ex"]] == 8
   end
 end

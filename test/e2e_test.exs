@@ -135,4 +135,53 @@ defmodule DebtCeiling.E2ETest do
     assert %{"base" => %{"commit" => ^tip, "mode" => "merge_ref"}} =
              repo |> Path.join("report.json") |> File.read!() |> Jason.decode!()
   end
+
+  # What the CHANGELOG tells a project to do when alpha.2 counts more than alpha.1 did.
+  test "an upgrade whose counts moved lands with an allow_rise that the next pull request removes",
+       %{
+         repo: repo
+       } do
+    # The baseline alpha.1 wrote: it did not count the `apply/3` that the code has.
+    GitRepo.write(repo, "lib/a.ex", module("A", reads: 1, todos: 0))
+    assert {0, _} = run("debt_ceiling", [])
+    code = module("A", reads: 1, todos: 0)
+    apply_call = "  def r2, do: apply(Application, :get_env, [:app, :k2])\n"
+    GitRepo.write(repo, "lib/a.ex", String.replace(code, "end\n", apply_call <> "end\n"))
+    GitRepo.commit(repo, "alpha.1")
+    GitRepo.branch(repo, "upgrade")
+
+    # The upgrade changes no code, and CI fails it: the count moved.
+    assert {0, out} = run("debt_ceiling.update", [])
+    assert out =~ "Updated .debt_ceiling/config_reads.txt (1 -> 2)."
+    GitRepo.commit(repo, "update the baselines")
+    assert {1, out} = run("debt_ceiling", ["--check", "--base", "main"])
+    assert out =~ "FAIL config_reads: 2 (baseline 2, base 1)"
+
+    # An allowance for the new total lets it through as a review.
+    config = File.read!(Path.join(repo, ".debt_ceiling.exs"))
+
+    GitRepo.write(
+      repo,
+      ".debt_ceiling.exs",
+      String.replace(
+        config,
+        ~s(message: "Read config through the Settings module."),
+        ~s(message: "Read config through the Settings module.",\n      allow_rise: [to: 2, reason: "alpha.2 counts apply/3"]\n)
+      )
+    )
+
+    GitRepo.commit(repo, "allow the recount")
+    assert {0, out} = run("debt_ceiling", ["--check", "--base", "main"])
+    assert out =~ "REVIEW config_reads: 2 (baseline 2, base 1)"
+    assert out =~ "Rules that now allow a rise (allow_rise: is new or higher): config_reads"
+
+    # Merged, the next pull request takes it out, and passes without it.
+    GitRepo.checkout(repo, "main")
+    GitRepo.merge_no_ff(repo, "upgrade")
+    GitRepo.branch(repo, "next")
+    GitRepo.write(repo, ".debt_ceiling.exs", config)
+    GitRepo.commit(repo, "remove the allowance")
+    assert {0, out} = run("debt_ceiling", ["--check", "--base", "main"])
+    assert out =~ "ok config_reads: 2 (baseline 2, base 2)"
+  end
 end
