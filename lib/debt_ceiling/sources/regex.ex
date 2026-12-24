@@ -11,8 +11,6 @@ defmodule DebtCeiling.Sources.Regex do
       source's `file_glob/1`: the runner selects the context's `files` with it, so the config's and the
       rule's `paths` and `exclude` apply.
     * `allowed_in:` - files (exact paths or globs) where nothing is counted.
-    * `exempt_marker:` - a text, read as in pattern rules: on a line where a match starts it exempts
-      that line only; on a line with no match it exempts the next line.
     * `message:` - the rule's message (see `DebtCeiling.Config`), which is also each finding's
       message (default: `match of regex ~r/.../`).
 
@@ -41,7 +39,7 @@ defmodule DebtCeiling.Sources.Regex do
   def default_policy, do: :ceiling
 
   @impl true
-  def option_keys, do: [:regex, :glob, :allowed_in, :exempt_marker]
+  def option_keys, do: [:regex, :glob, :allowed_in]
 
   # Every match is debt, never a verdict on its own, so there is no signal policy.
   @impl true
@@ -55,7 +53,6 @@ defmodule DebtCeiling.Sources.Regex do
     with {:ok, regex} <- fetch_regex(opts),
          :ok <- check_glob(opts),
          :ok <- OptionChecks.check_allowed_in(opts),
-         :ok <- OptionChecks.check_string(opts, :exempt_marker),
          :ok <- OptionChecks.check_string(opts, :message) do
       {:ok, Keyword.put(opts, :regex, regex)}
     end
@@ -63,23 +60,12 @@ defmodule DebtCeiling.Sources.Regex do
 
   @impl true
   def explain(opts) do
-    exempt =
-      case opts[:exempt_marker] do
-        nil ->
-          "nothing (no exempt_marker)"
-
-        marker ->
-          "a match on a line that contains #{inspect(marker)}, or on the line after a line " <>
-            "that contains it and no match."
-      end
-
     Enum.join(
       [
         "Counts each match of #{describe(opts[:regex])} in files matching " <>
           "#{file_glob(opts)} under the rule's paths (one finding per " <>
           "match, at the line where it starts).",
-        "Not counted in: #{OptionChecks.describe_allowed_in(opts)}",
-        "Exempt: #{exempt}"
+        "Not counted in: #{OptionChecks.describe_allowed_in(opts)}"
       ],
       "\n"
     )
@@ -95,7 +81,6 @@ defmodule DebtCeiling.Sources.Regex do
         rule: ctx.rule.name,
         regex: regex,
         unicode?: :unicode in Regex.opts(regex),
-        marker: opts[:exempt_marker],
         message: opts[:message] || "match of regex #{describe(regex)}"
       }
 
@@ -168,12 +153,9 @@ defmodule DebtCeiling.Sources.Regex do
 
   defp matches(content, file, run) do
     with {:ok, starts} <- starts(run.regex, content, file) do
-      lines = lines_of(starts, content)
-      exempt = exempt_lines(content, run.marker, MapSet.new(lines))
-
       {:ok,
-       lines
-       |> Enum.reject(&(&1 in exempt))
+       starts
+       |> lines_of(content)
        |> Enum.map(fn line ->
          Finding.new(
            rule: run.rule,
@@ -223,24 +205,6 @@ defmodule DebtCeiling.Sources.Regex do
 
   defp count_newlines(content, pos, len),
     do: length(:binary.matches(binary_part(content, pos, len), "\n"))
-
-  # As in pattern rules: a marker on a line where a match starts exempts that line only; a marker on a
-  # line with no match exempts the next line.
-  defp exempt_lines(_content, nil, _match_lines), do: MapSet.new()
-
-  defp exempt_lines(content, marker, match_lines) do
-    if MapSet.size(match_lines) == 0 do
-      MapSet.new()
-    else
-      content
-      |> :binary.split("\n", [:global])
-      |> Enum.with_index(1)
-      |> Enum.filter(fn {text, _line} -> :binary.match(text, marker) != :nomatch end)
-      |> MapSet.new(fn {_text, line} ->
-        if MapSet.member?(match_lines, line), do: line, else: line + 1
-      end)
-    end
-  end
 
   defp fetch_regex(opts) do
     case Keyword.fetch(opts, :regex) do

@@ -38,6 +38,14 @@ alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so
 - The rules of a run share the files they list, read and parse. 25 rules over 1,200 files took 6.7 s instead
   of 23 s, and up to about 120 MB more memory.
 - A `message:` with several lines is printed as those lines.
+- `exempt_marker:` means the same for every source, in one module: a marker in a comment after code exempts
+  that line, in a comment alone on its line the next one too. The regex source used to exempt the line after
+  any line with the marker and no match, and a custom source the line after one whose marker had no letter or
+  digit before it, so a `) # marker` hid the next line; they no longer do. A file that is not Elixir is read
+  for the comment starts of its extension (see the configuration guide). `exempt_marker:` also takes a regex,
+  matched against the comment's text from its `#`: `~r/^#\s*trust:\s*\S/` requires a reason. A regex that
+  matches an empty text is a config error, and a changed marker shows under `--base`.
+- `allowed_in:` also drops findings whose own `file` is allowed, for a custom source that lists files itself.
 - The output cannot hold a command for a CI. What came from a scanned file, a file name, a key, a tag or git
   was already on one line; now a `::` at the start of a line (after any white space) is printed as `\::`, `##[`
   as `#\#[`, and C1 controls, U+2028/2029 and bidi embeddings, overrides and isolates as escapes. The

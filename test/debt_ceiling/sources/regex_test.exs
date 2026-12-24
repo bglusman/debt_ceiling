@@ -45,32 +45,28 @@ defmodule DebtCeiling.Sources.RegexTest do
   test "id, default policy and option keys" do
     assert Source.id() == :regex
     assert Source.default_policy() == :ceiling
-    assert Source.option_keys() == [:regex, :glob, :allowed_in, :exempt_marker]
+    assert Source.option_keys() == [:regex, :glob, :allowed_in]
   end
 
-  test "explain/1 names the regex, the files read, where it is allowed and the marker" do
+  test "explain/1 names the regex, the files read and where it is allowed" do
     {:ok, opts} =
       Source.validate_opts(
         regex: "warehouse\\.",
         glob: "**/*.sql",
-        allowed_in: ["priv/legacy/**"],
-        exempt_marker: "-- seam:"
+        allowed_in: ["priv/legacy/**"]
       )
 
     assert Source.explain(opts) ==
              """
              Counts each match of ~r/warehouse\\./u in files matching **/*.sql under the rule's \
              paths (one finding per match, at the line where it starts).
-             Not counted in: priv/legacy/**
-             Exempt: a match on a line that contains "-- seam:", or on the line after a line \
-             that contains it and no match.\
+             Not counted in: priv/legacy/**\
              """
 
     assert Source.explain(regex: ~r/TODO/) =~
              "Counts each match of ~r/TODO/ in files matching **/* "
 
-    assert Source.explain(regex: ~r/TODO/) =~ "Not counted in: (no files)\n"
-    assert Source.explain(regex: ~r/TODO/) =~ "Exempt: nothing (no exempt_marker)"
+    assert Source.explain(regex: ~r/TODO/) =~ "Not counted in: (no files)"
     assert Source.explain(regex: ~r{a/b}i) =~ "Counts each match of ~r/a\\/b/i in"
   end
 
@@ -178,33 +174,6 @@ defmodule DebtCeiling.Sources.RegexTest do
     assert found(dir, regex: "^caf.$") == [{"lib/a.ex", 1}]
   end
 
-  describe "exempt_marker" do
-    test "on the match's line, or alone on the line above, exempts it", %{tmp_dir: dir} do
-      write(dir, [
-        {"lib/a.ex",
-         "TODO a # ok:todo\n# ok:todo\nTODO b\nTODO c\n\nTODO d\n# unrelated ok:todo\n\nTODO e\n"}
-      ])
-
-      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") ==
-               [{"lib/a.ex", 4}, {"lib/a.ex", 6}, {"lib/a.ex", 9}]
-    end
-
-    test "a marker on a line with a match exempts that line only", %{tmp_dir: dir} do
-      write(dir, [{"lib/a.ex", "# TODO 1 ok:todo\n# TODO 2\n"}])
-      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") == [{"lib/a.ex", 2}]
-    end
-
-    test "a marker on a line with no match exempts the next line only", %{tmp_dir: dir} do
-      write(dir, [{"lib/a.ex", "# ok:todo\nTODO 1\nTODO 2\n"}])
-      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") == [{"lib/a.ex", 3}]
-    end
-
-    test "a marker on a later line does not exempt", %{tmp_dir: dir} do
-      write(dir, [{"lib/a.ex", "TODO\nok:todo\n"}])
-      assert found(dir, regex: ~r/TODO/, exempt_marker: "ok:todo") == [{"lib/a.ex", 1}]
-    end
-  end
-
   describe "validate_opts/1" do
     test "stores a compiled regex, keeping a given Regex's own flags" do
       assert {:ok, opts} = Source.validate_opts(regex: "a.c")
@@ -242,7 +211,7 @@ defmodule DebtCeiling.Sources.RegexTest do
       end
     end
 
-    test "bad glob, allowed_in, exempt_marker and message are errors" do
+    test "bad glob, allowed_in and message are errors" do
       base = [regex: "a"]
       assert {:error, msg} = Source.validate_opts(base ++ [glob: "{a"])
       assert msg =~ "glob" and msg =~ "{a"
@@ -254,8 +223,6 @@ defmodule DebtCeiling.Sources.RegexTest do
       assert msg =~ "allowed_in"
       assert {:error, msg} = Source.validate_opts(base ++ [allowed_in: ["[a"]])
       assert msg =~ "allowed_in"
-      assert {:error, msg} = Source.validate_opts(base ++ [exempt_marker: ""])
-      assert msg =~ "exempt_marker"
       assert {:error, msg} = Source.validate_opts(base ++ [message: 1])
       assert msg =~ "message"
     end

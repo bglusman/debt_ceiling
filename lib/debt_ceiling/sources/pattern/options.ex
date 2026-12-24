@@ -12,7 +12,7 @@ defmodule DebtCeiling.Sources.Pattern.Options do
 
   @doc """
   Checks `pattern` (required) and `except`, each a valid pattern or a non-empty list of them,
-  `allowed_in` (a list of valid globs), `exempt_marker` and `message` (non-empty strings), and returns
+  `allowed_in` (a list of valid globs), `exempt_marker` (a non-empty string or a regex) and `message` (a non-empty string), and returns
   the options unchanged.
   """
   @spec validate(keyword()) :: {:ok, keyword()} | {:error, String.t()}
@@ -21,7 +21,7 @@ defmodule DebtCeiling.Sources.Pattern.Options do
          :ok <- check_patterns(:pattern, pattern),
          :ok <- check_except(opts),
          :ok <- OptionChecks.check_allowed_in(opts),
-         :ok <- OptionChecks.check_string(opts, :exempt_marker),
+         :ok <- OptionChecks.check_exempt_marker(opts),
          :ok <- OptionChecks.check_string(opts, :message) do
       {:ok, opts}
     end

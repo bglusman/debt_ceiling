@@ -294,8 +294,11 @@ tool is missing fails with a message naming the dependency to add.
 
 The rule keys `allowed_in:` and `exempt_marker:` are common to the sources that read files: the runner
 removes the allowed files from the file set and drops the findings on exempt lines, so a source does
-nothing for them (the built-in pattern and regex sources take the keys themselves, each reading the marker
-its own way, and debt tags refuse them). `Context.read_file/2` and `Context.parse_file/3` read and parse a
+nothing for them (the pattern source takes both keys itself and the regex source `allowed_in:`, and debt
+tags refuse them). What a marker exempts is one module's, `DebtCeiling.Exempt`: a comment after code
+exempts its line, a comment alone on its line that line and the next, whatever the source. The comments of
+an Elixir file are the parser's; for another file they are found by its extension's comment starts, as
+text. `Context.read_file/2` and `Context.parse_file/3` read and parse a
 file with the errors the pattern source gives, and share the work between the rules of a run.
 
 What the rules of a run share is kept in one table of the run (`Runner.Once`), keyed by the checkout's root,

@@ -127,6 +127,20 @@ defmodule DebtCeiling.Runner.FileKeysTest do
     end
   end
 
+  describe "allowed_in: for a source that lists files of its own" do
+    test "findings whose own file is allowed are dropped too", %{repo: repo} do
+      GitRepo.write(repo, "lib/a.ex", "# x\n")
+      GitRepo.commit(repo, "files")
+
+      # OddSource names lib/a.ex and not/there.ex whatever the files it is given.
+      config(repo, odd: [source: OddSource, allowed_in: ["not/**"]])
+      assert outcome(run!(repo, mode: :check), :odd).total == 1
+
+      config(repo, odd: [source: OddSource, allowed_in: ["not/**", "lib/a.ex"]])
+      assert outcome(run!(repo, mode: :check), :odd).total == 0
+    end
+  end
+
   describe "exempt_marker:" do
     test "a finding on a line with the marker is dropped, and one after a comment line of it", %{
       repo: repo
@@ -141,10 +155,65 @@ defmodule DebtCeiling.Runner.FileKeysTest do
       assert total(repo, exempt_marker: "seam:") == 1
     end
 
-    test "a marker inside a line of its own reaches the next line", %{repo: repo} do
-      GitRepo.write(repo, "lib/a.ex", "  // seam: why\nTODO\nTODO\n")
+    test "a marker in a comment alone on its line exempts that line and the next", %{repo: repo} do
+      GitRepo.write(repo, "lib/a.ex", "  # seam: why\nTODO\nTODO\n# TODO seam:\nTODO\n")
       GitRepo.commit(repo, "files")
       assert total(repo, exempt_marker: "seam:") == 1
+    end
+
+    test "a marker that is in no comment exempts nothing: a string, a heredoc", %{repo: repo} do
+      GitRepo.write(repo, "lib/a.ex", ~s|x = "# seam:"\nTODO\ny = """\n# seam:\n"""\nTODO\n|)
+      GitRepo.commit(repo, "files")
+      assert total(repo, exempt_marker: "seam:") == 2
+    end
+
+    test "a trailing marker after a bare closing line exempts its line only", %{repo: repo} do
+      GitRepo.write(repo, "lib/e/x.ex", "f(\n  1\n) # seam:\nTODO # BAD\n")
+      GitRepo.commit(repo, "files")
+      assert total(repo, exempt_marker: "seam:") == 1
+    end
+
+    test "a regex is matched against the comment's text from its #: a reason can be required",
+         %{repo: repo} do
+      GitRepo.write(
+        repo,
+        "lib/a.ex",
+        "TODO # trust: because\nTODO # trust:\nTODO # trust\n# trust: ok\nTODO\n"
+      )
+
+      GitRepo.commit(repo, "files")
+      assert total(repo, exempt_marker: ~r/^#\s*trust:\s*\S/) == 2
+    end
+
+    test "a changed marker is a changed rule under --base", %{repo: repo} do
+      GitRepo.write(repo, "lib/a.ex", "TODO # seam:\n")
+      config(repo, todo: [source: TodoSource, exempt_marker: "seam:"])
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      config(repo, todo: [source: TodoSource, exempt_marker: ~r/seam:/])
+      GitRepo.commit(repo, "feature")
+
+      assert %{lifecycle: %{changed_rules: [:todo]}} = run!(repo, mode: :check, base: "main")
+    end
+
+    test "the regex source takes the marker the same way", %{repo: repo} do
+      GitRepo.write(repo, "docs/a.sql", "x -- TODO seam:\n-- seam:\nTODO\nTODO\n")
+      GitRepo.write(repo, "docs/b.js", "a(\n) // seam:\nTODO // BAD\n/* seam: */ TODO\nTODO\n")
+      GitRepo.commit(repo, "files")
+
+      config(repo,
+        todo: [
+          source: :regex,
+          regex: ~r/TODO/,
+          glob: "**/*.{sql,js}",
+          paths: ["docs"],
+          exempt_marker: "seam:"
+        ]
+      )
+
+      # a.sql: lines 1 to 3 are exempt and line 4 counts; b.js: a comment that starts the line (`/*`)
+      # exempts lines 4 and 5, and line 3 counts.
+      assert outcome(run!(repo, mode: :check), :todo).total == 2
     end
 
     test "a finding with no line, or in a file that is not there, is kept", %{repo: repo} do
@@ -154,8 +223,8 @@ defmodule DebtCeiling.Runner.FileKeysTest do
       assert outcome(run!(repo, mode: :check), :odd).total == 2
     end
 
-    test "must be a non-empty string", %{repo: repo} do
-      for bad <- [:seam, "", ["a"]] do
+    test "must be a non-empty string, or a regex that matches no empty text", %{repo: repo} do
+      for bad <- [:seam, "", ["a"], ~r/x*/, ~r//] do
         keyword = [rules: [todo: [source: TodoSource, exempt_marker: bad]]]
         assert {:error, message} = Config.from_keyword(keyword, repo)
         assert message =~ "exempt_marker"

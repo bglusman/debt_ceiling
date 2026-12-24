@@ -50,8 +50,7 @@ defmodule DebtCeiling.Sources.PatternTest do
                Counts each call to Application.get_env, Application.fetch_env in .ex and .exs \
                files, read as Elixir AST (aliases and imports resolved; nothing is compiled).
                Not counted in: lib/my_app/config.ex, test/**
-               Exempt: a line whose trailing comment contains "# seam:", or the line after a \
-               comment line that contains it.\
+               Exempt: a line with a comment after code that contains "# seam:", and a line with such a comment alone on it and the line after.\
                """
     end
 

@@ -107,13 +107,15 @@ the findings on exempt lines, on HEAD and on the base side alike:
 ]
 ```
 
-A finding is exempt when its line holds the marker, or when the line before it does and nothing before the
-marker on that line is a letter or a digit: a comment on a line of its own, whatever the comment syntax of
-the file. A marker after code exempts that line only. A finding with no `line` is never exempt, nor is one
-in a file the runner cannot read. The keys are also in `opts`. A source that lists `:allowed_in` or
-`:exempt_marker` in `option_keys/0` takes the key itself and the runner leaves it alone (the built-in
-pattern and regex sources do, as each reads `exempt_marker:` its own way). A source whose `needs/0` is
-`:compiled`, like debt tags, refuses both.
+A finding is exempt when its line has a comment with the marker after code, or when it is on or just
+below a comment alone on its line that has it: the same meaning for every source, with a regex as a marker
+too (see [Exempt lines](configuration.md#exempt-lines), which says how comments are found in files that are
+not Elixir). Findings whose own `file` is allowed are dropped as well, so a source that lists files itself
+is not stopped by `ctx.files` alone. A finding with no `line` is never exempt, nor is one in a file the
+runner cannot read. The keys are also in `opts`. A source that lists `:allowed_in` or `:exempt_marker` in
+`option_keys/0` takes the key itself and the runner leaves it alone (the built-in pattern source does for
+both, the regex source for `allowed_in:`). A source whose `needs/0` is `:compiled`, like debt tags, refuses
+both.
 
 A source that reads Elixir files can use the functions of `DebtCeiling.Context`:
 

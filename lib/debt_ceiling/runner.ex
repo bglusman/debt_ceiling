@@ -304,7 +304,10 @@ defmodule DebtCeiling.Runner do
          files = FileKeys.allowed_out(files, rule),
          {:ok, findings, notes} <-
            call_source(rule.source, %{context | rule: rule, files: files}, rule.opts) do
-      {:ok, FileKeys.drop_exempt(findings, context.root, rule), notes}
+      findings =
+        findings |> FileKeys.drop_allowed(rule) |> FileKeys.drop_exempt(context.root, rule)
+
+      {:ok, findings, notes}
     end
   end
 

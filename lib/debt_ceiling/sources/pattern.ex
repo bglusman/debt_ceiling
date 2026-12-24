@@ -50,13 +50,14 @@ defmodule DebtCeiling.Sources.Pattern do
   patterns are, so it needs the same care with piped calls and typespecs.
 
   `allowed_in:` lists files (exact paths or globs) where nothing is counted. `exempt_marker:` is a
-  comment text: a comment containing it after code on a line exempts that line only; a comment
-  containing it alone on its line exempts the next line. Only `.ex` and `.exs` files are read.
+  comment text, or a regex that its text (from the `#`) matches: a comment with it after code on a line
+  exempts that line; a comment with it alone on its line exempts that line and the next. It means the
+  same for every source (`DebtCeiling.Exempt`). Only `.ex` and `.exs` files are read.
   """
 
   @behaviour DebtCeiling.Source
 
-  alias DebtCeiling.{Context, Files, Finding, ManyFiles}
+  alias DebtCeiling.{Context, Exempt, Files, Finding, ManyFiles}
   alias DebtCeiling.AST.Scope
   alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Sources.Pattern.Options
@@ -84,15 +85,7 @@ defmodule DebtCeiling.Sources.Pattern do
 
   @impl true
   def explain(opts) do
-    exempt =
-      case opts[:exempt_marker] do
-        nil ->
-          "nothing (no exempt_marker)"
-
-        marker ->
-          "a line whose trailing comment contains #{inspect(marker)}, or the line after a " <>
-            "comment line that contains it."
-      end
+    exempt = Exempt.describe(opts[:exempt_marker])
 
     Enum.join(
       [
@@ -161,7 +154,7 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp file_findings(ctx, file, run) do
     with {:ok, ast, comments} <- Context.parse_file(ctx, file) do
-      exempt = exempt_lines(comments, run.marker)
+      exempt = Exempt.comment_lines(comments, run.marker)
 
       {found, excepted} =
         ast
@@ -261,17 +254,6 @@ defmodule DebtCeiling.Sources.Pattern do
 
   defp id({_form, meta, _args}) when is_list(meta), do: meta[@id]
   defp id(_node), do: nil
-
-  defp exempt_lines(_comments, nil), do: MapSet.new()
-
-  # A trailing comment (code before it on its line) has previous_eol_count 0.
-  defp exempt_lines(comments, marker) do
-    for %{line: line, text: text} = comment <- comments,
-        String.contains?(text, marker),
-        exempt <- if(comment.previous_eol_count == 0, do: [line], else: [line, line + 1]),
-        into: MapSet.new(),
-        do: exempt
-  end
 
   defp line({_form, meta, _args}) when is_list(meta), do: meta[:line]
   defp line(_node), do: nil
