@@ -39,6 +39,25 @@ defmodule DebtCeiling.Runner.SharedWorkTest do
     end
   end
 
+  defmodule Probe do
+    @moduledoc false
+    # One finding that says how many parses the run holds when this rule starts. It asks for no file.
+    @behaviour DebtCeiling.Source
+
+    @impl true
+    def id, do: :probe
+    @impl true
+    def default_policy, do: :signal
+
+    @impl true
+    def findings(ctx, _opts) do
+      kept = length(:ets.match_object(ctx.once, {{:parse, :_, :_, :_}, :_, :_}))
+
+      {:ok,
+       [DebtCeiling.Finding.new(rule: ctx.rule.name, kind: :probe, file: "x", message: "#{kept}")]}
+    end
+  end
+
   test "a file parsed for one rule is not parsed again for the next", %{repo: repo} do
     GitRepo.write(repo, "lib/a.ex", "f(1)\n")
     GitRepo.commit(repo, "a")
@@ -89,5 +108,37 @@ defmodule DebtCeiling.Runner.SharedWorkTest do
     report = run!(repo, mode: :check)
     assert Enum.map(outcome(report, :lib).findings, & &1.file) == ["lib/a.ex"]
     assert Enum.map(outcome(report, :both).findings, & &1.file) == ["lib/a.ex", "test/b.exs"]
+  end
+
+  test "a parse is held while a rule that has not run may ask for it, and not after", %{
+    repo: repo
+  } do
+    GitRepo.write(repo, "lib/a.ex", "f(1)\n")
+    GitRepo.write(repo, "other/b.txt", "x\n")
+    GitRepo.commit(repo, "files")
+
+    config(repo,
+      one: [source: ParseSource, policy: :signal, paths: ["lib"]],
+      before_two: [source: Probe, paths: ["other"]],
+      two: [source: ParseSource, policy: :signal, paths: ["lib"]],
+      after_two: [source: Probe, paths: ["other"]]
+    )
+
+    report = run!(repo, mode: :check)
+    assert [%{message: "1"}] = outcome(report, :before_two).findings
+    assert [%{message: "0"}] = outcome(report, :after_two).findings
+  end
+
+  test "a rule that runs alone holds nothing for later", %{repo: repo} do
+    GitRepo.write(repo, "lib/a.ex", "f(1)\n")
+    GitRepo.write(repo, "other/b.txt", "x\n")
+    GitRepo.commit(repo, "files")
+
+    config(repo,
+      one: [source: ParseSource, policy: :signal, paths: ["lib"]],
+      probe: [source: Probe, paths: ["other"]]
+    )
+
+    assert [%{message: "0"}] = outcome(run!(repo, mode: :check), :probe).findings
   end
 end

@@ -35,8 +35,15 @@ alpha.1 cannot read a file with a debt tag's row in it any more, and says so, so
 
 ### Changed
 
-- The rules of a run share the files they list, read and parse. 25 rules over 1,200 files took 6.7 s instead
-  of 23 s, and up to about 120 MB more memory.
+- The rules of a run share the files they list, read and parse, within a bound. A parse is kept only for the
+  rules that run after the one that made it, and never more than 40 MB of source's worth at once (a parse
+  is about 16 times its source in memory); past that a file is parsed again, which is slower and never
+  wrong. A rule that runs alone keeps nothing. Measured on Elixir 1.20 on a laptop: 25 rules over 1,200 files
+  took 4.9 s and 280 MB instead of 15.6 s and 150 MB without sharing. A generated project of 6,000 files
+  (94 MB of source) with 3 rules took 15 s and 2.8 GB, and with 10 rules 23 s and 2.8 GB, where an unbounded
+  table took 4.1 GB and 3.3 GB, and no sharing 62 s and 2.0 GB for the 3 rules. One rule alone took 13 s and
+  2.3 GB (1.9 GB without sharing, which read the files one at a time; the files are now read by eight
+  processes at once).
 - A `message:` with several lines is printed as those lines.
 - `exempt_marker:` means the same for every source, in one module: a marker in a comment after code exempts
   that line, in a comment alone on its line the next one too. The regex source used to exempt the line after

@@ -85,6 +85,8 @@ defmodule DebtCeiling.ContextTest do
 
       Once.scope(fn once ->
         ctx = %{context(dir) | once: once}
+        # A rule that has not started yet will ask for the file, so it is kept.
+        Once.plan(once, dir, :later, ["a.ex"])
         assert {:ok, "f(1)\n"} = Context.read_file(ctx, "a.ex")
         assert {:ok, {:f, _, [1]}, []} = Context.parse_file(ctx, "a.ex")
 
@@ -99,6 +101,7 @@ defmodule DebtCeiling.ContextTest do
         other = Path.join(dir, "other")
         File.mkdir_p!(other)
         File.write!(Path.join(other, "a.ex"), "h(3)\n")
+        Once.plan(once, other, :later, ["a.ex"])
         assert {:ok, {:h, _, [3]}, []} = Context.parse_file(%{ctx | root: other}, "a.ex")
       end)
 
@@ -112,6 +115,7 @@ defmodule DebtCeiling.ContextTest do
 
       Once.scope(fn once ->
         ctx = %{context(dir) | once: once}
+        Once.plan(once, dir, :later, ["bad.ex"])
         first = Context.parse_file(ctx, "bad.ex")
         assert {:error, "bad.ex:" <> _} = first
         assert Context.parse_file(ctx, "bad.ex") == first
@@ -127,6 +131,7 @@ defmodule DebtCeiling.ContextTest do
 
       Once.scope(fn once ->
         ctx = %{context(dir) | once: once}
+        Once.plan(once, dir, :later, ["a.ex"])
         local = fn literal, meta -> {:ok, {:__block__, meta, [literal]}} end
         {:ok, first, []} = Context.parse_file(ctx, "a.ex", literal_encoder: local)
         assert {:f, _, [{:__block__, _, [1]}]} = first

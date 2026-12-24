@@ -52,7 +52,7 @@ defmodule DebtCeiling.Sources.Pattern do
   `allowed_in:` lists files (exact paths or globs) where nothing is counted. `exempt_marker:` is a
   comment text, or a regex that its text (from the `#`) matches: a comment with it after code on a line
   exempts that line; a comment with it alone on its line exempts that line and the next. It means the
-  same for every source (`DebtCeiling.Exempt`). Only `.ex` and `.exs` files are read.
+  same for every source (see the configuration guide). Only `.ex` and `.exs` files are read.
   """
 
   @behaviour DebtCeiling.Source

@@ -305,10 +305,15 @@ What the rules of a run share is kept in one table of the run (`Runner.Once`), k
 so HEAD and the base side never mix: the listing of each directory (once for every glob that reaches below
 its top), the text of each file and its AST for each set of parser options. The pattern source then prepares
 and walks each file on its own, in several processes (`ManyFiles.map`). The ASTs are what the memory goes
-on: about 50 MB of terms for 1,200 files, and the table copies them, so a run's peak resident size is
-roughly the project's ASTs on top of what it was. A prepared tree (pipes read as calls) was also tried as a
-shared result, and was no faster than preparing it again in the pattern source's several processes, at the
-cost of more memory.
+on: a parse is about 16 times the size of its source (94 MB of source, 6,000 files, held 1.5 GB), and the
+table copies it. So the run does not keep every parse: before the rules run, each says which files it will
+be given (`Once.plan/4`), a file's read and parse are kept only while a rule that has not run yet may ask
+for it, and are dropped when the last of them is done. A rule that runs alone, or the last to ask for a
+file, keeps nothing, as before the rules shared. What is kept never stands for more than 40 MB of source
+(`@kept_limit`: some 0.6 GB of terms at the most); past it the next rule that asks parses the file again,
+which is slower and never wrong. A rule that reads files itself (the regex source) plans none. A prepared
+tree (pipes read as calls) was also tried as a shared result, and was no faster than preparing it again in
+the pattern source's several processes, at the cost of more memory.
 
 ### 6.5 Debt tags
 

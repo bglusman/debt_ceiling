@@ -9,7 +9,8 @@ defmodule DebtCeiling.Context do
   after it (the ledger's base-side cache is `cache_dir/ledger`). `once` is internal.
 
   `read_file/2` and `parse_file/3` read a file of `files` and parse it as Elixir. A source that does so
-  gets the errors of the built-in pattern source, and the rules of a run share the work.
+  gets the errors of the built-in pattern source, and the rules of a run share the work: a file is kept for the rules that run after the one that
+  reads it, up to a limit, and read again past it.
   """
 
   alias DebtCeiling.{Config, Rule}
@@ -38,13 +39,15 @@ defmodule DebtCeiling.Context do
   """
   @spec read_file(t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def read_file(%__MODULE__{root: root, once: once}, file) do
-    Once.run(once, {:read, root, file}, fn ->
+    Once.file(once, root, file, {:read, root, file}, fn ->
       case File.read(Path.join(root, file)) do
         {:ok, source} ->
-          if String.valid?(source), do: {:ok, source}, else: {:error, "#{file}: not valid UTF-8"}
+          if String.valid?(source),
+            do: {{:ok, source}, byte_size(source)},
+            else: {{:error, "#{file}: not valid UTF-8"}, 0}
 
         {:error, reason} ->
-          {:error, "#{file}: cannot be read: #{:file.format_error(reason)}"}
+          {{:error, "#{file}: cannot be read: #{:file.format_error(reason)}"}, 0}
       end
     end)
   end
@@ -64,14 +67,17 @@ defmodule DebtCeiling.Context do
           {:ok, Macro.t(), [map()]} | {:error, String.t()}
   def parse_file(%__MODULE__{root: root, once: once} = ctx, file, opts \\ []) do
     parse = fn ->
-      with {:ok, source} <- read_file(ctx, file), do: parse(source, file, opts)
+      case read_file(ctx, file) do
+        {:ok, source} -> {parse(source, file, opts), byte_size(source)}
+        {:error, _message} = error -> {error, 0}
+      end
     end
 
     # A function that captures nothing (`&Mod.fun/2`, or an `fn` that uses no outside variable) is the same
     # each time and keeps the result; one that captures a variable may be new each call, so it keeps none.
     if Enum.all?(opts, fn {_key, value} -> shareable?(value) end),
-      do: Once.run(once, {:parse, root, file, Enum.sort(opts)}, parse),
-      else: parse.()
+      do: Once.file(once, root, file, {:parse, root, file, Enum.sort(opts)}, parse),
+      else: parse.() |> elem(0)
   end
 
   defp shareable?(value) when is_function(value),
