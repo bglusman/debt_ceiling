@@ -8,7 +8,8 @@ defmodule DebtCeiling.Join do
   #
   # A debt rule's baseline key has three columns: the file, the caller and the tagged callee, which is
   # also the group each ceiling is for (`group_column/0`). Each tag has a row of its own as well, with
-  # `(tag)` in the caller's column, so a tag nobody calls still has a ceiling.
+  # `(tag)` in the caller's column and the count 0, so a tag nobody calls still has a ceiling, and its
+  # first call is a rise.
 
   alias DebtCeiling.{Baseline, Calls, Tags}
   alias DebtCeiling.Calls.Paths
@@ -210,8 +211,9 @@ defmodule DebtCeiling.Join do
   def caller_name({module, fun, arity}), do: Exception.format_mfa(module, fun, arity)
 
   @doc false
-  # Each callee's committed total, its tag's row included. A callee without a row has no ceiling yet.
-  @spec ceilings(Baseline.t()) :: %{String.t() => pos_integer()}
+  # Each callee's committed total: the sum of its rows, a tag's own row (0) included. A callee without a
+  # row has no ceiling yet; one with only its tag's row has the ceiling 0.
+  @spec ceilings(Baseline.t()) :: %{String.t() => non_neg_integer()}
   def ceilings(%Baseline{rows: rows}) do
     for {[_file, _caller, callee], count} <- rows, reduce: %{} do
       totals -> Map.update(totals, callee, count, &(&1 + count))

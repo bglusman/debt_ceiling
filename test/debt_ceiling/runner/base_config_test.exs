@@ -61,7 +61,8 @@ defmodule DebtCeiling.Runner.BaseConfigTest do
                  removed_rules: [],
                  changed_rules: [],
                  missing_base_baselines: [],
-                 changed_settings: []
+                 changed_settings: [],
+                 raised_allowances: []
                }
 
         assert %Outcome{status: :fail, base_total: 1} = outcome(report, :debt)
@@ -321,11 +322,60 @@ defmodule DebtCeiling.Runner.BaseConfigTest do
                removed_rules: [:plugin],
                changed_rules: [:replaced],
                missing_base_baselines: [],
-               changed_settings: []
+               changed_settings: [],
+               raised_allowances: []
              }
 
       assert %Outcome{base_total: 1} = outcome(report, :debt)
       assert %Outcome{base_total: 1} = outcome(report, :replaced)
+    end
+  end
+
+  describe "a pattern rule that was weakened" do
+    @get_env "{:call, Application, [:get_env, :fetch_env]}"
+    @own_key "{:match, quote(do: Application.get_env(_, __MODULE__))}"
+    @other_key "{:match, quote(do: Application.get_env(_, :other))}"
+    @both "[#{@get_env}, {:call, System, :get_env}]"
+
+    defp pattern_config(repo, {pattern, except}) do
+      except = if except, do: ", except: #{except}", else: ""
+
+      GitRepo.write(
+        repo,
+        ".debt_ceiling.exs",
+        "[rules: [reads: [pattern: #{pattern}#{except}]]]\n"
+      )
+    end
+
+    # The rules the feature branch changed when it moves from one definition of `reads` to another.
+    defp changed_rules(repo, from, to) do
+      GitRepo.write(repo, "lib/a.ex", "defmodule A do\nend\n")
+      baseline(repo, :reads, %{})
+      pattern_config(repo, from)
+      GitRepo.commit(repo, "main")
+      GitRepo.branch(repo, "feature")
+      pattern_config(repo, to)
+      GitRepo.write(repo, "lib/b.ex", "defmodule B do\nend\n")
+      GitRepo.commit(repo, "feature")
+      run!(repo, mode: :check, base: "main").lifecycle.changed_rules
+    end
+
+    test "the same definition is not a change", %{repo: repo} do
+      assert changed_rules(repo, {@get_env, @own_key}, {@get_env, @own_key}) == []
+    end
+
+    for {name, from, to} <- [
+          {"an except: added", {@get_env, nil}, {@get_env, @own_key}},
+          {"an except: widened", {@get_env, @own_key},
+           {@get_env, "[#{@own_key}, #{@other_key}]"}},
+          {"an except: that lost a member", {@get_env, "[#{@own_key}, #{@other_key}]"},
+           {@get_env, @own_key}},
+          {"a pattern that lost a list member", {@both, nil}, {"[#{@get_env}]", nil}},
+          {"a pattern that gained a list member", {"[#{@get_env}]", nil}, {@both, nil}}
+        ] do
+      test "#{name} is a changed rule", %{repo: repo} do
+        assert changed_rules(repo, unquote(from), unquote(to)) == [:reads]
+      end
     end
   end
 end

@@ -9,7 +9,9 @@ defmodule DebtCeiling.Report do
   different definition) and those in the base config whose baseline is missing on the base side
   (`missing_base_baselines`: not new, so the reviewer sees a ceiling the base branch lost).
   `changed_settings` names the top-level `strict:`, `deadlines:` and `debt_tags:` that differ from the base
-  side's: the rules on debt tags are then in `changed_rules`. It informs the reviewer and fails nothing. `written`
+  side's: the rules on debt tags are then in `changed_rules`. `raised_allowances` names the rules whose
+  `allow_rise:` is new or has a higher `to:` than on the base side. Both inform the reviewer and fail
+  nothing. `written`
   holds `{rule, old_total, new_total}` for each baseline file written; `old_total` is `nil` when there was
   no readable file before. `notes` are about the run (a branch behind its base, an unreadable base config),
   not about one rule. `rules` maps each run rule's name to the rule, so a renderer can show its message.
@@ -36,7 +38,8 @@ defmodule DebtCeiling.Report do
       removed_rules: [],
       changed_rules: [],
       missing_base_baselines: [],
-      changed_settings: []
+      changed_settings: [],
+      raised_allowances: []
     },
     overdue: [],
     written: [],
@@ -74,7 +77,8 @@ defmodule DebtCeiling.Report do
             removed_rules: [atom()],
             changed_rules: [atom()],
             missing_base_baselines: [atom()],
-            changed_settings: [atom()]
+            changed_settings: [atom()],
+            raised_allowances: [atom()]
           },
           overdue: [overdue()],
           written: [{atom(), non_neg_integer() | nil, non_neg_integer()}],

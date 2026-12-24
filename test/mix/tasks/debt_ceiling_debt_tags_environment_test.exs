@@ -64,7 +64,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsEnvironmentTest do
     assert {output, 0} = mix(dir, ["debt_ceiling"], "test")
 
     assert output =~
-             "gone Shop.reset/1 (baseline 1): its tag was removed or renamed, or is not compiled in " <>
+             "gone Shop.reset/1 (baseline 0): its tag was removed or renamed, or is not compiled in " <>
                "this environment (or is a dependency's, no longer called)"
 
     assert output =~ line("test")

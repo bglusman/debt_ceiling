@@ -47,22 +47,48 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     test "the full warning, exactly" do
       assert text(new(tag())) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-               Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.\
+               Use MyApp.Pricing.quote/2. This raises its ceiling 14 -> 15; CI refuses the rise.\
              """
     end
 
     test "without until: and instead:" do
       assert text(new(tag(until: nil, instead: nil))) == """
              debt: MyApp.Orders.total/1 now calls MyApp.Pricing.compute/2 (pricing v1).
-               This raises its ceiling 14 -> 15 (the tag counts as one); CI refuses the rise.\
+               This raises its ceiling 14 -> 15; CI refuses the rise.\
              """
     end
 
     test "CI refuses the rise only for a hard rule" do
       for tier <- [:reviewed, :advisory, nil] do
         assert text(new(tag(instead: nil)), %{@rule | tier: tier}) =~
-                 ~r/\n  This raises its ceiling 14 -> 15 \(the tag counts as one\)\.\z/
+                 ~r/\n  This raises its ceiling 14 -> 15\.\z/
       end
+    end
+
+    test "an allow_rise that covers the rule's new total says the rise is allowed, up to `to`" do
+      allow = %{to: 24, reason: "tenant migration"}
+
+      within = %{@rule | tier: :hard} |> Map.merge(%{allow: allow, total: 24})
+
+      assert text(new(tag(instead: nil)), within) =~
+               "This raises its ceiling 14 -> 15; allow_rise lets the rule rise to 24 in all, so CI can accept it."
+
+      refute text(new(tag(instead: nil)), within) =~ "refuses"
+
+      assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15}), within) =~
+               "14 -> 15 or more; allow_rise lets the rule rise to 24 in all, so CI can accept it."
+
+      # Above it, nothing is allowed.
+      above = %{within | total: 25}
+
+      assert text(new(tag(instead: nil)), above) =~
+               "14 -> 15; CI refuses the rise: the total would be 25, above the 24 that allow_rise allows."
+
+      refute text(new(tag(instead: nil)), above) =~ "CI can accept"
+
+      # Without a total (an older caller) or an allowance, as before.
+      assert text(new(tag(instead: nil)), %{@rule | tier: :hard}) =~
+               "14 -> 15; CI refuses the rise."
     end
 
     test "a moved call says that the ceiling holds" do
@@ -74,12 +100,12 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
     test "a rise that is larger if files that changed keep their calls" do
       assert text(new(tag(instead: nil), verdict: {:rises_at_least, 15})) =~
-               "\n  This raises its ceiling 14 -> 15 or more (the tag counts as one); CI refuses the rise."
+               "\n  This raises its ceiling 14 -> 15 or more; CI refuses the rise."
     end
 
     test "calls counted from the baseline are named as such" do
       assert text(new(tag(instead: nil), assumed: 1)) =~
-               "14 -> 15 (the tag counts as one); CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
+               "14 -> 15; CI refuses the rise. 1 of its calls is counted from the baseline, as its " <>
                  "file is not compiled in this environment."
 
       assert text(new(tag(instead: nil), assumed: 2, verdict: :holds)) =~
@@ -131,6 +157,25 @@ defmodule DebtCeiling.Compiler.MessagesTest do
 
       assert %{severity: :error} = Messages.new_call(new(tag), @rule, true)
     end
+  end
+
+  test "printable/1 escapes what a tag's text can hold, line by line" do
+    tag = tag(reason: "v1\e[31mred ##[error]x\u202E", instead: "::error::y")
+    message = Messages.new_call(new(tag), @rule, false)
+
+    printed = Message.printable(message)
+    refute printed =~ "\e"
+    refute printed =~ "##["
+    refute printed =~ "\u202E"
+    assert printed =~ "v1\\x1B[31mred #\\#[error]x\\u{202E}"
+    # Each of the message's own lines is kept.
+    assert length(String.split(printed, "\n")) == length(String.split(message.text, "\n"))
+
+    assert [diagnostic] = Message.diagnostics(message, "/project")
+    assert diagnostic.message == printed
+
+    lines = Message.printable(%Message{text: "debt: a\n::error::b\n  ::c"})
+    assert lines == "debt: a\n\\::error::b\n  \\::c"
   end
 
   test "unset/4: a tag without a ceiling says how to set one" do
@@ -290,6 +335,30 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     assert Messages.dropped(files).text =~
              "in 4 files are not counted, as DebtCeiling.Tracer failed on them: lib/1.ex, lib/2.ex, " <>
                "lib/3.ex and 1 more (e1). This"
+  end
+
+  test "dropped/1 does not call a module without debug info a bug" do
+    text =
+      Messages.dropped([{"lib/a.ex", ["A uses apply/3, and the module has no debug info (x)"]}]).text
+
+    assert text =~ "Compile with debug info"
+    refute text =~ "bug in debt_ceiling"
+  end
+
+  test "dropped/1 names every module without debug info, so they are mended in one go" do
+    no_debug = fn name ->
+      "#{name} uses apply/3 or Function.capture/3, and the module has no debug info (x)"
+    end
+
+    files = for name <- ~w(A B C), do: {"lib/#{String.downcase(name)}.ex", [no_debug.(name)]}
+    text = Messages.dropped(files).text
+
+    for name <- ~w(A B C), do: assert(text =~ no_debug.(name))
+    # The advice once, and a bug of the tracer's own in the same files is not hidden.
+    assert length(String.split(text, "Compile with debug info")) == 2
+
+    text = Messages.dropped([{"lib/a.ex", [no_debug.("A")]}, {"lib/b.ex", ["boom"]}]).text
+    assert text =~ no_debug.("A") and text =~ "boom" and text =~ "bug in debt_ceiling"
   end
 
   test "other_version/1 has no list of files: it is most often all of them" do

@@ -157,8 +157,11 @@ defmodule DebtCeiling.DeadlinesTest do
           findings("Old.b/0", tag(), ["lib/b.ex"]) ++
           findings("Old.paid/0", tag(on_due: :fail), [])
 
-      for tier <- [:hard, :reviewed, :advisory], mode <- [:local, :check] do
-        judged = Deadlines.judge(outcome(tier), findings, mode)
+      # `:review` is what a hard rule's `allow_rise:` makes of a rise: it excuses no overdue tag.
+      for tier <- [:hard, :reviewed, :advisory],
+          mode <- [:local, :check],
+          status <- [:pass, :review] do
+        judged = Deadlines.judge(outcome(tier, status), findings, mode)
         assert judged.status == :fail
         assert judged.notes == ["first", @note]
         assert judged.reasons == [:overdue]

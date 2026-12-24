@@ -66,7 +66,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
 
     write(dir, Map.merge(config(), calls(8, 1)))
     assert {0, _} = debt(dir)
-    before = %{"Depx.old/2" => 10}
+    before = %{"Depx.old/2" => 9}
     assert totals(dir) == before
 
     write(dir, %{
@@ -89,7 +89,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
 
       assert output =~
                "error: debt_tags: 1 call of Depx.old/1 is not counted, and Depx.old/2 would fall " <>
-                 "from 10 to 9."
+                 "from 9 to 8."
 
       assert output =~ "tag Depx.old/1 in debt_tags: too"
       assert totals(dir) == before
@@ -98,11 +98,11 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
     write(dir, config(["{Depx, :old, 1}", "{Depx, :old, 2}"]))
     assert {0, output} = debt(dir)
     refute output =~ "without docs"
-    assert totals(dir) == %{"Depx.old/2" => 9, "Depx.old/1" => 2}
+    assert totals(dir) == %{"Depx.old/2" => 8, "Depx.old/1" => 1}
 
     write(dir, calls(8, 2))
     assert {1, output} = debt(dir, ["--check"])
-    assert output =~ "rose Depx.old/1: 3"
+    assert output =~ "rose Depx.old/1: 2"
   end
 
   test "a tag at one arity is reported, and counts while nothing falls", %{tmp_dir: dir} do
@@ -120,18 +120,18 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
 
     assert {0, output} = debt(dir)
     assert output =~ note
-    assert totals(dir) == %{"Depx.old/2" => 3}
+    assert totals(dir) == %{"Depx.old/2" => 2}
 
     write(dir, calls(1, 1))
     assert {1, output} = debt(dir)
-    assert output =~ "Depx.old/2 would fall from 3 to 2."
-    assert totals(dir) == %{"Depx.old/2" => 3}
+    assert output =~ "Depx.old/2 would fall from 2 to 1."
+    assert totals(dir) == %{"Depx.old/2" => 2}
 
     # No call at the other arity is left that could be one of them.
     write(dir, calls(1, 0))
     assert {0, output} = debt(dir)
     assert output =~ note
-    assert totals(dir) == %{"Depx.old/2" => 2}
+    assert totals(dir) == %{"Depx.old/2" => 1}
   end
 
   # Such a file calls no tagged code, so nothing else needs its calls.
@@ -144,11 +144,11 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
 
     write(dir, Map.merge(config(), calls(2, 0)))
     assert {0, _} = debt(dir)
-    assert totals(dir) == %{"Depx.old/2" => 4}
+    assert totals(dir) == %{"Depx.old/2" => 3}
 
     write(dir, %{"vendor/depx/mix.exs" => package("depx", "docs: false")})
     write(dir, config(["{Depx, :old, 2}"]))
-    error = "1 call of Depx.old/1 is not counted, and Depx.old/2 would fall from 4 to 3."
+    error = "1 call of Depx.old/1 is not counted, and Depx.old/2 would fall from 3 to 2."
     assert {1, output} = debt(dir)
     assert output =~ error
 
@@ -159,7 +159,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
     File.write!(path, :erlang.term_to_binary(broken))
     assert {1, output} = debt(dir)
     assert output =~ error
-    assert totals(dir) == %{"Depx.old/2" => 4}
+    assert totals(dir) == %{"Depx.old/2" => 3}
   end
 
   test "a tag of its whole module is enough", %{tmp_dir: dir} do
@@ -174,7 +174,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
     write(dir, config(["Depx"]))
     assert {0, output} = debt(dir)
     refute output =~ "without docs"
-    assert totals(dir) == %{"Depx" => 3}
+    assert totals(dir) == %{"Depx" => 2}
   end
 
   test "is noted once in a report, when its code is called", %{tmp_dir: dir} do
@@ -255,7 +255,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsUnreadPackagesTest do
     assert output =~ note
     refute output =~ "Overdue"
     refute output =~ "note: Depx"
-    assert totals(dir) == %{"Depx.old/2" => 2}
+    assert totals(dir) == %{"Depx.old/2" => 1}
 
     write(dir, %{"lib/shop.ex" => shop.(due)})
     assert {1, output} = debt(dir)

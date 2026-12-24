@@ -123,18 +123,18 @@ defmodule DebtCeiling.Compiler.CheckTest do
     config: config
   } do
     # As many calls as the baseline has, at another place.
-    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.before/0", "Old"] => 2}
+    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 0, ["lib/a.ex", "A.before/0", "Old"] => 2}
     :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
     :ok = Calls.write(app.calls_dir, record(app))
     assert [holds] = texts(run(app, config))
-    assert holds =~ "Its ceiling of 3 holds"
+    assert holds =~ "Its ceiling of 2 holds"
 
     :ok = Calls.write(app.calls_dir, record(app, errors: ["boom"]))
     result = Check.run(app, %{config | strict: true}, %Manifest{}, true)
     assert ["debt: some calls in 1 file are not counted" <> _, new] = texts(result)
 
     assert new =~
-             "Whether its ceiling of 3 holds is not known: not every call in lib/a.ex is recorded."
+             "Whether its ceiling of 2 holds is not known: not every call in lib/a.ex is recorded."
 
     assert result.failed == 0
   end
@@ -154,7 +154,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
       }
 
       rows = %{
-        [".debt_ceiling.exs", "(tag)", "Old"] => 1,
+        [".debt_ceiling.exs", "(tag)", "Old"] => 0,
         ["apps/one/lib/gone.ex", "A.x/0", "Old"] => 2
       }
 
@@ -173,7 +173,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
     test "is undecided without a record", %{one: one, config: config} do
       assert verdict(one, config) ==
-               {"Whether this raises its ceiling of 3 is not decided until apps/two/lib/b.ex compiles. If it stays " <>
+               {"Whether this raises its ceiling of 2 is not decided until apps/two/lib/b.ex compiles. If it stays " <>
                   "undecided, add the :debt_ceiling compiler and the tracer to that app.", 1}
     end
 
@@ -188,7 +188,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
       assert {"Whether this raises" <> _, 1} = verdict(one, config)
 
       :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :complete, :rescued)))
-      assert {"Its ceiling of 3 holds" <> _, 0} = verdict(one, config)
+      assert {"Its ceiling of 2 holds" <> _, 0} = verdict(one, config)
     end
 
     test "is not known with a record that lost calls, and is left to a later app too", %{
@@ -197,7 +197,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
       other: other
     } do
       :ok = Calls.write(one.calls_dir, record(one, Map.put(other, :errors, ["boom"])))
-      assert {"Whether its ceiling of 3 holds is not known" <> _, 1} = verdict(one, config)
+      assert {"Whether its ceiling of 2 holds is not known" <> _, 1} = verdict(one, config)
     end
 
     test "is decided by a later app, once, in the same run of Mix only", %{
@@ -206,7 +206,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
       other: other
     } do
       rows = %{
-        [".debt_ceiling.exs", "(tag)", "Old"] => 1,
+        [".debt_ceiling.exs", "(tag)", "Old"] => 0,
         ["apps/two/lib/b.ex", "A.x/0", "Old"] => 1
       }
 
@@ -229,7 +229,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
       result = Check.run(two, config, %Manifest{}, false)
 
       assert [
-               "debt: A.run/0 now calls Old (r).\n  This raises its ceiling 2 -> 3 (the tag counts as one)."
+               "debt: A.run/0 now calls Old (r).\n  This raises its ceiling 1 -> 2."
              ] =
                texts(result)
 
@@ -270,7 +270,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
   end
 
   test "a file counts as just compiled once for each compile", %{app: app, config: config} do
-    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.run/0", "Old"] => 2}
+    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 0, ["lib/a.ex", "A.run/0", "Old"] => 2}
     :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
     :ok = Calls.write(app.calls_dir, record(app))
 
@@ -286,7 +286,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
   test "a run after a compile that did nothing notices every change", %{app: app, config: config} do
     source = Path.join(app.root, "lib/a.ex")
     record = record(app)
-    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.run/0", "Old"] => 2}
+    rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 0, ["lib/a.ex", "A.run/0", "Old"] => 2}
     baseline = %Baseline{rule: :debt_calls, rows: rows}
     [call | _] = record.calls
     untagged = %{call | callee: {New, :go, 1}}
@@ -357,7 +357,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
           root
         )
 
-      rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1, ["lib/a.ex", "A.run/0", "Old"] => 2}
+      rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 0, ["lib/a.ex", "A.run/0", "Old"] => 2}
       :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
       :ok = Calls.write(app.calls_dir, record(app))
       %{config: config}
@@ -391,7 +391,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
       app: app,
       config: config
     } do
-      rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1}
+      rows = %{[".debt_ceiling.exs", "(tag)", "Old"] => 0}
       :ok = Baseline.write(app.root, %Baseline{rule: :debt_calls, rows: rows})
       assert {[_], %{failed: 2, messages: messages}} = overdue(app, config, ~D[2027-07-02])
       # The new call comes last.
@@ -451,7 +451,7 @@ defmodule DebtCeiling.Compiler.CheckTest do
 
   test "the debt rule's name, tier, paths and options apply", %{app: app, config: config} do
     :ok = Calls.write(app.calls_dir, record(app))
-    row = %{[".debt_ceiling.exs", "(tag)", "Old"] => 1}
+    row = %{[".debt_ceiling.exs", "(tag)", "Old"] => 0}
     :ok = Baseline.write(app.root, %Baseline{rule: :owed, rows: row})
 
     rule = fn fields ->
@@ -461,15 +461,15 @@ defmodule DebtCeiling.Compiler.CheckTest do
     end
 
     assert [text] = texts(run(app, %{config | rules: [rule.([])]}))
-    assert text =~ "This raises its ceiling 1 -> 3 (the tag counts as one); CI refuses the rise."
+    assert text =~ "This raises its ceiling 0 -> 2; CI refuses the rise."
 
     assert [text] = texts(run(app, %{config | rules: [rule.(tier: :reviewed)]}))
-    assert text =~ ~r/1 -> 3 \(the tag counts as one\)\.\z/
+    assert text =~ ~r/0 -> 2\.\z/
 
     assert [text] =
              texts(run(app, %{config | rules: [rule.(opts: [count_macro_generated: false])]}))
 
-    assert text =~ "1 -> 2 (the tag counts as one);"
+    assert text =~ "0 -> 1;"
 
     assert texts(run(app, %{config | rules: [rule.(paths: ["src"])]})) == []
   end

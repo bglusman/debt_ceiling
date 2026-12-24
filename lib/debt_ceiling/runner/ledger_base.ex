@@ -18,6 +18,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
 
   alias DebtCeiling.{AtomicFile, Config, Context, Finding, Git, Rule, Worktree}
   alias DebtCeiling.Runner.Base, as: RunnerBase
+  alias DebtCeiling.Runner.Once
 
   @type result :: {:ok, [Finding.t()]} | {:error, String.t()}
 
@@ -30,18 +31,25 @@ defmodule DebtCeiling.Runner.LedgerBase do
   @doc false
   # The base findings of each ledger rule that can run (by name), and notes for the report. `context`
   # is HEAD's context without a rule; `find` runs a rule's source in a context.
-  @spec findings(RunnerBase.t() | nil, [Rule.t()], Context.t(), (Rule.t(), Context.t() -> result)) ::
-          {%{atom() => result}, [String.t()]}
-  def findings(nil, _rules, _context, _find), do: {%{}, []}
+  @spec findings(
+          RunnerBase.t() | nil,
+          [Rule.t()],
+          Context.t(),
+          (Rule.t(), Context.t() -> result),
+          ([Rule.t()], Context.t() -> :ok)
+        ) :: {%{atom() => result}, [String.t()]}
+  def findings(base, rules, context, find, plan \\ fn _rules, _context -> :ok end)
 
-  def findings(%RunnerBase{} = base, rules, %Context{} = context, find) do
+  def findings(nil, _rules, _context, _find, _plan), do: {%{}, []}
+
+  def findings(%RunnerBase{} = base, rules, %Context{} = context, find, plan) do
     case Enum.filter(rules, &(&1.policy == :ledger and not Rule.compiled?(&1))) do
       [] -> {%{}, []}
-      rules -> ledger_findings(base, rules, context, find)
+      rules -> ledger_findings(base, rules, context, find, plan)
     end
   end
 
-  defp ledger_findings(base, rules, context, find) do
+  defp ledger_findings(base, rules, context, find, plan) do
     paths = cache_paths(base.commit, rules, context)
 
     cached =
@@ -52,7 +60,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
     {computed, cache?, notes} =
       case Enum.reject(rules, &is_map_key(cached, &1.name)) do
         [] -> {%{}, false, []}
-        misses -> on_checkout(base.commit, misses, context, find)
+        misses -> on_checkout(base.commit, misses, context, find, plan)
       end
 
     if cache? do
@@ -63,7 +71,7 @@ defmodule DebtCeiling.Runner.LedgerBase do
     {Map.merge(cached, computed), notes}
   end
 
-  defp on_checkout(commit, rules, context, find) do
+  defp on_checkout(commit, rules, context, find, plan) do
     short = String.slice(commit, 0, 12)
     parent = self()
     ref = make_ref()
@@ -80,11 +88,15 @@ defmodule DebtCeiling.Runner.LedgerBase do
               changed_files: nil
           }
 
+          plan.(rules, base_context)
+
           by_rule =
             Map.new(rules, fn rule ->
               {rule.name, on_base_side(find.(rule, base_context), short)}
             end)
 
+          # The checkout goes away: what the rules read and parsed of it is not kept.
+          Once.drop_root(context.once, root)
           {:ok, by_rule, Worktree.unchanged?(context.root, root, commit)}
         end,
         on_cleanup_error: &send(parent, {ref, &1})

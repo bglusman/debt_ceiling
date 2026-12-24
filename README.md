@@ -88,7 +88,7 @@ has a ceiling on its callers. When someone adds a call, the compiler says so at 
 
 ```
 debt: MyApp.Cart.price/1 now calls MyApp.Pricing.compute/2 (pricing v1, due 2027-06-30).
-  Use MyApp.Pricing.quote/2. This raises its ceiling 2 -> 3 (the tag counts as one); CI refuses the rise.
+  Use MyApp.Pricing.quote/2. This raises its ceiling 2 -> 3; CI refuses the rise.
 ```
 
 The installer sets up the compiler and tracer that this needs. By hand, and for the limits (what is not
@@ -99,6 +99,11 @@ counted, deadlines, umbrellas, the cost of compiling), see the [debt tags guide]
 A rule's `tier:` says what a violation does: `:hard` fails the run (the default for ceiling rules),
 `:reviewed` passes but is listed as `REVIEW` for the reviewer, `:advisory` is only reported. A count that
 could not be made (an unreadable file, a missing path) is an error, never a zero.
+
+When the team agrees to a rise on a hard ceiling rule, `allow_rise: [to: 120, reason: "..."]` turns a rise
+against the base branch into `REVIEW` while the rule's total stays at or below `to`; above it, the run still
+fails. The room up to `to` stays open to every pull request until the line is deleted, and every `--base`
+run lists it. See the [CI guide](guides/ci.md).
 
 ## Guides
 

@@ -38,12 +38,16 @@ defmodule DebtCeiling.Format.Terminal do
   defp rise_hint(%Report{mode: :update}), do: []
 
   defp rise_hint(%Report{outcomes: outcomes}) do
-    if Enum.any?(outcomes, &(&1.status == :fail and :rise in &1.reasons)),
-      do: [
-        "",
-        "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
-      ],
-      else: []
+    # A reviewed rule that rose over its committed file has its own next step in its note.
+    if Enum.any?(
+         outcomes,
+         &(&1.status == :fail and :rise in &1.reasons and :uncommitted_rise not in &1.reasons)
+       ),
+       do: [
+         "",
+         "Remove what was added. If the rise is agreed, mix help debt_ceiling.update says how to land it."
+       ],
+       else: []
   end
 
   defp overdue(%Report{overdue: []}, _ansi?), do: []
@@ -71,14 +75,15 @@ defmodule DebtCeiling.Format.Terminal do
     removed_rules: "Removed rules",
     changed_rules: "Changed rules",
     missing_base_baselines: "Rules with no baseline on the base branch",
-    changed_settings: "Changed settings (they apply to the rules on debt tags)"
+    changed_settings: "Changed settings (they apply to the rules on debt tags)",
+    raised_allowances: "Rules that now allow a rise (allow_rise: is new or higher)"
   ]
 
   defp lifecycle(lifecycle) do
     for {key, label} <- @lifecycle_labels,
         names = Map.get(lifecycle, key, []),
         names != [] do
-      "#{label}: #{Enum.map_join(names, ", ", &to_string/1)}"
+      "#{label}: #{oneline(Enum.map_join(names, ", ", &to_string/1))}"
     end
   end
 
@@ -102,8 +107,16 @@ defmodule DebtCeiling.Format.Terminal do
       Enum.map(o.resolved, &finding("-", &1, message)) ++
       signal_findings(o, message) ++
       Enum.map(notes(o), &"  note: #{oneline(&1)}") ++
-      if(message, do: ["  #{oneline(message)}"], else: [])
+      message_lines(message)
   end
+
+  # The rule's message is the author's text: their lines are kept, indented under the rule, and each is
+  # escaped like any line.
+  defp message_lines(nil), do: []
+  defp message_lines(message), do: Enum.map(Words.author_lines(message), &indent(&1, "  "))
+
+  defp indent("", _by), do: ""
+  defp indent(line, by), do: by <> line
 
   defp header(%Outcome{} = o, ansi?) do
     {label, color} =
@@ -132,13 +145,12 @@ defmodule DebtCeiling.Format.Terminal do
 
   defp counts(%Outcome{} = o), do: Words.count(o.total || length(o.findings), "finding")
 
-  # `total (baseline n, base n)`, leaving out a side that has no total, and ending with `remark` when given.
-  defp totals(total, baseline_total, base_total, remark \\ nil) do
+  # `total (baseline n, base n)`, leaving out a side that has no total.
+  defp totals(total, baseline_total, base_total) do
     extras =
       [baseline: baseline_total, base: base_total]
       |> Enum.filter(fn {_, v} -> is_integer(v) end)
       |> Enum.map(fn {k, v} -> "#{k} #{v}" end)
-      |> Enum.concat(List.wrap(remark))
       |> Enum.join(", ")
 
     if extras == "", do: "#{total}", else: "#{total} (#{extras})"
@@ -148,13 +160,13 @@ defmodule DebtCeiling.Format.Terminal do
   defp notes(%Outcome{notes: notes, group_notes: group_notes}), do: notes -- group_notes
 
   # A grouped ceiling's groups that rose or are new. A debt tag's group says why the code is debt and what
-  # to use instead, which the tag's own finding holds; its count includes the tag itself.
+  # to use instead, which the tag's own finding holds.
   defp groups(%Outcome{groups: groups, findings: findings}) do
     tags = for %{kind: :debt_tag, key: key} = f <- findings, into: %{}, do: {List.last(key), f}
 
     for g <- groups, g.status in [:rose, :new] do
       tag = tags[g.group]
-      counts = totals(g.total, g.baseline_total, g.base_total, tag && "the tag counts as one")
+      counts = totals(g.total, g.baseline_total, g.base_total)
       "  #{g.status} #{oneline(g.group)}: #{counts}#{why(tag)}"
     end
   end
@@ -167,17 +179,23 @@ defmodule DebtCeiling.Format.Terminal do
   end
 
   defp rose({key, old, new}, findings),
-    do: "  #{oneline(Enum.join(key, " "))}: #{old} -> #{new}#{lines(key, findings)}"
+    do: "  " <> oneline("#{Enum.join(key, " ")}: #{old} -> #{new}#{lines(key, findings)}")
 
   @max_lines 10
 
   # Which of a row's findings are new is not known (a baseline holds counts), so all their lines are
-  # listed. A key that does not name the file cannot say where the lines are.
+  # listed. A key that does not name the file cannot say where the lines are. Findings that do not each
+  # count 1 are counted too, so that their number is not read as the row's.
   defp lines(key, findings) do
-    lines = for f <- findings, f.key == key, f.file in key, f.line, uniq: true, do: f.line
+    mine = for f <- findings, f.key == key, do: f
+    lines = for f <- mine, f.file in key, f.line, uniq: true, do: f.line
+    counted = if Enum.all?(mine, &(&1.count == 1)), do: [], else: [Words.count(mine, "finding")]
 
     # A call a template makes has no line in its caller's file: it says where it is written.
-    lines_text(lines |> Enum.sort() |> Enum.split(@max_lines)) <> written_at(key, findings)
+    place = lines_text(lines |> Enum.sort() |> Enum.split(@max_lines))
+    shown = counted ++ place
+
+    if(shown == [], do: "", else: " (#{Enum.join(shown, ", ")})") <> written_at(key, findings)
   end
 
   defp written_at(key, findings) do
@@ -191,10 +209,10 @@ defmodule DebtCeiling.Format.Terminal do
 
   defp lines_text(split) do
     case split do
-      {[], []} -> ""
-      {[line], []} -> " (line #{line})"
-      {lines, []} -> " (lines #{Enum.join(lines, ", ")})"
-      {lines, more} -> " (lines #{Enum.join(lines, ", ")} and #{length(more)} more)"
+      {[], []} -> []
+      {[line], []} -> ["line #{line}"]
+      {lines, []} -> ["lines #{Enum.join(lines, ", ")}"]
+      {lines, more} -> ["lines #{Enum.join(lines, ", ")} and #{length(more)} more"]
     end
   end
 
@@ -218,18 +236,7 @@ defmodule DebtCeiling.Format.Terminal do
     end
   end
 
-  # One line: newlines become `\n`, other control characters (ESC included) become `\xNN`.
-  defp oneline(text) do
-    text
-    |> String.replace("\n", "\\n")
-    # The pattern matches one byte in 0x00-0x1F or 0x7F, so the match is always a single byte.
-    |> String.replace(
-      ~r/[\x00-\x1f\x7f]/,
-      fn <<c>> ->
-        "\\x" <> String.pad_leading(Integer.to_string(c, 16), 2, "0")
-      end
-    )
-  end
+  defp oneline(text), do: Words.escape_line(text)
 
   # `IO.ANSI.format/2` appends the reset itself.
   defp paint(text, color, true),

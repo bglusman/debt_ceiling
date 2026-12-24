@@ -9,6 +9,7 @@ defmodule DebtCeiling.Files do
   # path relative to the project root. Paths and excludes are normalized (`./lib`, `lib/`, `lib//x`).
 
   alias DebtCeiling.{Config, ManyFiles, Rule}
+  alias DebtCeiling.Runner.Once
 
   @default_glob "**/*.{ex,exs}"
   @glob_chars ["*", "?", "[", "{"]
@@ -44,6 +45,39 @@ defmodule DebtCeiling.Files do
       under_prefix?(path, prefixes) or Enum.any?(patterns, &glob_match?(&1, path))
     end)
     |> Enum.sort()
+  end
+
+  @doc """
+  What `list/3` gives for each of the rule's paths, with the listing shared by the rules of a run.
+
+  A directory is listed once with every file in it (`"**/*"`) per run, and each rule takes the files that
+  match its own `glob` from that, the same files as `list/3`. A glob that reaches only a few directories
+  deep, and a path that is a file, are listed as they are. Pass the result to `for_rule/4`. Without a run
+  (`once` is nil) nothing is kept.
+  """
+  @spec listed(Config.t(), Rule.t(), String.t(), DebtCeiling.Runner.Once.t() | nil) :: %{
+          String.t() => [String.t()]
+        }
+  def listed(%Config{root: root} = config, %Rule{} = rule, glob, once) do
+    paths = Enum.map(rule.paths || config.paths, &normalize/1)
+
+    Map.new(paths, fn path ->
+      if levels(glob) == nil and not File.regular?(Path.join(root, path)) do
+        all = Once.run(once, {:listing, root, path}, fn -> list(root, path, "**/*") end)
+        {path, matching(all, path, glob)}
+      else
+        {path, list(root, path, glob)}
+      end
+    end)
+  end
+
+  # The files of a directory's listing that `list/3` would give for `glob`: it matches the path from the
+  # directory.
+  defp matching(all, path, glob) do
+    regex = regex!(glob)
+    prefix = if path == "", do: "", else: path <> "/"
+
+    Enum.filter(all, &glob_match?(regex, String.replace_prefix(&1, prefix, "")))
   end
 
   defmodule Error do

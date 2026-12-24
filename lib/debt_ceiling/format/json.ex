@@ -14,7 +14,8 @@ defmodule DebtCeiling.Format.JSON do
   entry is `{"key", "before", "counted"}`: `before` is the base branch's row when the total rose
   against the base branch, otherwise the committed row.
 
-  `lifecycle` lists rule names as `new_rules`, `removed_rules`, `changed_rules` and `missing_base_baselines`,
+  `lifecycle` lists rule names as `new_rules`, `removed_rules`, `changed_rules`, `missing_base_baselines`
+  and `raised_allowances` (the rules whose `allow_rise:` is new or has a higher `to` than the base side's),
   and `changed_settings`: the top-level `"strict"`, `"deadlines"` and `"debt_tags"` that differ from the base
   side's, which also puts the rules on debt tags in `changed_rules`.
 
@@ -31,9 +32,18 @@ defmodule DebtCeiling.Format.JSON do
   `"warn"`), and `null` when it is not overdue. `invalid_deadline` is `{"problems", "on_due"}` when the tag has problems that may hide a
   deadline.
 
-  Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_fall"`,
-  `"no_baseline"`, `"overdue"`, `"error"` and `"violation"` (see `DebtCeiling.Outcome`); it is empty for a
-  rule that passes. Each finding has `"violation"`, true where a signal source judged it over its limit.
+  Each rule has `"reasons"`, a list of why it is not simply passing, out of `"rise"`, `"uncommitted_rise"`,
+  `"uncommitted_fall"`, `"stale_baseline"`, `"no_baseline"`, `"overdue"`, `"error"` and `"violation"` (see `DebtCeiling.Outcome`); it is empty for a
+  rule that passes. Each finding has `"violation"`, true where a signal source judged it over its limit, and
+  `"count"`, what it adds to its key's row in a ceiling's baseline (1, unless the source says otherwise; a debt
+  tag's own finding has 0). A ceiling's `"total"` is the sum of the counts, so it is not the number of
+  findings where they differ.
+
+  `allow_rise` is null unless the rule sets `allow_rise:` (a hard ceiling rule): `{"to", "reason",
+  "applied", "left"}`, where `applied` is true when it is why a rise against the base branch did not fail
+  (a `"review"`; never for a rule whose `"status"` is `"fail"`; `"violation"` stays true and the rule's
+  `"notes"` say what was allowed) and `left` is what the base branch's total leaves under `to`, null without
+  a base total.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "base", "status"}`: `baseline_total` is null when the
@@ -85,7 +95,14 @@ defmodule DebtCeiling.Format.JSON do
 
   defp lifecycle(lifecycle) do
     Map.new(
-      [:new_rules, :removed_rules, :changed_rules, :missing_base_baselines, :changed_settings],
+      [
+        :new_rules,
+        :removed_rules,
+        :changed_rules,
+        :missing_base_baselines,
+        :changed_settings,
+        :raised_allowances
+      ],
       fn key ->
         {to_string(key), lifecycle |> Map.get(key, []) |> Enum.map(&to_string/1)}
       end
@@ -117,6 +134,7 @@ defmodule DebtCeiling.Format.JSON do
           %{"key" => Enum.map(key, &text/1), "before" => before, "counted" => counted}
         end),
       "groups" => Enum.map(o.groups, &group/1),
+      "allow_rise" => allow_rise(o.allow_rise),
       "violation" => o.violation,
       "error" => text(o.error),
       "notes" => Enum.map(o.notes, &text/1),
@@ -124,6 +142,11 @@ defmodule DebtCeiling.Format.JSON do
       "findings" => findings(o)
     }
   end
+
+  defp allow_rise(nil), do: nil
+
+  defp allow_rise(%{to: to, reason: reason, applied: applied, left: left}),
+    do: %{"to" => to, "reason" => text(reason), "applied" => applied, "left" => left}
 
   defp group(g) do
     %{
@@ -168,6 +191,7 @@ defmodule DebtCeiling.Format.JSON do
       "message" => text(f.message),
       "fingerprint" => f.fingerprint,
       "violation" => f.violation,
+      "count" => f.count,
       "data" => json_value(f.data),
       "state" => state
     }

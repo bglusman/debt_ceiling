@@ -7,7 +7,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
   describe "failing a compile" do
     test "a strict tag's new call fails it with --warnings-as-errors only", %{tmp_dir: dir} do
       shop(dir, %{"lib/pricing.ex" => strict(@pricing), "lib/orders.ex" => with_new_call()})
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
 
       assert {0, [warning, "debt: 1 known" <> _], _} = compile(dir)
 
@@ -19,13 +19,33 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       assert {0, [^warning], _} = compile(dir, ["--no-deps-check", "--no-start"])
     end
 
+    test "a strict tag's new call through apply/3 or Function.capture/3 fails it too", %{
+      tmp_dir: dir
+    } do
+      orders = """
+      defmodule Shop.Orders do
+        def total(x), do: Shop.Pricing.compute(x, 2)
+        def tax(x), do: apply(Shop.Pricing, :compute, [x, 3])
+        def fee(x), do: Function.capture(Shop.Pricing, :compute, 2).(x, 4)
+      end
+      """
+
+      shop(dir, %{"lib/pricing.ex" => strict(@pricing), "lib/orders.ex" => orders})
+      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+
+      assert {0, [tax, fee, "debt: 1 known" <> _], _} = compile(dir)
+      assert tax =~ "debt: Shop.Orders.tax/1 now calls Shop.Pricing.compute/2"
+      assert fee =~ "debt: Shop.Orders.fee/1 now calls Shop.Pricing.compute/2"
+      assert {1, _, _} = compile(dir, ["--warnings-as-errors"])
+    end
+
     test "any new call fails it with strict: true and the elixirc option", %{tmp_dir: dir} do
       shop(dir, %{
         "mix.exs" => mix_exs(:shop, "", ", warnings_as_errors: true"),
         "lib/orders.ex" => with_new_call()
       })
 
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
 
       assert {0, ["debt: Shop.Orders.tax/1 now calls" <> _ | _], _} = compile(dir)
 
@@ -33,7 +53,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       assert {1, _, _} = compile(dir)
       assert {0, _, _} = compile(dir, ["--no-warnings-as-errors"])
 
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}, {tax_row(), 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}, {tax_row(), 1}])
       assert {0, [], _} = compile(dir)
     end
 
@@ -45,7 +65,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
         "lib/orders.ex" => with_new_call()
       })
 
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
       assert {0, ["debt: Shop.Orders.tax/1 now calls" <> _ | _], _} = compile(dir)
     end
   end
@@ -53,7 +73,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
   describe "a build that lost a beam" do
     test "is reported, as Mix does not compile the file again", %{tmp_dir: dir} do
       shop(dir, %{"lib/orders.ex" => with_new_call()})
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
       assert {0, [_ | _], _} = compile(dir)
 
       File.rm!(Path.join(dir, "_build/dev/lib/shop/ebin/Elixir.Shop.Pricing.beam"))
@@ -122,7 +142,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
     @tag :unreadable_dir
     test "is said, and nothing is judged, not even a crash of the compile", %{tmp_dir: dir} do
       shop(dir, %{"lib/sub/c.ex" => "defmodule Shop.C do\nend\n"})
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
       assert {0, _, _} = compile(dir)
       File.chmod!(Path.join(dir, "lib/sub"), 0o000)
       on_exit(fn -> File.chmod(Path.join(dir, "lib/sub"), 0o755) end)
@@ -165,7 +185,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       })
 
       assert {0, ["debt: Shop.Pricing.compute/2 is tagged as debt (slow)" <> _], _} = compile(dir)
-      baseline(dir, [{[".debt_ceiling.exs", "(tag)", "Shop.Pricing.compute/2"], 1}])
+      baseline(dir, [{[".debt_ceiling.exs", "(tag)", "Shop.Pricing.compute/2"], 0}])
 
       assert {0, [@no_docs, "debt: Shop.Orders.total/1 now calls Shop.Pricing" <> _], _} =
                compile(dir)
@@ -178,7 +198,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
         "lib/pricing.ex" => strict(@pricing)
       })
 
-      baseline(dir, [{@tag_row, 1}])
+      baseline(dir, [{@tag_row, 0}])
 
       for config <- ["[]", "[strict: true]"] do
         write(dir, %{".debt_ceiling.exs" => config})
@@ -308,7 +328,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       tmp_dir: dir
     } do
       shop(dir, %{"lib/orders.ex" => with_new_call()})
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
 
       write(dir, %{
         "check.exs" => """
@@ -340,7 +360,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
 
     test "a deleted file's call record goes, and its calls with it", %{tmp_dir: dir} do
       shop(dir)
-      baseline(dir, [{@tag_row, 1}, {@total_row, 1}])
+      baseline(dir, [{@tag_row, 0}, {@total_row, 1}])
       assert {0, [_], _} = compile(dir)
       assert length(records(dir)) == 2
 
@@ -348,7 +368,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingProblemsTest do
       write(dir, %{"lib/moved.ex" => String.replace(@orders, "Shop.Orders", "Shop.Moved")})
 
       assert {0, [line], _} = compile(dir)
-      assert line =~ "Its ceiling of 2 holds"
+      assert line =~ "Its ceiling of 1 holds"
       assert length(records(dir)) == 2
     end
   end

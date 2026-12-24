@@ -76,7 +76,8 @@ defmodule DebtCeiling.Format.TerminalTest do
             removed_rules: [:old],
             changed_rules: [:chg],
             missing_base_baselines: [:lost],
-            changed_settings: [:deadlines, :strict]
+            changed_settings: [:deadlines, :strict],
+            raised_allowances: [:debt]
           }
         ],
         extra
@@ -99,6 +100,7 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert out =~ "Changed rules: chg\n"
     assert out =~ "Rules with no baseline on the base branch: lost\n"
     assert out =~ "Changed settings (they apply to the rules on debt tags): deadlines, strict\n"
+    assert out =~ "Rules that now allow a rise (allow_rise: is new or higher): debt\n"
   end
 
   test "a lifecycle without missing base baselines renders without that line" do
@@ -128,6 +130,9 @@ defmodule DebtCeiling.Format.TerminalTest do
     refute text(report(outcomes: [%{debt | status: :pass}])) =~ "mix help"
     refute text(report(outcomes: [%{debt | reasons: [:uncommitted_fall]}])) =~ "mix help"
     refute text(report(mode: :update)) =~ "mix help"
+
+    # A reviewed rule's rise over its file has the next step in its own note.
+    refute text(report(outcomes: [%{debt | reasons: [:rise, :uncommitted_rise]}])) =~ "mix help"
   end
 
   test "baseline without base omits the base clause" do
@@ -388,6 +393,151 @@ defmodule DebtCeiling.Format.TerminalTest do
     assert render.([at.("lib/a.ex", 3, ["cycle"])], [{["cycle"], 0, 1}]) =~ "\n  cycle: 0 -> 1\n"
   end
 
+  test "findings of a measuring rule are not shown as the total" do
+    measured = fn line, count ->
+      finding(:debt, "lib/a.ex", "m", key: ["lib/a.ex"], count: count) |> Map.put(:line, line)
+    end
+
+    render = fn findings, rose ->
+      o = %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        violation: true,
+        total: Enum.sum(Enum.map(findings, & &1.count)),
+        findings: findings,
+        rose: rose
+      }
+
+      Terminal.render(%Report{root: "/p", mode: :check, outcomes: [o]}, ansi: false)
+      |> IO.iodata_to_binary()
+    end
+
+    # Two findings, 130 over the limit: the row says 130, the findings say they are two.
+    out = render.([measured.(3, 100), measured.(40, 30)], [{["lib/a.ex"], 20, 130}])
+    assert out =~ "\n  lib/a.ex: 20 -> 130 (2 findings, lines 3, 40)\n"
+    assert out =~ "FAIL debt: 130"
+
+    # Findings that each count 1 read as before.
+    assert render.([measured.(3, 1), measured.(40, 1)], [{["lib/a.ex"], 0, 2}]) =~
+             "\n  lib/a.ex: 0 -> 2 (lines 3, 40)\n"
+
+    assert render.([measured.(nil, 5)], [{["lib/a.ex"], 0, 5}]) =~
+             "\n  lib/a.ex: 0 -> 5 (1 finding)\n"
+  end
+
+  test "a rule's message keeps the author's lines, indented under the rule, and escapes the rest" do
+    message = "Read config through Settings.\n\n  See the guide.\e[31m\n"
+
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      violation: true,
+      total: 2
+    }
+
+    out =
+      Terminal.render(%{report() | outcomes: [o], rules: %{debt: rule(:debt, :ceiling, message)}},
+        ansi: false
+      )
+      |> IO.iodata_to_binary()
+
+    assert out =~ "\n  Read config through Settings.\n\n    See the guide.\\x1B[31m\n"
+    refute out =~ "\\n"
+  end
+
+  test "text from outside the config cannot start a line of its own" do
+    forged = "x\nFAIL forged: 0"
+
+    o = %Outcome{
+      rule: :debt,
+      policy: :ceiling,
+      tier: :hard,
+      status: :fail,
+      total: 1,
+      error: forged,
+      notes: [forged],
+      violation: true,
+      rose: [{[forged], 0, 1}]
+    }
+
+    out =
+      Terminal.render(
+        %{report() | outcomes: [o], notes: [forged], lifecycle: %{new_rules: [:"a\nb"]}},
+        ansi: false
+      )
+      |> IO.iodata_to_binary()
+
+    refute out =~ "\nFAIL forged"
+    refute out =~ "\na\nb"
+  end
+
+  describe "no text of a scanned file is a command for a CI" do
+    @hostile [
+      "::error title=forged::boom.md",
+      "  ::warning::x",
+      "lib/a ##[error]forged",
+      "lib/ctl\u0085\u2028\u2029\u202E\u2066.ex"
+    ]
+
+    # What GitHub's runner would take: a line that starts with `::` once its start is trimmed, or has
+    # `##[` anywhere; and what moves or hides text in a terminal.
+    defp commands?(out) do
+      Enum.any?(String.split(out, "\n"), &(String.trim_leading(&1) =~ ~r/^::|##\[/)) or
+        out =~ ~r/[\x{80}-\x{9f}\x{2028}\x{2029}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u
+    end
+
+    test "in file names, keys, groups, findings, notes and errors" do
+      for bad <- @hostile do
+        o = %Outcome{
+          rule: :debt,
+          policy: :ceiling,
+          tier: :hard,
+          status: :fail,
+          total: 5,
+          baseline_total: 3,
+          violation: true,
+          error: bad,
+          notes: [bad],
+          rose: [{[bad], 1, 3}, {["lib/a.ex", "x"], 1, 3}],
+          groups: [%{group: bad, status: :rose, total: 2, baseline_total: 1, base_total: 1}],
+          findings: [
+            finding(:debt, "lib/a.ex", bad,
+              key: ["lib/a.ex", "x"],
+              data: %{at: %{file: bad, line: 2}}
+            )
+          ],
+          new: [finding(:debt, bad, bad)]
+        }
+
+        out =
+          text(%{report() | outcomes: [o], notes: [bad], lifecycle: %{new_rules: [:"#{bad}"]}})
+
+        refute commands?(out), "printed as it is: #{inspect(bad)}\n#{out}"
+      end
+    end
+
+    test "in an author's message, too" do
+      message = "::error::mine\n##[error]mine\n  ::x"
+
+      o = %Outcome{
+        rule: :debt,
+        policy: :ceiling,
+        tier: :hard,
+        status: :fail,
+        total: 5,
+        violation: true
+      }
+
+      out = text(%{report() | outcomes: [o], rules: %{debt: rule(:debt, :ceiling, message)}})
+      refute commands?(out)
+      assert out =~ "\\::error::mine"
+    end
+  end
+
   test "a finding whose message is the rule's own leaves it to the rule's line" do
     render = fn violation ->
       o = %Outcome{
@@ -589,13 +739,13 @@ defmodule DebtCeiling.Format.TerminalTest do
     out = text(report(outcomes: [o.("MyApp.Pricing.quote/2")]))
 
     assert out =~
-             "\n  rose MyApp.Pricing.compute/2: 4 (baseline 2, the tag counts as one): pricing v1. Use MyApp.Pricing.quote/2.\n"
+             "\n  rose MyApp.Pricing.compute/2: 4 (baseline 2): pricing v1. Use MyApp.Pricing.quote/2.\n"
 
     refute out =~ "note: MyApp.Pricing.compute/2 rose"
     # A group that is no tag's has nothing to add.
     assert out =~ "\n  rose Other.f/0: 1 (baseline 0)\n"
 
     assert text(report(outcomes: [o.(nil)])) =~
-             "(baseline 2, the tag counts as one): pricing v1.\n"
+             "(baseline 2): pricing v1.\n"
   end
 end

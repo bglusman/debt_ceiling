@@ -16,6 +16,11 @@ defmodule DebtCeiling.Sources.OptionChecks do
   end
 
   @doc false
+  # `:ok` when `exempt_marker:` is absent, a non-empty string, or a regex that matches no empty text.
+  @spec check_exempt_marker(keyword()) :: :ok | {:error, String.t()}
+  def check_exempt_marker(opts), do: DebtCeiling.Exempt.validate(opts)
+
+  @doc false
   # `:ok` when `allowed_in:` is absent or a list of valid globs.
   @spec check_allowed_in(keyword()) :: :ok | {:error, String.t()}
   def check_allowed_in(opts) do

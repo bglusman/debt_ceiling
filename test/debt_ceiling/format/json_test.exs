@@ -33,7 +33,8 @@ defmodule DebtCeiling.Format.JSONTest do
         removed_rules: [],
         changed_rules: [:c],
         missing_base_baselines: [:m],
-        changed_settings: [:deadlines]
+        changed_settings: [:deadlines],
+        raised_allowances: [:r]
       },
       notes: ["hi"],
       outcomes: [
@@ -79,7 +80,8 @@ defmodule DebtCeiling.Format.JSONTest do
              "removed_rules" => [],
              "changed_rules" => ["c"],
              "missing_base_baselines" => ["m"],
-             "changed_settings" => ["deadlines"]
+             "changed_settings" => ["deadlines"],
+             "raised_allowances" => ["r"]
            }
 
     assert d["written"] == [
@@ -92,7 +94,7 @@ defmodule DebtCeiling.Format.JSONTest do
     [ledger, ceiling] = d["rules"]
 
     assert Map.keys(ledger) |> Enum.sort() ==
-             ~w(base_total baseline_total error findings groups name notes policy reasons rose status tier total violation)
+             ~w(allow_rise base_total baseline_total error findings groups name notes policy reasons rose status tier total violation)
 
     assert ledger["name"] == "r"
     assert ledger["policy"] == "ledger"
@@ -107,8 +109,10 @@ defmodule DebtCeiling.Format.JSONTest do
     n = Enum.find(ledger["findings"], &(&1["file"] == "lib/n.ex"))
 
     assert Map.keys(n) |> Enum.sort() ==
-             ~w(data file fingerprint key kind line message rule scope state violation)
+             ~w(count data file fingerprint key kind line message rule scope state violation)
 
+    assert n["count"] == 1
+    assert hd(ceiling["findings"])["count"] == 1
     assert n["scope"] == "Foo.Bar.baz/2"
     assert n["key"] == ["lib/n.ex"]
     assert n["data"]["pair"] == "{1, 2}"
@@ -123,6 +127,39 @@ defmodule DebtCeiling.Format.JSONTest do
     assert ceiling["base_total"] == 2
     assert hd(ceiling["findings"])["state"] == nil
     assert hd(ceiling["findings"])["scope"] == nil
+  end
+
+  test "a finding's count is its own, not 1" do
+    outcome = %Outcome{
+      rule: :r,
+      policy: :ceiling,
+      tier: :hard,
+      status: :pass,
+      total: 42,
+      findings: [finding("lib/a.ex", count: 42), finding("lib/b.ex", count: 0)]
+    }
+
+    report = decode(%Report{root: "/p", mode: :check, outcomes: [outcome]})
+    assert [%{"findings" => findings, "total" => 42}] = report["rules"]
+    assert Enum.map(findings, & &1["count"]) == [42, 0]
+  end
+
+  test "a rule's allow_rise is reported with whether it was used" do
+    outcome = fn allow ->
+      %Outcome{rule: :r, policy: :ceiling, tier: :hard, status: :review, allow_rise: allow}
+    end
+
+    allow = %{to: 24, reason: "tenant migration", applied: true, left: 4}
+    json = %{"to" => 24, "reason" => "tenant migration", "applied" => true, "left" => 4}
+
+    for {given, expected} <- [
+          {nil, nil},
+          {allow, json},
+          {%{allow | applied: false, left: nil}, %{json | "applied" => false, "left" => nil}}
+        ] do
+      report = decode(%Report{root: "/p", mode: :check, outcomes: [outcome.(given)]})
+      assert [%{"allow_rise" => ^expected}] = report["rules"]
+    end
   end
 
   test "an atom key and a string key of the same name are both kept" do

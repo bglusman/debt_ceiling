@@ -58,7 +58,7 @@ defmodule DebtCeiling.CallsTest do
   # The files without a current record, with the reason.
   defp stale(ctx, files), do: ctx.root |> Calls.load(files, ctx.calls) |> elem(1)
 
-  defp put_stored(ctx, rel, outline, format \\ 2, version \\ Calls.version()) do
+  defp put_stored(ctx, rel, outline, format \\ 3, version \\ Calls.version()) do
     File.mkdir_p!(ctx.calls)
     term = {:debt_ceiling_calls, format, version, outline}
     File.write!(Calls.record_path(ctx.calls, rel), :erlang.term_to_binary(term))
@@ -291,7 +291,12 @@ defmodule DebtCeiling.CallsTest do
     end
 
     test "a record of another version or format is outdated, whatever it holds", ctx do
-      for {format, version} <- [{2, "0.0.0-other"}, {1, Calls.version()}, {3, Calls.version()}],
+      for {format, version} <- [
+            {3, "0.0.0-other"},
+            {1, Calls.version()},
+            {2, Calls.version()},
+            {4, Calls.version()}
+          ],
           outline <- [:anything, record(ctx.root, "lib/a.ex")] do
         put_stored(ctx, "lib/a.ex", outline, format, version)
 

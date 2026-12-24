@@ -2,9 +2,9 @@ defmodule Mix.Tasks.DebtCeiling.Report do
   @shortdoc "Prints or writes the debt report without touching baselines"
 
   @moduledoc """
-  Renders the report for the current checkout. It judges as `mix debt_ceiling --check` does (an
-  uncommitted fall, or a missing baseline, is a failure in it), writes nothing under `.debt_ceiling/`, and
-  exits 0 whatever the outcomes (use `mix debt_ceiling --check` to gate).
+  Renders the report for the current checkout. It judges as `mix debt_ceiling --check` does (a rise, a
+  committed file that is not the count, or a missing baseline, is a failure in it), writes nothing under
+  `.debt_ceiling/`, and exits 0 whatever the outcomes (use `mix debt_ceiling --check` to gate).
 
       mix debt_ceiling.report [--format terminal|json] [--base REF] [--rule NAME]... [--today YYYY-MM-DD] [--out PATH]
 

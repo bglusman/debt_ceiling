@@ -21,9 +21,10 @@ defmodule DebtCeiling.Sources.DebtTags do
   ## What it counts
 
   One finding for each call in the rule's files, with the key `[file, caller, callee]`, and one for each
-  tag, with the key `[file, "(tag)", callee]`. The tag's own finding keeps its ceiling when nobody calls
-  the code, so the first new call is a rise; a total is thus the calls plus one. A tag in a dependency's
-  own code counts from its first call on; tag it in `debt_tags:` to refuse that one too.
+  tag, with the key `[file, "(tag)", callee]` and `count: 0`. The tag's own finding adds nothing to the
+  total, but its row keeps a ceiling of 0 when nobody calls the code, so the first new call is a rise, not
+  a new group. A tag in a dependency's own code has a row from its first call on; tag it in `debt_tags:`
+  to refuse that one too.
 
   Mix does not compile `.exs` files (scripts and tests), so their calls are not recorded. One named in the
   rule's own `paths:` fails the rule; those in its directories are not counted, and a note gives their
@@ -124,7 +125,7 @@ defmodule DebtCeiling.Sources.DebtTags do
     Enum.join(
       [
         "Counts each call of a function or module tagged with @doc debt:, @moduledoc debt: or " <>
-          "debt_tags:, and each tag once, with a ceiling for each tag.",
+          "debt_tags:, with a ceiling for each tag. A tag nobody calls has a ceiling of 0.",
         generated,
         "Not counted: calls from the tagged module itself, dynamic calls, and files Mix does not " <>
           "compile (.exs).",
@@ -242,6 +243,7 @@ defmodule DebtCeiling.Sources.DebtTags do
       file: file,
       line: tag.line,
       key: key,
+      count: 0,
       message: "#{Join.callee_name(tag.target)} is tagged as debt: #{why(tag)}#{problems}",
       data:
         Map.merge(

@@ -39,7 +39,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                removed_rules: [:removed],
                changed_rules: [:changed],
                missing_base_baselines: [],
-               changed_settings: []
+               changed_settings: [],
+               raised_allowances: []
              }
 
       assert %Outcome{status: :pass, base_total: nil, notes: ["new rule: 4"]} =
@@ -172,7 +173,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                removed_rules: [],
                changed_rules: [],
                missing_base_baselines: [],
-               changed_settings: []
+               changed_settings: [],
+               raised_allowances: []
              }
 
       assert [note] = report.notes
@@ -207,7 +209,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                removed_rules: [],
                changed_rules: [],
                missing_base_baselines: [],
-               changed_settings: []
+               changed_settings: [],
+               raised_allowances: []
              }
 
       assert %Outcome{status: :fail, base_total: 1, total: 5, notes: notes} =
@@ -331,7 +334,7 @@ defmodule DebtCeiling.Runner.BaseSideTest do
             {"# rule: hard\n<<<<<<< HEAD\nlib/a.ex\t1\n=======\n>>>>>>> x\n",
              "it has merge conflict markers"},
             {"# rule: hard\n# version: 0\nlib/a.ex\t1\n", "unsupported version"},
-            {"lib/a.ex\tzero\n", "count must be a positive integer"}
+            {"lib/a.ex\tzero\n", "count must be a non-negative integer"}
           ] do
         File.rm_rf!(Path.join(repo, ".debt_ceiling"))
         GitRepo.git(repo, ["checkout", "-q", "--orphan", "base-#{:erlang.phash2(broken)}"])
@@ -437,7 +440,8 @@ defmodule DebtCeiling.Runner.BaseSideTest do
                removed_rules: [],
                changed_rules: [],
                missing_base_baselines: [],
-               changed_settings: []
+               changed_settings: [],
+               raised_allowances: []
              }
 
       assert report.notes == []

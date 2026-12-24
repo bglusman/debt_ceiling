@@ -172,6 +172,196 @@ defmodule DebtCeiling.Policy.CeilingTest do
     refute Ceiling.evaluate(rule(), findings(%{"a" => 2}), baseline(%{"a" => 2}), 2).violation
   end
 
+  describe "allow_rise" do
+    defp allowing(opts \\ [], to \\ 24, tier \\ :hard) do
+      Rule.new(
+        name: :r,
+        source: __MODULE__,
+        policy: :ceiling,
+        tier: tier,
+        opts: [allow_rise: [to: to, reason: "tenant migration"]] ++ opts
+      )
+    end
+
+    defp total(n), do: findings(%{"a" => n})
+    defp committed(n), do: baseline(%{"a" => n})
+
+    test "a rise against the base branch within `to` is a review, with a note" do
+      out = Ceiling.evaluate(allowing(), total(22), committed(22), committed(20))
+
+      assert %Outcome{status: :review, violation: true, total: 22, base_total: 20} = out
+      assert out.reasons == [:rise]
+      assert out.allow_rise == %{to: 24, reason: "tenant migration", applied: true, left: 4}
+
+      assert out.notes == [
+               "rose from 20 to 22 against the base branch",
+               "allow_rise: the total rose from 20 to 22 against the base branch, which is " <>
+                 "allowed up to 24, leaving 2: tenant migration"
+             ]
+
+      # Up to and including `to`, whatever the base's total was.
+      assert Ceiling.evaluate(allowing(), total(24), committed(24), committed(1)).status ==
+               :review
+    end
+
+    test "above `to` it fails, and the note says by how much" do
+      out = Ceiling.evaluate(allowing(), total(27), committed(27), committed(20))
+
+      assert %Outcome{status: :fail, violation: true} = out
+      assert out.allow_rise == %{to: 24, reason: "tenant migration", applied: false, left: 4}
+
+      assert out.notes == [
+               "rose from 20 to 27 against the base branch",
+               "allow_rise: the total is 3 above the 24 that allow_rise allows " <>
+                 "(base 20, now 27): tenant migration"
+             ]
+    end
+
+    test "it never excuses a rise over the committed baseline" do
+      # The person did not run update: the file lags the count, as well as the base.
+      out = Ceiling.evaluate(allowing(), total(22), committed(20), committed(20))
+      assert %Outcome{status: :fail, violation: true} = out
+      assert out.allow_rise.applied == false
+      refute Enum.any?(out.notes, &(&1 =~ "which is allowed"))
+
+      # And with no base to compare with.
+      assert Ceiling.evaluate(allowing(), total(22), committed(20), nil).status == :fail
+    end
+
+    test "it does not touch a total that did not rise" do
+      out = Ceiling.evaluate(allowing(), total(20), committed(20), committed(20))
+      assert %Outcome{status: :pass, violation: false} = out
+      assert out.allow_rise == %{to: 24, reason: "tenant migration", applied: false, left: 4}
+
+      # Nothing rose, and the run still says what is open to every pull request.
+      assert out.notes == [
+               "allow_rise: room for 4 more (base 20, up to 24), open to every pull request until " <>
+                 "the line is deleted: tenant migration"
+             ]
+
+      # No base, no such note: it is for a run with `--base`.
+      assert Ceiling.evaluate(allowing(), total(20), committed(20), nil).notes == []
+    end
+
+    test "a base total at `to` or more says the allowance allows nothing and can be deleted" do
+      stale =
+        "allow_rise: the base branch's total is already 24, so allow_rise to: 24 allows nothing " <>
+          "any more and can be deleted"
+
+      out = Ceiling.evaluate(allowing(), total(24), committed(24), committed(24))
+      assert %Outcome{status: :pass, notes: [^stale]} = out
+
+      # A rise from there is above `to`.
+      out = Ceiling.evaluate(allowing(), total(25), committed(25), committed(24))
+      assert out.status == :fail
+      assert List.last(out.notes) == stale
+      assert Enum.any?(out.notes, &(&1 =~ "1 above the 24"))
+
+      # Below `to` it says what is left instead.
+      assert [note] = Ceiling.evaluate(allowing(), total(23), committed(23), committed(23)).notes
+      assert note =~ "room for 1 more (base 23, up to 24)"
+    end
+
+    test "an allowance the base has used up excuses nothing, even when a move lowers the total" do
+      rule = allowing(group_by: 1)
+      base = rows(%{{"a", "A"} => 20, {"a", "B"} => 10})
+      counts = %{{"a", "A"} => 5, {"a", "B"} => 11}
+
+      out = Ceiling.evaluate(rule, calls(counts), rows(counts), base)
+      assert %Outcome{status: :fail, violation: true, total: 16} = out
+      assert out.allow_rise.applied == false
+      assert [note] = Enum.filter(out.notes, &(&1 =~ "allow_rise"))
+      assert note =~ "allows nothing any more and can be deleted"
+    end
+
+    test "a rule without allow_rise, or not hard, is judged as it was" do
+      assert Ceiling.evaluate(rule(), total(22), committed(22), committed(20)).allow_rise == nil
+      assert Ceiling.evaluate(rule(), total(22), committed(22), committed(20)).status == :fail
+
+      out = Ceiling.evaluate(allowing([], 24, :reviewed), total(22), committed(22), committed(20))
+      assert %Outcome{status: :review, allow_rise: nil} = out
+      assert length(out.notes) == 1
+    end
+
+    test "a group's rise against the base is allowed by the rule's total" do
+      rule = allowing(group_by: 1)
+      base = rows(%{{"a", "A"} => 1, {"a", "B"} => 1})
+      counts = %{{"a", "A"} => 1, {"a", "B"} => 2}
+
+      out = Ceiling.evaluate(rule, calls(counts), rows(counts), base)
+      assert %Outcome{status: :review, violation: true, total: 3} = out
+      assert out.allow_rise.applied
+
+      assert List.last(out.notes) =~
+               "allow_rise: the total rose from 2 to 3 against the base branch, which is allowed up to 24"
+
+      # A call moved between groups does not change the total: nothing rose that the allowance is for.
+      moved = %{{"a", "A"} => 0, {"a", "B"} => 2}
+      out = Ceiling.evaluate(rule, calls(moved), rows(moved), base)
+      assert %Outcome{status: :fail, total: 2, violation: true} = out
+      assert out.allow_rise.applied == false
+      assert Enum.any?(out.notes, &(&1 =~ "the total did not rise (base 2, now 2)"))
+      assert Enum.any?(out.notes, &(&1 =~ "rose: B by 1"))
+      refute Enum.any?(out.notes, &(&1 =~ "the total rose from 2 to 2"))
+
+      # Over `to`, or over the committed baseline, it fails.
+      small = allowing([group_by: 1], 2)
+      assert Ceiling.evaluate(small, calls(counts), rows(counts), base).status == :fail
+      assert Ceiling.evaluate(rule, calls(counts), rows(base_counts(base)), base).status == :fail
+    end
+
+    defp base_counts(%Baseline{rows: rows}), do: Map.new(rows, fn {[f, g], n} -> {{f, g}, n} end)
+
+    test "the groups' rises together may use only what the total has left" do
+      # Headroom 2 (base 20, to 22): one group rises by 2 and another falls by 1, so the total rises by 1.
+      rule = allowing([group_by: 1], 22)
+      base = rows(%{{"a", "A"} => 10, {"a", "B"} => 10})
+      counts = %{{"a", "A"} => 9, {"a", "B"} => 12}
+      out = Ceiling.evaluate(rule, calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :review, total: 21} = out
+      assert out.allow_rise.applied
+
+      counts = %{{"a", "A"} => 5, {"a", "B"} => 12, {"a", "C"} => 5}
+      out = Ceiling.evaluate(rule, calls(counts), rows(counts), base)
+
+      assert %Outcome{status: :fail, total: 22, violation: true} = out
+      assert out.allow_rise.applied == false
+
+      assert Enum.any?(
+               out.notes,
+               &(&1 =~ "the groups rose by 7 together over their base totals (B by 2, C by 5)" and
+                   &1 =~ "may rise by 2 at most (base 20, allowed up to 22)")
+             )
+    end
+
+    test "a group the base lacks rises from 0" do
+      rule = allowing([group_by: 1], 22)
+      base = rows(%{{"a", "A"} => 10, {"a", "B"} => 10})
+
+      # A is paid back by 3, B rose by 1 and a new group has 4: the total rose by 2, the groups by 5.
+      counts = %{{"a", "A"} => 7, {"a", "B"} => 11, {"a", "C"} => 4}
+      out = Ceiling.evaluate(rule, calls(counts), rows(counts), base)
+      assert %Outcome{status: :fail, total: 22} = out
+
+      assert Enum.any?(
+               out.notes,
+               &(&1 =~ "rose by 5 together over their base totals (B by 1, C by 4)")
+             )
+    end
+
+    test "a group the committed file has with a higher count is not excused" do
+      rule = allowing(group_by: 1)
+      base = rows(%{{"a", "A"} => 1, {"a", "B"} => 1})
+      counts = %{{"a", "A"} => 1, {"a", "B"} => 2}
+      committed = rows(%{{"a", "A"} => 1, {"a", "B"} => 1})
+
+      out = Ceiling.evaluate(rule, calls(counts), committed, base)
+      assert %Outcome{status: :fail} = out
+      assert out.allow_rise.applied == false
+    end
+  end
+
   describe "group_by" do
     defp grouped(tier \\ :hard, column \\ 1),
       do:
@@ -216,6 +406,61 @@ defmodule DebtCeiling.Policy.CeilingTest do
         base: base,
         status: status
       }
+    end
+
+    # A debt tag's own finding: it has the count 0, so its row is a ceiling of 0.
+    defp tag_finding(group),
+      do:
+        Finding.new(
+          rule: :r,
+          kind: :tag,
+          file: "lib/a.ex",
+          key: ["(tag)", group],
+          count: 0,
+          message: "m"
+        )
+
+    test "a group that has only a row of 0 has the ceiling 0: its first finding is a rise, not new" do
+      zero = rows(%{{"(tag)", "A"} => 0})
+
+      for {committed, base} <- [{zero, nil}, {zero, zero}, {:missing, zero}] do
+        out =
+          Ceiling.evaluate(
+            grouped(),
+            [tag_finding("A")] ++ calls(%{{"b", "A"} => 1}),
+            committed,
+            base
+          )
+
+        assert %Outcome{status: :fail, violation: true, total: 1} = out
+        assert [%{group: "A", status: :rose, total: 1}] = out.groups
+      end
+    end
+
+    test "a tag with no calls and a row of 0 passes, and one that is new is new" do
+      zero = rows(%{{"(tag)", "A"} => 0})
+      fs = [tag_finding("A")]
+
+      assert %Outcome{status: :pass, total: 0, baseline_total: 0, groups: [g]} =
+               Ceiling.evaluate(grouped(), fs, zero, zero)
+
+      assert %{total: 0, baseline_total: 0, base_total: 0, status: :pass} = g
+
+      new = Ceiling.evaluate(grouped(), fs, :missing, rows(%{}))
+      assert [%{group: "A", total: 0, status: :new}] = new.groups
+      assert new.notes == ["no baseline yet", "new A: 0"]
+    end
+
+    test "a group whose tag vanished is gone even when its total was 0" do
+      zero = rows(%{{"(tag)", "A"} => 0})
+
+      for {committed, base, side} <- [{zero, nil, "baseline"}, {zero, zero, "base"}] do
+        out = Ceiling.evaluate(grouped(), [], committed, base)
+        assert [%{group: "A", total: 0, status: :gone}] = out.groups
+        assert [note] = out.notes
+        assert note =~ "gone A (#{side} 0)"
+        assert out.status == :pass
+      end
     end
 
     test "a group's rise fails while the rule's total is unchanged (a call moved between groups)" do

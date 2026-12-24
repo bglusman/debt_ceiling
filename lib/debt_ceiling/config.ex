@@ -41,6 +41,7 @@ defmodule DebtCeiling.Config do
   """
 
   alias DebtCeiling.{Files, Packs, Rule, Tags}
+  alias DebtCeiling.Sources.OptionChecks
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Install.MixExs
 
@@ -57,7 +58,11 @@ defmodule DebtCeiling.Config do
     debt_tags: DebtCeiling.Sources.DebtTags
   }
   # Options a policy reads from the rule, accepted whatever the source declares.
-  @policy_keys %{ceiling: [:group_by], ledger: [:scope, :count_changed], signal: []}
+  @policy_keys %{
+    ceiling: [:group_by, :allow_rise],
+    ledger: [:scope, :count_changed],
+    signal: []
+  }
   @all_policy_keys @policy_keys |> Map.values() |> Enum.concat()
   # A rule name becomes a file name under `.debt_ceiling/` and a git pathspec.
   @rule_name ~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/
@@ -515,9 +520,11 @@ defmodule DebtCeiling.Config do
          {:ok, source} <- resolve_source(name, spec),
          {:ok, source_keys} <- source_option_keys(name, source),
          :ok <- check_needs_and_version(name, source),
+         {:ok, file_keys} <- file_keys(name, source, source_keys),
          {:ok, policy} <- policy(name, source, spec),
-         :ok <- check_rule_keys(spec, name, policy, source_keys),
+         :ok <- check_rule_keys(spec, name, policy, source_keys ++ file_keys),
          {:ok, tier} <- tier(name, policy, spec),
+         :ok <- check_allow_rise(name, tier, spec),
          {:ok, paths} <- optional_string_list(name, spec, :paths, nil),
          :ok <- check_inside(paths || [], :paths, what),
          {:ok, exclude} <- optional_string_list(name, spec, :exclude, []),
@@ -529,6 +536,9 @@ defmodule DebtCeiling.Config do
          {policy_opts, source_opts} =
            Keyword.split(raw_opts, @policy_keys[policy] -- source_keys),
          :ok <- validate_policy_opts(name, policy_opts),
+         # Likewise the keys the runner applies for a source that reads files.
+         {file_opts, source_opts} = Keyword.split(source_opts, file_keys),
+         :ok <- validate_file_opts(name, file_opts),
          {:ok, opts} <- validate_opts(name, source, source_opts) do
       {:ok,
        Rule.new(
@@ -538,7 +548,9 @@ defmodule DebtCeiling.Config do
          tier: tier,
          paths: paths,
          exclude: exclude,
-         opts: opts ++ policy_opts,
+         allowed_in: Keyword.get(file_opts, :allowed_in, []),
+         exempt_marker: file_opts[:exempt_marker],
+         opts: opts ++ policy_opts ++ file_opts,
          digest_opts: raw_opts
        )}
     end
@@ -561,6 +573,11 @@ defmodule DebtCeiling.Config do
       nil ->
         check_keys(spec, known, "rule #{inspect(name)}")
 
+      :allow_rise ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise applies to ceiling rules only; a #{policy} rule has no " <>
+           "ceiling, so there is no rise to allow"}
+
       key ->
         owner = Enum.find_value(@policy_keys, fn {p, keys} -> if key in keys, do: p end)
 
@@ -568,6 +585,30 @@ defmodule DebtCeiling.Config do
          "rule #{inspect(name)}: #{key} applies to #{owner} rules only; " <>
            "this rule's policy is #{inspect(policy)}"}
     end
+  end
+
+  # The keys the runner applies for a rule whose source reads files (`DebtCeiling.Runner.FileKeys`): not
+  # one that needs the project compiled, such as debt tags, nor one that takes the key itself.
+  defp file_keys(name, source, source_keys) do
+    with {:ok, needs} <- callback(name, source, {:needs, 0}, []) do
+      if needs == :compiled,
+        do: {:ok, []},
+        else: {:ok, DebtCeiling.Runner.FileKeys.keys() -- source_keys}
+    end
+  end
+
+  defp validate_file_opts(name, opts) do
+    checks = [
+      fn -> OptionChecks.check_allowed_in(opts) end,
+      fn -> OptionChecks.check_exempt_marker(opts) end
+    ]
+
+    Enum.find_value(checks, :ok, fn check ->
+      case check.() do
+        :ok -> nil
+        {:error, message} -> {:error, "rule #{inspect(name)}: #{message}"}
+      end
+    end)
   end
 
   defp validate_policy_opts(name, opts) do
@@ -584,6 +625,10 @@ defmodule DebtCeiling.Config do
       {:count_changed, other} ->
         {:error, "rule #{inspect(name)}: count_changed must be a boolean, got: #{inspect(other)}"}
 
+      {:allow_rise, _} ->
+        # Needs the tier, so `check_allow_rise/3` has it.
+        nil
+
       {:group_by, column} when is_integer(column) and column >= 0 ->
         nil
 
@@ -592,6 +637,68 @@ defmodule DebtCeiling.Config do
          "rule #{inspect(name)}: group_by must be a non-negative integer (a key column index), " <>
            "got: #{inspect(other)}"}
     end)
+  end
+
+  # `allow_rise: [to: 24, reason: "..."]` lets a rise of a hard ceiling rule against the base branch through
+  # as a review, up to a total of `to`. A rule whose rise is never refused has nothing to allow.
+  defp check_allow_rise(name, tier, spec) do
+    case Keyword.fetch(spec, :allow_rise) do
+      :error ->
+        :ok
+
+      {:ok, _allow} when tier != :hard ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise is for hard rules only: a rise of a #{inspect(tier)} rule " <>
+           "is never refused, so there is nothing to allow"}
+
+      {:ok, allow} ->
+        check_allowance(name, allow)
+    end
+  end
+
+  defp check_allowance(name, allow) do
+    what = "rule #{inspect(name)} allow_rise"
+
+    if Keyword.keyword?(allow) and allow != [] do
+      with :ok <- check_duplicate_keys(allow, what),
+           :ok <- check_keys(allow, [:to, :reason], what),
+           :ok <- required_key(name, allow, :to),
+           :ok <- required_key(name, allow, :reason) do
+        allowance_values(name, allow)
+      end
+    else
+      if allow == [],
+        do: {:error, "rule #{inspect(name)}: allow_rise needs reason: and to:, missing to:"},
+        else:
+          {:error,
+           "rule #{inspect(name)}: allow_rise must be a keyword list with to: and reason:, " <>
+             "got: #{inspect(allow)}"}
+    end
+  end
+
+  defp required_key(name, allow, key) do
+    if Keyword.has_key?(allow, key),
+      do: :ok,
+      else: {:error, "rule #{inspect(name)}: allow_rise needs reason: and to:, missing #{key}:"}
+  end
+
+  defp allowance_values(name, allow) do
+    to = Keyword.fetch!(allow, :to)
+    reason = Keyword.fetch!(allow, :reason)
+
+    cond do
+      not (is_integer(to) and to > 0) ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise to: must be a positive integer, got: #{inspect(to)}"}
+
+      not (is_binary(reason) and String.trim(reason) != "") ->
+        {:error,
+         "rule #{inspect(name)}: allow_rise reason: must be a non-blank string, got: " <>
+           inspect(reason)}
+
+      true ->
+        :ok
+    end
   end
 
   defp inferred_source(spec) do

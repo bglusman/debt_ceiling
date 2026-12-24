@@ -36,7 +36,7 @@ writes.
 ```elixir
 def deps do
   [
-    {:debt_ceiling, "~> 0.1.0-alpha", only: [:dev, :test], runtime: false}
+    {:debt_ceiling, "~> 0.1.0-alpha.2", only: [:dev, :test], runtime: false}
   ]
 end
 ```
@@ -133,10 +133,16 @@ Keys every rule takes:
 - `exclude:` - added to the top-level `exclude:`.
 - `message:` - what to do about a violation; printed under a rule that rose (or, for a ledger, has new
   findings).
+- `allowed_in:` and `exempt_marker:` - for a source that reads files: files (exact paths or globs) where
+  nothing is counted, and a marker that exempts a line (see [Exempt lines](#exempt-lines)). The pattern
+  source reads them itself, the regex source reads `exempt_marker:` through the runner, and for a source of
+  your own the runner applies both (see [Custom sources](custom-sources.md)). Debt tag rules refuse them.
 
 Ledger rules also take `scope:` and `count_changed:` (see [Policies](#policies)); other policies refuse
 them. A ceiling rule can take `group_by:`, a key column number, so that each value of that column gets its
-own ceiling. It is experimental: the debt tag rule uses it, and it may change.
+own ceiling. It is experimental: the debt tag rule uses it, and it may change. A hard ceiling rule can also
+take `allow_rise: [to: 24, reason: "..."]` for a rise that the team agreed to (see
+[When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise)); any other rule refuses it.
 
 ### Pattern rules
 
@@ -147,7 +153,9 @@ compiled, and aliases and imports are resolved.
 [
   rules: [
     # Remote calls (also piped calls, with or without parentheses, and captures). Give one function
-    # name, a list, or :any, and optionally an arity.
+    # name, a list, or :any, and optionally an arity. `apply(M, :f, [a])`, `Function.capture(M, :f, 1)`
+    # and `defdelegate f(a), to: M` count as calls of `M.f/1` too, when module and function are
+    # literals and the arguments a list of known length (see below).
     config_reads: [pattern: {:call, Application, [:get_env, :fetch_env]}],
     sleeps: [pattern: {:call, Process, :sleep, 1}, tier: :reviewed],
     # Each reference to a module, aliases expanded (not the alias line itself). An Elixir module
@@ -160,10 +168,18 @@ compiled, and aliases and imports are resolved.
     compile_env: [pattern: {:attribute, :compile_env}],
     # A structural match: `_` and variables match anything, metadata is ignored, aliases in the
     # pattern are taken as full names, and pipes are read as calls (`:k |> Process.put(:v)` matches).
+    # `%{}` matches any map and `%{a: _}` any map with that key; a last `...` is the rest of a list of
+    # arguments (`Repo.query(...)`); `__MODULE__` is the enclosing module (or an alias of it), and
+    # `__ENV__`, `__DIR__`, `__CALLER__` and `__STACKTRACE__` match only themselves.
     process_dictionary: [
       pattern: {:match, quote(do: Process.put(_, _))},
       exempt_marker: "debt_ceiling:ok",
       message: "Keep state in a process, not the process dictionary."
+    ],
+    # Several patterns in one rule, and what is not counted.
+    config_reads_elsewhere: [
+      pattern: [{:call, Application, [:get_env, :fetch_env]}, {:call, System, :get_env}],
+      except: {:match, quote(do: Application.get_env(_, __MODULE__))}
     ]
   ]
 ]
@@ -171,11 +187,30 @@ compiled, and aliases and imports are resolved.
 
 Options:
 
-- `pattern:` (required) - one of the forms above.
+- `pattern:` (required) - one of the forms above, or a non-empty list of them. A node that two of them
+  match is one finding, and a finding's message, unless the rule has `message:`, names the pattern or
+  patterns that matched it. `mix debt_ceiling.explain` lists them all.
+- `except:` - a pattern (or a list of them) that is not counted: a node it matches is left out, and so is
+  everything inside that node. `Application.get_env(_, __MODULE__)` excepted from a rule on
+  `Application.get_env/2` leaves a module's own key alone, and `use Boundary, ...` excepted from a rule on
+  `{:module, M}` leaves the `deps: [M]` inside it. A node that only encloses an excepted one is still
+  counted. Adding or widening an `except:` changes the rule, so `--base` lists it as changed, as it does
+  an `allowed_in:`.
 - `allowed_in:` - files (exact paths or globs) where nothing is counted, such as the one module allowed to
   read config.
-- `exempt_marker:` - a comment text. A comment containing it after code exempts that line; a comment line
-  containing it exempts the next line.
+- `exempt_marker:` - see [Exempt lines](#exempt-lines).
+
+A call that goes round the rule is counted: `apply(MyApp.Config, :get, [key])` (also `Kernel.apply/3`,
+`:erlang.apply/3` and `x |> apply(:get, [key])`), `Function.capture(MyApp.Config, :get, 1)` and
+`defdelegate get(key), to: MyApp.Config` (`as: :fetch` for another name) are calls of
+`MyApp.Config.get/1`. The module and the function must be written as an alias, `__MODULE__` or an atom, and
+the arguments as a list of known length, whose elements may be anything, or the arity an integer. A module
+or function in a variable, a module attribute (`apply(@mod, :f, args)`) or an `unquote`, and `apply(Mod, :f,
+[a | rest])`, cannot be seen by a pattern rule, which reads the source before it is expanded.
+[Debt tags](debt-tags.md) (its apply/3 section) read the expanded code, so they do count an attribute
+or an `unquote` that expands to an atom. Unlike debt tags, a pattern rule counts these calls in module-body
+code too. A `defdelegate` is counted as a call from
+the function it defines; with a default argument it counts at each arity.
 
 Calls and structs inside typespecs do not count. An unqualified call counts when its module is imported
 and the import's `only:`/`except:` allow it (with `:any`, only when `only:` names it).
@@ -205,14 +240,42 @@ Options:
   that does not compile, or an empty regex or string, is a config error.
 - `glob:` - which files to read under the rule's paths (default `"**/*"`).
 - `allowed_in:` - files (exact paths or globs) where nothing is counted.
-- `exempt_marker:` - as in pattern rules: the text on a line where a match starts exempts that line only;
-  on a line with no match it exempts the next line.
+- `exempt_marker:` - see [Exempt lines](#exempt-lines). The regex reads any file, so the marker is looked
+  for in comments by the file's extension, not by parsing.
 
 A file with a NUL byte in its first 8 KB is skipped as binary. A file that is not valid UTF-8 fails a
 unicode regex's rule (a string regex, or one with the `u` flag) rather than counting as zero; a regex
 without `u` reads it as bytes. Narrow `glob:` to leave such files out. A regex that hits the match limit
 of the regular expression engine on a file is an error that names the file ("the regex gave up on this file"), never a zero. Simplify the
 regex or exclude the file.
+
+### Exempt lines
+
+`exempt_marker:` means the same for every source that reads files. A finding is exempt when its line has a
+comment with the marker after code (that line is exempt), or when it is on a comment alone on its line
+(that line and the next one are exempt). The marker is a text that the comment contains, or a regex that the
+comment's text matches, from its `#` on, so that a project can require a reason:
+
+```elixir
+exempt_marker: ~r/^#\s*trust:\s*\S/
+```
+
+`x() # trust: reviewed 2026-12` is exempt; `x() # trust:` and `x() # trust` are not. A regex that matches
+an empty text is a config error (it would exempt every comment), and changing the marker changes the rule,
+so `--base` lists it.
+
+The comments are found by the file's kind, without parsing any file but Elixir:
+
+- In an `.ex` or `.exs` file they are the parser's comments, so a `#` in a string or a heredoc is not one. A
+  file that does not parse is read as text, with `#` for a comment.
+- In another file (the regex source reads any) the comment starts are those of its extension: `#` for
+  Ruby, Python, shell, YAML and TOML files, `//`, `/*` and a line's first `*` for C-like languages, `--` for
+  SQL, `<!--` for HTML, XML and Markdown, `%` for Erlang and LaTeX. A file of no kind known takes `#`, `//`,
+  `--`, `/*` and `<!--`. The comment's text runs to the end of the line, from the start that has the marker
+  after it. A comment start inside a string (`"a // b"`) is taken for one, so a marker after it exempts the
+  line; the later lines of a block comment count as comments only where they start with `*`.
+
+A finding with no line is never exempt, nor is one in a file that cannot be read.
 
 ### Your own sources
 
@@ -259,11 +322,13 @@ A rule can name a module of your own with `source:`. See [Custom sources](custom
 A source that fails (an unreadable file or directory, a missing configured path) is an error, never a
 count of zero: a failure of a hard rule, and `REVIEW` for any other, advisory ones too. A project that
 does not compile fails the run whatever the tier. A baseline with merge conflict markers, or one that
-does not parse, fails its rule whatever the tier, and so does an overdue debt tag with
+does not parse, fails its rule whatever the tier (and so, under `--check`, does a file that is not the
+count: see [The file is the count](ci.md#the-file-is-the-count)), and so does an overdue debt tag with
 [`on_due: :fail`](debt-tags.md#deadlines).
 
-To land a rise that the team agreed to, see
-[When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise).
+To land a rise that the team agreed to without loosening a hard rule for good, give it an `allow_rise:`;
+see [When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise). The room up to `to` is
+open to every pull request until the line is deleted.
 
 ## Baseline files
 

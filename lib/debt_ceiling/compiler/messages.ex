@@ -9,8 +9,17 @@ defmodule DebtCeiling.Compiler.Messages do
 
   import DebtCeiling.Words, only: [count: 2, one_line: 1, some: 1]
 
-  @typedoc "The debt rule's name and tier; the tier is nil when the config has no such rule."
-  @type rule :: %{name: atom(), tier: DebtCeiling.Rule.tier() | nil}
+  @typedoc """
+  The debt rule's name and tier; the tier is nil when the config has no such rule. `allow` is its
+  `allow_rise:` (a hard rule's), and `total` what the rule's total would be with the new calls, which
+  `allow` is compared with.
+  """
+  @type rule :: %{
+          required(:name) => atom(),
+          required(:tier) => DebtCeiling.Rule.tier() | nil,
+          optional(:allow) => %{to: pos_integer(), reason: String.t()} | nil,
+          optional(:total) => non_neg_integer()
+        }
 
   @doc false
   # A call of tagged code that is not in the baseline. `fails?` makes it an error.
@@ -29,7 +38,7 @@ defmodule DebtCeiling.Compiler.Messages do
   end
 
   # A call a template or other generated code makes is written in a file that is not the caller's.
-  defp written_at(%{at: {file, line}}), do: " at #{file}:#{line}"
+  defp written_at(%{at: {file, line}}), do: " at #{Words.escape_line(file)}:#{line}"
   defp written_at(_site), do: ""
 
   defp why(tag), do: reason(tag) <> if(tag.until, do: ", due #{tag.until}", else: "")
@@ -43,10 +52,10 @@ defmodule DebtCeiling.Compiler.Messages do
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
       {:rises, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} (the tag counts as one)#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}#{assumed(new)}"
 
       {:rises_at_least, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} or more (the tag counts as one)#{refused(rule)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}#{assumed(new)}"
 
       :holds ->
         "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}." <>
@@ -71,6 +80,15 @@ defmodule DebtCeiling.Compiler.Messages do
     " #{count} of its calls #{are} counted from the baseline, as #{if count == 1, do: "its", else: "their"} " <>
       "#{files} not compiled in this environment."
   end
+
+  # A hard rule's rise is refused by CI, unless the rule's `allow_rise:` covers it. That depends on the base
+  # branch, which a compile does not read, so within `to` this only says that CI can accept it.
+  defp refused(%{tier: :hard, allow: %{to: to}, total: total}) when total <= to,
+    do: "; allow_rise lets the rule rise to #{to} in all, so CI can accept it."
+
+  defp refused(%{tier: :hard, allow: %{to: to}, total: total}),
+    do:
+      "; CI refuses the rise: the total would be #{total}, above the #{to} that allow_rise allows."
 
   defp refused(%{tier: :hard}), do: "; CI refuses the rise."
   defp refused(_rule), do: "."
@@ -105,7 +123,7 @@ defmodule DebtCeiling.Compiler.Messages do
     calls =
       cond do
         Enum.any?(sites, &(&1.caller != caller)) ->
-          "#{length(sites)} calls of #{callee} in #{file}"
+          "#{length(sites)} calls of #{callee} in #{Words.escape_line(file)}"
 
         match?([_], sites) ->
           "#{Join.caller_name(caller)} calls #{callee}#{written_at(hd(sites))}"
@@ -208,11 +226,12 @@ defmodule DebtCeiling.Compiler.Messages do
   @doc false
   # Files the tracer failed on, with what went wrong.
   @spec dropped([{String.t(), [String.t(), ...]}, ...]) :: Message.t()
-  def dropped([{_file, [error | _]} | _] = files) do
+  def dropped([{_file, [_ | _]} | _] = files) do
+    {errors, advice} = DebtCeiling.Calls.describe_errors(Enum.map(files, &elem(&1, 1)))
+
     problem(
       "some calls in #{count(files, "file")} are not counted, as DebtCeiling.Tracer failed on them: " <>
-        "#{some(Enum.map(files, &elem(&1, 0)))} (#{error}). This is a bug in debt_ceiling: please " <>
-        "report it at https://github.com/bglusman/debt_ceiling/issues."
+        "#{some(Enum.map(files, &elem(&1, 0)))} (#{errors}). #{advice}"
     )
   end
 

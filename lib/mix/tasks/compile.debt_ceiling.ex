@@ -183,9 +183,9 @@ defmodule Mix.Tasks.Compile.DebtCeiling do
     shell = Mix.shell()
     quiet? = quiet?(args)
 
-    for %{print?: true, text: text} = message <- result.messages,
+    for %{print?: true} = message <- result.messages,
         not (quiet? and message.reported? and message.severity != :error),
-        do: shell.error(text)
+        do: shell.error(Message.printable(message))
 
     if result.failed > 0, do: shell.error(Messages.failed(result.failed, App.siblings(app) != []))
     if result.known > 0, do: shell.info(Messages.known(result.known))

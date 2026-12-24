@@ -12,9 +12,12 @@ defmodule DebtCeiling.Runner do
       has neither a violation nor an error: the counted total is not above the committed one nor,
       with `base:`, the base side's, and the source and the base side's baseline could be read (a
       missing file is written on the same terms). Never raises a total.
-    * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall, and
-      a ceiling rule with no committed baseline would let a later branch seed a higher one: either fails
-      the rule with a note, whatever the tier. Stale rows with an equal total pass.
+    * `:check` - writes nothing. A committed total above the counted total is an uncommitted fall, committed
+      rows that differ from the counts at the same total are a stale file, and a ceiling rule with no
+      committed baseline would let a later branch seed a higher one: each fails the rule with a note
+      (which names up to ten rows that changed), whatever the tier. So does a `:reviewed` rule's rise over
+      the committed file (an uncommitted rise: the file is not the count, and a rise passes review
+      with nothing in the diff); a hard rule's rise fails already, and an advisory rule's never does.
     * `:update` - writes every ceiling rule's counts, rises included, replacing a file with merge
       conflict markers or one that does not parse. The written baseline is what the rule is judged
       against, so only the base side can report the rise.
@@ -55,10 +58,10 @@ defmodule DebtCeiling.Runner do
   from `root`, used instead of reading `.debt_ceiling.exs` again).
   """
 
-  alias DebtCeiling.{Config, Context, Deadlines, Files, Finding, Outcome, Report, Rule}
+  alias DebtCeiling.{Config, Context, Deadlines, Files, Finding, Outcome, Report, Rule, Words}
   alias DebtCeiling.Calls.Paths
   alias DebtCeiling.Policy.{Ledger, Signal, Tier}
-  alias DebtCeiling.Runner.{Base, LedgerBase, Once}
+  alias DebtCeiling.Runner.{Base, FileKeys, LedgerBase, Once}
   alias DebtCeiling.Runner.Ceiling, as: RunnerCeiling
   alias DebtCeiling.Sources.DebtTags
 
@@ -100,10 +103,16 @@ defmodule DebtCeiling.Runner do
          {:ok, config} <- load_config(root, opts[:config]),
          :ok <- check_config_root(config, root),
          {:ok, rules} <- select_rules(config, opts[:rules]),
-         {:ok, base} <- Base.prepare(root, opts[:base]) do
+         {:ok, base} <- one_line_error(Base.prepare(root, opts[:base])) do
       Once.scope(&{:ok, report(root, config, rules, base, &1, opts)})
     end
   end
+
+  # What git says, or a ref the caller typed, may hold a line break: the task prints the error as it is.
+  defp one_line_error({:error, message}) when is_binary(message),
+    do: {:error, Words.escape_line(message)}
+
+  defp one_line_error(other), do: other
 
   defp report(root, config, rules, base, once, opts) do
     base_totals = Base.ceiling_totals(base, root, rules)
@@ -120,10 +129,18 @@ defmodule DebtCeiling.Runner do
       once: once
     }
 
+    plan(rules, context)
+
     {ledger_base, ledger_notes} =
-      LedgerBase.findings(base, rules, context, fn rule, context ->
-        with {:ok, findings, _notes} <- findings(rule, context), do: {:ok, findings}
-      end)
+      LedgerBase.findings(
+        base,
+        rules,
+        context,
+        fn rule, context ->
+          with {:ok, findings, _notes} <- findings(rule, context), do: {:ok, findings}
+        end,
+        &plan/2
+      )
 
     run = %{
       root: root,
@@ -251,7 +268,7 @@ defmodule DebtCeiling.Runner do
   end
 
   defp result({outcome, written}, debt \\ []),
-    do: %{outcome: outcome, written: written, debt: debt}
+    do: %{outcome: Outcome.settle_allowance(outcome), written: written, debt: debt}
 
   defp judge(%Rule{policy: :ceiling} = rule, head, run),
     do: RunnerCeiling.run(rule, run.mode, run.root, head, run.base_totals[rule.name])
@@ -288,17 +305,49 @@ defmodule DebtCeiling.Runner do
     with :ok <- Files.check_paths(context.config, rule), do: findings(rule, context)
   end
 
-  # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
+  # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there. The files
+  # it reads and parses are kept for the rules that run after it (`Runner.Once`), and let go of when none
+  # is left that may ask for them.
   defp findings(rule, %Context{} = context) do
-    with {:ok, glob} <- file_glob(rule),
-         {:ok, files} <- rule_files(context.config, rule, glob) do
-      call_source(rule.source, %{context | rule: rule, files: files}, rule.opts)
+    with {:ok, files} <- selected_files(rule, context) do
+      planned = Once.begin(context.once, context.root, rule.name)
+
+      try do
+        with {:ok, findings, notes} <-
+               call_source(rule.source, %{context | rule: rule, files: files}, rule.opts) do
+          findings =
+            findings |> FileKeys.drop_allowed(rule) |> FileKeys.drop_exempt(context.root, rule)
+
+          {:ok, findings, notes}
+        end
+      after
+        Once.finish(context.once, context.root, planned)
+      end
     end
   end
 
+  # The files the rule's source is given: its glob, the rule's paths, and what `allowed_in:` leaves.
+  defp selected_files(rule, %Context{} = context) do
+    with {:ok, glob} <- file_glob(rule),
+         {:ok, files} <- rule_files(context, rule, glob),
+         do: {:ok, FileKeys.allowed_out(files, rule)}
+  end
+
+  # Before the rules run: which files each will be given, so that what one reads is kept for the ones
+  # that come after it and only for them. A rule that reads its files itself (regex), or needs none, plans
+  # none; one whose files cannot be listed fails when it runs.
+  defp plan(rules, %Context{once: once, root: root} = context) do
+    for rule <- rules, not Rule.compiled?(rule), rule.source != DebtCeiling.Sources.Regex do
+      with {:ok, files} <- selected_files(rule, context),
+           do: Once.plan(once, root, rule.name, files)
+    end
+
+    :ok
+  end
+
   # A directory that cannot be read has files that are not counted: the rule fails.
-  defp rule_files(config, rule, glob) do
-    {:ok, Files.for_rule(config, rule, glob)}
+  defp rule_files(%Context{config: config, once: once}, rule, glob) do
+    {:ok, Files.for_rule(config, rule, glob, Files.listed(config, rule, glob, once))}
   rescue
     e in Files.Error -> {:error, e.message}
   end
@@ -334,8 +383,8 @@ defmodule DebtCeiling.Runner do
       {:error, "#{inspect(source)}.findings/2 failed: #{Exception.format_banner(kind, value)}"}
   end
 
-  # Every finding leaves here with a key the policies can count (a non-empty list of strings) and a
-  # fingerprint (one the source gave is kept), whatever the policy.
+  # Every finding leaves here with a key the policies can count (a non-empty list of strings), a count
+  # (a non-negative integer) and a fingerprint (one the source gave is kept), whatever the policy.
   defp check_findings({:ok, findings}, source), do: check_findings({:ok, findings, []}, source)
 
   defp check_findings({:ok, findings, notes}, source) when is_list(findings) do
@@ -352,6 +401,11 @@ defmodule DebtCeiling.Runner do
         {:error,
          "#{inspect(source)}.findings/2 returned a finding whose line is not a number: " <>
            inspect(bad.line)}
+
+      bad = Enum.find(findings, &(not count?(&1.count))) ->
+        {:error,
+         "#{inspect(source)}.findings/2 returned a finding whose count is not a non-negative " <>
+           "integer: #{inspect(bad.count)}"}
 
       not (is_list(notes) and not List.improper?(notes) and Enum.all?(notes, &is_binary/1)) ->
         {:error,
@@ -379,6 +433,8 @@ defmodule DebtCeiling.Runner do
 
   defp key?([_ | _] = key), do: not List.improper?(key) and Enum.all?(key, &is_binary/1)
   defp key?(_key), do: false
+
+  defp count?(count), do: is_integer(count) and count >= 0
 
   defp line?(line), do: is_nil(line) or (is_integer(line) and line >= 0)
 

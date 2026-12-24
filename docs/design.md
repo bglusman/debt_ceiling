@@ -130,15 +130,15 @@ refactors a team kept, and complexity scores added nothing beyond file size.
   report, exits non-zero on a `:fail`. Rewrites baseline rows when they differ from the counts and the
   rule's total did not rise (so a fall is kept, and rows follow moved code), and prints each file it
   changed (`Updated .debt_ceiling/config_reads.txt (14 -> 12). Commit this change.`). Never raises a total.
-- `mix debt_ceiling --check`: CI mode. Writes nothing tracked. Fails on a `:fail`, and when a rule's
-  committed total is above its counted total (a fall nobody committed). Stale rows with an unchanged total
-  do not fail.
+- `mix debt_ceiling --check`: CI mode. Writes nothing tracked. Fails on a `:fail`, and when the committed
+  file is not the count: a total above the counted total (a fall nobody committed), rows that differ at the
+  same total, a reviewed rule's rise over the file, or no committed baseline (section 6.2).
 - `--base <ref>`: compares with the base side (section 6.2, "The base side"). Ledger rules compute their
   "before" from the same commit.
 - `mix debt_ceiling.update [--rule NAME]`: rewrites baselines to the current counts, including a rise
-  (for a reviewed rule, or a hard one the owner has agreed to raise); `--base` reports any rise it wrote.
+  (for a reviewed rule, or a hard one with an `allow_rise:` that covers it); `--base` reports any rise it wrote.
   Overwrites a baseline file that holds git conflict markers without parsing it.
-- `mix debt_ceiling.report --format terminal|markdown|json [--base REF] [--out PATH]`. JSON is written only
+- `mix debt_ceiling.report --format terminal|json [--base REF] [--out PATH]`. JSON is written only
   with `--out`, so compiler output on stdout cannot corrupt it.
 - `mix debt_ceiling.explain RULE`: the rule's message, what it counts, and the source's explanation.
 - `mix igniter.install debt_ceiling`: writes `.debt_ceiling.exs` with the recommended pack, adds the
@@ -155,7 +155,8 @@ rule's **total**: a total above the baseline's total is a violation, and the mes
 rows rose. Per-key rows explain a rise and are kept current by local runs; they are not separate gates, so
 moving occurrences between files or renaming a file passes, and adding one does not (a documented
 property, not a bug). A per-file cap such as "at most 600 lines per module" is a signal with a threshold,
-not a ceiling. Used for "one way to do X" rules, Credo issues and debt-tag call sites.
+not a ceiling. Used for "one way to do X" rules, Credo issues and debt-tag call sites. A source that measures
+(lines over a limit, say) gives its findings a `count`, which the row sums.
 
 **Ledger.** Findings are compared one by one, by fingerprint, between the base side and HEAD, and
 reported as new, changed (same fingerprint, different data), resolved, or already on the base. Only new
@@ -187,9 +188,26 @@ same holds for debt tags (6.5): a tag absent on the base side seeds its callee's
 
 **Outcomes and exit codes.** Each rule yields `:pass`, `:review` or `:fail`. The exit code is non-zero only
 for a `:fail`: a hard violation, a hard source that failed, an overdue tag with `on_due: :fail`, or under
-`--check` an uncommitted fall. A hard rule has no per-PR override: a PR that cannot keep a hard total
-changes the rule (narrows it, adds an `exempt_marker`, moves it to reviewed) or raises the baseline with
-`update`, and either change is shown to the reviewer by `--base`.
+`--check` an uncommitted fall, a stale file (rows that differ from the counts at the same total) or, for
+a reviewed rule, an uncommitted rise (a rise over the committed file: the diff would show nothing, and the
+committed file would stop being the count; an advisory rule's rise still passes, a hard rule's fails as it
+does). The note names up to ten rows that changed. A hard rule has a per-PR override of one kind only: a PR that cannot keep a
+hard total changes the rule (narrows it, adds an `exempt_marker`, moves it to reviewed) or raises the
+baseline with `update` and gives the rule an `allow_rise: [to: n, reason: r]`. Either change is shown to the
+reviewer by `--base`. Moving a rule to reviewed loosens it for good; `allow_rise:` does not: a rise against the
+base side with the rule's total at most `to` is a `:review` (a note names the base total, the new total,
+`to`, what is left and the reason), above it a `:fail` (the note says by how much), and a base total that
+has reached `to` makes the note say that the option allows nothing and can go. For a rule with groups it is
+a rise of the total that is allowed, never a move between groups: the groups' rises over their base totals
+(a group the base lacks rises from 0) together must fit in `to` minus the base total, or the rule fails and
+the note names the groups. `to` stays a cap that several pull requests may use up (a migration in steps),
+so the room is open to every pull request until the line is deleted; to make that visible, every `--base`
+run notes each rule whose allowance still has room, with what is left, whether or not anything rose.
+`applied` in the report is true only when the allowance is why the rise did not fail. It is for hard ceiling rules only (a rise of
+another rule is never refused, and the others have no ceiling), and it excuses nothing but a rise against the
+base side: not a rise over the committed baseline (a plain run refuses it until `update` writes it), an
+uncommitted fall, a missing baseline, an error, or an overdue tag. Adding it or raising `to` is listed under
+`--base` as `raised_allowances`; lowering or removing it is not.
 
 ### 6.3 Sources in the first release
 
@@ -209,7 +227,9 @@ changes the rule (narrows it, adds an `exempt_marker`, moves it to reviewed) or 
    ```
 
    Pattern forms: remote call (module and function names, any arity or a given arity), module reference,
-   struct use, module attribute, and `match:` with a quoted pattern. `exempt_marker` sanctions an occurrence
+   struct use, module attribute, and `match:` with a quoted pattern; `pattern:` may also be a list of these
+   (a node several match is one finding), and `except:` leaves out the nodes it matches and what is inside
+   them. `exempt_marker` sanctions an occurrence
    whose line, or the line above, carries the comment. A separate `source: :regex` rule counts a regular
    expression in files matching a glob, for text the AST cannot see (an object name in a SQL string). Both
    are needed for success criterion 1.
@@ -278,6 +298,29 @@ A signal source returns findings whose `data` holds the measurement; the policy 
 fails is reported as failed in the output, with its error, and never counts as "no debt". A source whose
 tool is missing fails with a message naming the dependency to add.
 
+The rule keys `allowed_in:` and `exempt_marker:` are common to the sources that read files: the runner
+removes the allowed files from the file set and drops the findings on exempt lines, so a source does
+nothing for them (the pattern source takes both keys itself and the regex source `allowed_in:`, and debt
+tags refuse them). What a marker exempts is one module's, `DebtCeiling.Exempt`: a comment after code
+exempts its line, a comment alone on its line that line and the next, whatever the source. The comments of
+an Elixir file are the parser's; for another file they are found by its extension's comment starts, as
+text. `Context.read_file/2` and `Context.parse_file/3` read and parse a
+file with the errors the pattern source gives, and share the work between the rules of a run.
+
+What the rules of a run share is kept in one table of the run (`Runner.Once`), keyed by the checkout's root,
+so HEAD and the base side never mix: the listing of each directory (once for every glob that reaches below
+its top), the text of each file and its AST for each set of parser options. The pattern source then prepares
+and walks each file on its own, in several processes (`ManyFiles.map`). The ASTs are what the memory goes
+on: a parse is about 16 times the size of its source (94 MB of source, 6,000 files, held 1.5 GB), and the
+table copies it. So the run does not keep every parse: before the rules run, each says which files it will
+be given (`Once.plan/4`), a file's read and parse are kept only while a rule that has not run yet may ask
+for it, and are dropped when the last of them is done. A rule that runs alone, or the last to ask for a
+file, keeps nothing, as before the rules shared. What is kept never stands for more than 40 MB of source
+(`@kept_limit`: some 0.6 GB of terms at the most); past it the next rule that asks parses the file again,
+which is slower and never wrong. A rule that reads files itself (the regex source) plans none. A prepared
+tree (pipes read as calls) was also tried as a shared result, and was no faster than preparing it again in
+the pattern source's several processes, at the cost of more memory.
+
 ### 6.5 Debt tags
 
 Declared on the code that is the debt:
@@ -345,8 +388,9 @@ a tracer records, a compiler joins.
    sites (6.2, "Rule and tag lifecycle"), so tagging a function with 40 callers passes and is listed in the
    comment ("new debt tag `MyApp.Pricing.compute/2`: 40 call sites"); every call added after that is a rise.
    Default tier: hard.
-4. **What is not counted** (the README lists these blind spots): dynamic calls (`apply/3`, a module in a
-   variable, `struct/2`), code in dependencies, test files compiled by ExUnit, and any file outside the
+4. **What is not counted** (the README lists these blind spots): dynamic calls with a runtime module,
+   function or argument list (`apply(var, ...)`, `struct/2`; an `apply/3` or `Function.capture/3` with
+   literals is counted, read from the module's debug info after it compiles, see the debt-tags guide), code in dependencies, test files compiled by ExUnit, and any file outside the
    rule's paths (verified: under `MIX_ENV=test`, a Phoenix project also compiles `test/support`; the
    default paths exclude it).
 5. **Freshness.** Before reading the records, `mix debt_ceiling` checks that the tracer is configured for
@@ -449,8 +493,12 @@ A rule from a pack can be overridden or disabled by name. Unknown keys are an er
 `.debt_ceiling/<rule>.txt`, one per ceiling rule, built to merge cleanly: a static header (`# rule:` and
 `# version:` lines only), then one line per key, sorted, tab-separated key columns then the count
 (`path<TAB>count`; for `debt_calls` `path<TAB>caller<TAB>callee<TAB>count`). The total is the sum of the
-rows, computed on read, so there is no total line for two PRs to conflict on. A rule at zero keeps its file
-with only the header, so "zero debt" stays distinguishable from "rule deleted". A merge conflict is resolved
+rows, computed on read, so there is no total line for two PRs to conflict on. A finding has a `count` (1 by
+default), which a row sums; a row of 0 is kept when a finding with `count: 0` made it (a debt tag nobody
+calls, whose first call is then a rise, not a new group), and there is no row for a key without findings.
+The version stays 1: alpha.1 reads a file without 0 rows, and fails the rule on one with them ("count must be
+a positive integer"), which is an error and never a pass. A rule at zero keeps its file with only the header,
+so "zero debt" stays distinguishable from "rule deleted". A merge conflict is resolved
 by `mix debt_ceiling.update`, and `--base` still guards the result. Ledgers have no file.
 
 ### 6.8 Packs and examples

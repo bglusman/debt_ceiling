@@ -16,6 +16,7 @@ defmodule DebtCeiling.Compiler.Check do
   alias DebtCeiling.{Baseline, Calls, Config, Deadlines, Files, Join, ManyFiles, Rule, Tags}
   alias DebtCeiling.Compiler.{App, AppTags, ConfigTags, Manifest, Message, Messages}
   alias DebtCeiling.Compiler.{NewCalls, PrivateTags}
+  alias DebtCeiling.Policy.Ceiling, as: CeilingPolicy
   alias DebtCeiling.Tags.Tag
 
   @type result :: %{
@@ -82,7 +83,7 @@ defmodule DebtCeiling.Compiler.Check do
           app: app,
           config: config,
           rule: rule,
-          named: %{name: rule.name, tier: tier},
+          named: %{name: rule.name, tier: tier, allow: CeilingPolicy.allowance(rule)},
           committed: committed,
           files: files,
           # Those of the files that call tagged code.
@@ -362,6 +363,7 @@ defmodule DebtCeiling.Compiler.Check do
 
     # Another app's call is only taken up to say what it said it could not.
     new = Enum.filter(new, &(own?.(hd(&1.sites)) or NewCalls.final?(&1)))
+    named = Map.put(named, :total, total_with(committed, new))
     new = Enum.map(new, &{&1, fails?(&1, context)})
 
     unset_messages =
@@ -385,6 +387,21 @@ defmodule DebtCeiling.Compiler.Check do
           do: {Join.site_key(site), {context.warnings_as_errors?, final_tag(tag, context.late)}}
         )
     }
+  end
+
+  # What the rule's total would be with the new calls that certainly raise a ceiling: the committed total
+  # and, for each callee, the rise of its ceiling. Calls that moved add nothing, and falls elsewhere are
+  # not known here.
+  defp total_with(committed, new) do
+    total = if committed == :missing, do: 0, else: Baseline.total(committed)
+
+    rises =
+      new
+      |> Enum.filter(&NewCalls.rise?/1)
+      |> Enum.uniq_by(&Join.callee_name(&1.tag.target))
+      |> Enum.map(fn %{ceiling: ceiling, verdict: {_kind, new_total}} -> new_total - ceiling end)
+
+    total + Enum.sum(rises)
   end
 
   # The tag of an app that this one does not declare may be gone once that app is compiled: the app that

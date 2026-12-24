@@ -12,6 +12,12 @@ defmodule DebtCeiling.Finding do
   other policies ignore it. A source puts anything else it wants to tell in `data`, which means nothing to
   the package, and nothing that decides.
 
+  `count` is how much the finding adds to its key's row in a ceiling's baseline, a non-negative integer
+  (default 1). A source that measures (lines over a limit in a file, say) puts the measure there; a
+  finding with `count: 0` makes its key's row with nothing in it, so that the key keeps a ceiling. The
+  ledger and signal policies ignore it. A count that is not a non-negative integer is an error of the
+  rule.
+
   A finding is in one file. One that spans several (a module cycle, say) names one in `file` and puts all of
   them in `data[:files]`, so that a reader has one place to look.
   """
@@ -27,6 +33,7 @@ defmodule DebtCeiling.Finding do
     :message,
     :fingerprint,
     violation: false,
+    count: 1,
     data: %{}
   ]
 
@@ -42,6 +49,7 @@ defmodule DebtCeiling.Finding do
           message: String.t(),
           fingerprint: String.t() | nil,
           violation: boolean(),
+          count: non_neg_integer(),
           data: map()
         }
 

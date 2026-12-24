@@ -430,6 +430,49 @@ defmodule Mix.Tasks.DebtCeilingTest do
       assert out =~ "paths:"
     end
 
+    test "prints each line of a rule's message, the next ones under the first", %{repo: repo} do
+      rules = [todo: [source: :regex, regex: "TODO", message: "One.\n\n  Two.\e[31m\n"]]
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
+
+      assert ["  message: One.", "", "      Two.\\x1B[31m", "  source:" <> _] =
+               text(lines) |> String.split("\n") |> Enum.slice(1, 4)
+    end
+
+    test "says what a rule's allow_rise: allows", %{repo: repo} do
+      allow = [to: 24, reason: "tenant migration,\n paid back in January"]
+      rules = [todo: [source: :regex, regex: "TODO", allow_rise: allow]]
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
+
+      assert ("  allow_rise: a rise of the total against the base branch is reviewed, not refused, " <>
+                "up to 24, for any pull request until the line is deleted: " <>
+                "tenant migration, paid back in January") in String.split(
+               text(lines),
+               "\n"
+             )
+    end
+
+    test "says what the runner leaves out for a source that does not take allowed_in: itself",
+         %{repo: repo} do
+      rules = [
+        todo: [
+          source: Mix.Tasks.DebtCeilingTest.Explained,
+          policy: :signal,
+          allowed_in: ["lib/gen/**"],
+          exempt_marker: "seam:"
+        ]
+      ]
+
+      GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))
+
+      assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
+      assert "  allowed_in: lib/gen/**" in String.split(text(lines), "\n")
+      assert "  exempt_marker: \"seam:\"" in String.split(text(lines), "\n")
+    end
+
     test "a rule with no paths says (none)", %{repo: repo} do
       rules = [todo: [source: :regex, regex: "TODO", paths: []]]
       GitRepo.write(repo, ".debt_ceiling.exs", inspect([rules: rules], limit: :infinity))

@@ -9,7 +9,7 @@ defmodule DebtCeiling.Outcome do
   `:pass`: it is `:fail` for a hard rule and `:review` for any other, or `:fail` whatever the tier when the
   committed baseline is broken or the project does not compile. An evaluation failure never sets
   `violation`, and neither does a `--check` failure that is about the committed file rather than the debt
-  (an uncommitted fall, or no committed baseline), or a debt tag's missed deadline with `on_due: :fail`,
+  (an uncommitted fall or rise, a stale file, or no committed baseline), or a debt tag's missed deadline with `on_due: :fail`,
   which is `:fail` whatever the tier (`:review` in an update). `rose` lists `{key, before, counted}` for each key whose
   count exceeds its row before: the base branch's row when the total rose against the base branch,
   otherwise the committed row.
@@ -19,8 +19,10 @@ defmodule DebtCeiling.Outcome do
 
   `reasons` says why the rule is not simply passing, for a reader that must not parse `notes`. Any of, in
   this order: `:rise` (a ceiling's count is above the committed baseline or the base branch's),
-  `:uncommitted_fall` and `:no_baseline` (a `--check` failure about the committed file: it must be
-  written again, or does not exist), `:overdue` (a debt tag's date is missed, or cannot be read, and the run
+  `:uncommitted_rise` (a reviewed rule's count is above the committed baseline: under `--check` this
+  fails it, as the file is not the count), `:uncommitted_fall` and `:stale_baseline` (the committed
+  file's total is above the count, or its rows differ at the same total) and `:no_baseline` (a `--check`
+  failure about the committed file: it must be written again, or does not exist), `:overdue` (a debt tag's date is missed, or cannot be read, and the run
   fails or is reviewed for it), `:error` (`error` is set) and `:violation` (a ledger rule has new findings,
   or a signal rule a violating one). It is empty for a rule that passes, and it explains an advisory
   rule's violation too.
@@ -36,6 +38,13 @@ defmodule DebtCeiling.Outcome do
   findings left and that same side has it (a note says so; it is no violation), and `:pass` otherwise.
   Such a rule's `violation` is true when any group rose, and its `rose` lists only the rows of the
   groups that rose, each against the base branch's row when its group rose there.
+
+  `allow_rise` is nil unless the rule sets `allow_rise:` (a hard ceiling rule). A rise against the base
+  branch is then a `:review` instead of a `:fail`, with a note, when the rule's total is at most `to`, and
+  for a rule with groups the groups' rises over their base totals together fit in `to` minus the base
+  total (a call moved between groups is not a rise of the total); it says whether that happened in
+  `applied`. A rise over the committed baseline is never allowed. With a base, a note also says how much
+  room is left, whether or not anything rose.
 
   For a ledger rule, `new`, `changed` and `resolved` split the findings against the base side:
   `changed` lists the findings present on both sides whose `data` differs (they are also in `new`
@@ -61,14 +70,44 @@ defmodule DebtCeiling.Outcome do
     changed: [],
     resolved: [],
     groups: [],
+    allow_rise: nil,
     notes: [],
     group_notes: [],
     reasons: []
   ]
 
-  @type reason :: :rise | :uncommitted_fall | :no_baseline | :overdue | :error | :violation
+  @type reason ::
+          :rise
+          | :uncommitted_rise
+          | :uncommitted_fall
+          | :stale_baseline
+          | :no_baseline
+          | :overdue
+          | :error
+          | :violation
 
-  @reasons [:rise, :uncommitted_fall, :no_baseline, :overdue, :error, :violation]
+  @reasons [
+    :rise,
+    :uncommitted_rise,
+    :uncommitted_fall,
+    :stale_baseline,
+    :no_baseline,
+    :overdue,
+    :error,
+    :violation
+  ]
+
+  @typedoc """
+  A hard rule's `allow_rise:`: `applied` is true when it is why a rise against the base branch did not
+  fail, so only for a `:review` the allowance made, never for a rule that fails. `left` is how much the
+  base branch's total leaves under `to` (nil without a base total).
+  """
+  @type allow_rise :: %{
+          to: pos_integer(),
+          reason: String.t(),
+          applied: boolean(),
+          left: non_neg_integer() | nil
+        }
 
   @type group :: %{
           group: String.t(),
@@ -93,12 +132,25 @@ defmodule DebtCeiling.Outcome do
           changed: [Finding.t()],
           resolved: [Finding.t()],
           groups: [group()],
+          allow_rise: allow_rise() | nil,
           notes: [String.t()],
           group_notes: [String.t()],
           error: String.t() | nil,
           violation: boolean(),
           reasons: [reason()]
         }
+
+  @doc false
+  # An allowance is applied only when it is why a rise did not fail, so a rule that fails for another
+  # reason (an uncommitted fall, an error, a missed deadline) has not applied it, whatever the policy
+  # found.
+  @spec settle_allowance(t()) :: t()
+  def settle_allowance(
+        %__MODULE__{status: :fail, allow_rise: %{applied: true} = allow} = outcome
+      ),
+      do: %{outcome | allow_rise: %{allow | applied: false}}
+
+  def settle_allowance(%__MODULE__{} = outcome), do: outcome
 
   @doc false
   # Adds `reason` to the outcome's `reasons`, once, in the order of the `t:reason/0` type.

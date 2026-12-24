@@ -35,7 +35,7 @@ defmodule DebtCeiling.Sources.PatternTest do
     test "id, default policy and option keys" do
       assert Pattern.id() == :pattern
       assert Pattern.default_policy() == :ceiling
-      assert Pattern.option_keys() == [:pattern, :allowed_in, :exempt_marker]
+      assert Pattern.option_keys() == [:pattern, :except, :allowed_in, :exempt_marker]
     end
 
     test "explain/1 says what the rule counts, where it is allowed and what exempts it" do
@@ -50,8 +50,7 @@ defmodule DebtCeiling.Sources.PatternTest do
                Counts each call to Application.get_env, Application.fetch_env in .ex and .exs \
                files, read as Elixir AST (aliases and imports resolved; nothing is compiled).
                Not counted in: lib/my_app/config.ex, test/**
-               Exempt: a line whose trailing comment contains "# seam:", or the line after a \
-               comment line that contains it.\
+               Exempt: a line with a comment after code that contains "# seam:", and a line with such a comment alone on it and the line after.\
                """
     end
 
@@ -133,6 +132,21 @@ defmodule DebtCeiling.Sources.PatternTest do
       File.write!(Path.join(dir, "lib/evasion.ex"), source)
       assert {:ok, findings} = run(["lib/evasion.ex"], [pattern: pattern], dir)
       Enum.map(findings, & &1.line)
+    end
+
+    test "an apply/3 whose module or function is a module attribute or an unquote is not seen",
+         %{tmp_dir: dir} do
+      # Debt tags read the expanded code and count lines 3 and 4; a pattern rule reads the source.
+      source = """
+      defmodule P11.Cart do
+        @m Application
+        def a, do: apply(@m, :get_env, [:app, :k])
+        defmacro b(name), do: quote(do: apply(Application, unquote(name), [:app, :k]))
+        def c, do: apply(Application, :get_env, [:app, :k])
+      end
+      """
+
+      assert lines_in(dir, source, @get_env) == [5]
     end
 
     test "a parenless pipe into an imported function is a call", %{tmp_dir: dir} do

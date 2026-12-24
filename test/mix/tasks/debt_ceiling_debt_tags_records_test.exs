@@ -107,7 +107,7 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
       write(dir, %{"mix.exs" => vm <> no_tracer})
       File.rm_rf!(Path.join(dir, "_build"))
       assert {1, output} = debt(dir, ["--check"])
-      assert output =~ "rose #{@round}: 3 (baseline 2, the tag counts as one): rounds twice."
+      assert output =~ "rose #{@round}: 2 (baseline 1): rounds twice."
       assert rows(dir) == rows
     end
 
@@ -324,6 +324,37 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
       assert [_, seconds] = Regex.run(~r/seconds: (\d+)/, output)
       assert String.to_integer(seconds) < 12
       assert output =~ "all have the result"
+    end
+
+    test "a module with an apply/3 and no debug info fails the rule, and says how to mend it",
+         ctx do
+      orders = """
+      defmodule Shop.Orders do
+        @compile {:debug_info, false}
+        def total(x), do: apply(Shop.Pricing, :compute, [x, 2])
+      end
+      """
+
+      invoices = """
+      defmodule Shop.Invoices do
+        @compile {:debug_info, false}
+        def total(x), do: apply(Shop.Pricing, :compute, [x, 3])
+      end
+      """
+
+      write(ctx.tmp_dir, %{"lib/orders.ex" => orders, "lib/invoices.ex" => invoices})
+
+      assert {1, output} = debt(ctx.tmp_dir)
+
+      # Every such module is named, not the first only.
+      for module <- ["Shop.Orders", "Shop.Invoices"] do
+        assert output =~
+                 "#{module} uses apply/3 or Function.capture/3, and the module has no debug info"
+      end
+
+      assert output =~ "Compile with debug info"
+      refute output =~ "bug in debt_ceiling"
+      assert rows(ctx.tmp_dir) == ctx.rows
     end
 
     test "with the tracer's own errors fail the rule, naming the bug", ctx do
