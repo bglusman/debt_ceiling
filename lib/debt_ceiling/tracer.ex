@@ -27,7 +27,7 @@ defmodule DebtCeiling.Tracer do
   It does not see:
 
     * dynamic calls whose module, function or argument list is a variable or an expression, in a
-      module body, or (Elixir 1.18) an `apply/3` that a macro writes in a module with no other;
+      module body, or (Elixir 1.18.0 to 1.18.3) an `apply/3` that a macro writes in a module with no other;
     * structs in module-body code (`@default %MyStruct{}`);
     * calls in a module made with `Module.create/3`, unless it is given `__ENV__` (or another
       `Macro.Env`) in the process that is compiling the file; in a process spawned while a file
@@ -511,7 +511,7 @@ defmodule DebtCeiling.Tracer do
   # arguments are literal. Only a module in which one was seen is read. Where the debug info cannot be
   # read, the record says so: a record that said nothing would pass for one without such calls.
   #
-  # Elixir 1.18 reports no event for an `apply/3` that a macro writes, so such a call is found in a module
+  # Elixir 1.18.0 to 1.18.3 report no event for an `apply/3` that a macro writes, so such a call is found in a module
   # that has another one, and then has no location of its own.
   defp literal_calls(module, bytecode) do
     with %{sites: %{^module => seen}} = state <- current() do

@@ -345,6 +345,22 @@ defmodule DebtCeiling.Compiler.MessagesTest do
     refute text =~ "bug in debt_ceiling"
   end
 
+  test "dropped/1 names every module without debug info, so they are mended in one go" do
+    no_debug = fn name ->
+      "#{name} uses apply/3 or Function.capture/3, and the module has no debug info (x)"
+    end
+
+    files = for name <- ~w(A B C), do: {"lib/#{String.downcase(name)}.ex", [no_debug.(name)]}
+    text = Messages.dropped(files).text
+
+    for name <- ~w(A B C), do: assert(text =~ no_debug.(name))
+    # The advice once, and a bug of the tracer's own in the same files is not hidden.
+    assert length(String.split(text, "Compile with debug info")) == 2
+
+    text = Messages.dropped([{"lib/a.ex", [no_debug.("A")]}, {"lib/b.ex", ["boom"]}]).text
+    assert text =~ no_debug.("A") and text =~ "boom" and text =~ "bug in debt_ceiling"
+  end
+
   test "other_version/1 has no list of files: it is most often all of them" do
     assert Messages.other_version(3).text ==
              "debt: the calls in 3 files are not counted, as another version of debt_ceiling recorded " <>

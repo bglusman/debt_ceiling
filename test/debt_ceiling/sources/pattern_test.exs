@@ -134,6 +134,21 @@ defmodule DebtCeiling.Sources.PatternTest do
       Enum.map(findings, & &1.line)
     end
 
+    test "an apply/3 whose module or function is a module attribute or an unquote is not seen",
+         %{tmp_dir: dir} do
+      # Debt tags read the expanded code and count lines 3 and 4; a pattern rule reads the source.
+      source = """
+      defmodule P11.Cart do
+        @m Application
+        def a, do: apply(@m, :get_env, [:app, :k])
+        defmacro b(name), do: quote(do: apply(Application, unquote(name), [:app, :k]))
+        def c, do: apply(Application, :get_env, [:app, :k])
+      end
+      """
+
+      assert lines_in(dir, source, @get_env) == [5]
+    end
+
     test "a parenless pipe into an imported function is a call", %{tmp_dir: dir} do
       source = """
       defmodule P04 do

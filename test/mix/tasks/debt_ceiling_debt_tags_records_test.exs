@@ -335,12 +335,22 @@ defmodule Mix.Tasks.DebtCeiling.DebtTagsRecordsTest do
       end
       """
 
-      write(ctx.tmp_dir, %{"lib/orders.ex" => orders})
+      invoices = """
+      defmodule Shop.Invoices do
+        @compile {:debug_info, false}
+        def total(x), do: apply(Shop.Pricing, :compute, [x, 3])
+      end
+      """
+
+      write(ctx.tmp_dir, %{"lib/orders.ex" => orders, "lib/invoices.ex" => invoices})
 
       assert {1, output} = debt(ctx.tmp_dir)
 
-      assert output =~
-               "Shop.Orders uses apply/3 or Function.capture/3, and the module has no debug info"
+      # Every such module is named, not the first only.
+      for module <- ["Shop.Orders", "Shop.Invoices"] do
+        assert output =~
+                 "#{module} uses apply/3 or Function.capture/3, and the module has no debug info"
+      end
 
       assert output =~ "Compile with debug info"
       refute output =~ "bug in debt_ceiling"

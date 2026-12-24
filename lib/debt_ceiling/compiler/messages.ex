@@ -229,10 +229,12 @@ defmodule DebtCeiling.Compiler.Messages do
   @doc false
   # Files the tracer failed on, with what went wrong.
   @spec dropped([{String.t(), [String.t(), ...]}, ...]) :: Message.t()
-  def dropped([{_file, [error | _]} | _] = files) do
+  def dropped([{_file, [_ | _]} | _] = files) do
+    {errors, advice} = DebtCeiling.Calls.describe_errors(Enum.map(files, &elem(&1, 1)))
+
     problem(
       "some calls in #{count(files, "file")} are not counted, as DebtCeiling.Tracer failed on them: " <>
-        "#{some(Enum.map(files, &elem(&1, 0)))} (#{error}). #{DebtCeiling.Calls.error_advice(error)}"
+        "#{some(Enum.map(files, &elem(&1, 0)))} (#{errors}). #{advice}"
     )
   end
 
