@@ -36,7 +36,7 @@ writes.
 ```elixir
 def deps do
   [
-    {:debt_ceiling, "~> 0.1.0-alpha", only: [:dev, :test], runtime: false}
+    {:debt_ceiling, "~> 0.1.0-alpha.2", only: [:dev, :test], runtime: false}
   ]
 end
 ```
@@ -298,7 +298,8 @@ count: see [The file is the count](ci.md#the-file-is-the-count)), and so does an
 [`on_due: :fail`](debt-tags.md#deadlines).
 
 To land a rise that the team agreed to without loosening a hard rule for good, give it an `allow_rise:`;
-see [When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise).
+see [When the team agrees to a rise](ci.md#when-the-team-agrees-to-a-rise). The room up to `to` is
+open to every pull request until the line is deleted.
 
 ## Baseline files
 

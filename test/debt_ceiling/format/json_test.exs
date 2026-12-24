@@ -149,13 +149,13 @@ defmodule DebtCeiling.Format.JSONTest do
       %Outcome{rule: :r, policy: :ceiling, tier: :hard, status: :review, allow_rise: allow}
     end
 
-    allow = %{to: 24, reason: "tenant migration", applied: true}
+    allow = %{to: 24, reason: "tenant migration", applied: true, left: 4}
+    json = %{"to" => 24, "reason" => "tenant migration", "applied" => true, "left" => 4}
 
     for {given, expected} <- [
           {nil, nil},
-          {allow, %{"to" => 24, "reason" => "tenant migration", "applied" => true}},
-          {%{allow | applied: false},
-           %{"to" => 24, "reason" => "tenant migration", "applied" => false}}
+          {allow, json},
+          {%{allow | applied: false, left: nil}, %{json | "applied" => false, "left" => nil}}
         ] do
       report = decode(%Report{root: "/p", mode: :check, outcomes: [outcome.(given)]})
       assert [%{"allow_rise" => ^expected}] = report["rules"]

@@ -14,7 +14,7 @@ defmodule DebtCeiling.Policy.Ceiling do
   # committed baseline (which `mix debt_ceiling.update` and a commit take care of), and not what other
   # parts of a run fail for.
 
-  alias DebtCeiling.{Baseline, Finding, Outcome, Rule}
+  alias DebtCeiling.{Baseline, Finding, Outcome, Rule, Words}
   alias DebtCeiling.Policy.Tier
 
   @no_baseline_yet "no baseline yet"
@@ -110,7 +110,7 @@ defmodule DebtCeiling.Policy.Ceiling do
     {base_total, base_rose, base_notes, base_violation?} = judge_base(base, counted, total)
 
     {status, allow_notes, allow_rise} =
-      judge_allowance(rule, committed_violation?, base_violation?, base_total, total)
+      judge_allowance(rule, committed_violation?, base_violation?, base_total, total, nil)
 
     %Outcome{
       rule: rule.name,
@@ -145,10 +145,25 @@ defmodule DebtCeiling.Policy.Ceiling do
 
   def allowance(%Rule{}), do: nil
 
-  # The status, the notes and the report of the allowance. Only a rise against the base branch is let
-  # through, and only when nothing else is wrong with the rule: a rise over the committed baseline fails
-  # as it always does. `allow_rise` says whether the allowance was used.
-  defp judge_allowance(rule, committed_violation?, base_violation?, base_total, total) do
+  # The status, the notes and the report of the allowance. Only a rise of the total against the base
+  # branch is let through, and only when nothing else is wrong with the rule: a rise over the committed
+  # baseline fails as it always does. `allow_rise` says whether the allowance was used.
+  #
+  # `group_rises` is `{group, rise}` for each group of a grouped rule that rose over its base total (a
+  # group the base lacks rises from 0), nil when the base's groups are not known. The groups' rises
+  # together must fit in what the total may still rise: a call moved from one group to another is not a
+  # rise of the total, and the allowance is for that.
+  #
+  # A run with a base also says how much room an allowance has left, whether or not anything rose: it
+  # stays open to every pull request until the line is deleted.
+  defp judge_allowance(
+         rule,
+         committed_violation?,
+         base_violation?,
+         base_total,
+         total,
+         group_rises
+       ) do
     plain = Tier.status(rule.tier, committed_violation? or base_violation?)
 
     case allowance(rule) do
@@ -158,34 +173,76 @@ defmodule DebtCeiling.Policy.Ceiling do
       %{to: to, reason: reason} = allow ->
         stale = stale_allowance(base_total, to)
         rise? = base_violation? and not committed_violation?
+        left = if is_integer(base_total), do: max(to - base_total, 0)
 
         # An allowance the base branch has used up allows nothing, whatever the total is now (a call moved
         # between groups can lower it).
-        used? = rise? and total <= to and stale == []
+        verdict =
+          cond do
+            not rise? -> :idle
+            total > to -> :above
+            stale != [] -> :stale
+            group_rises == nil -> :used
+            total <= base_total -> {:moved, group_rises}
+            sum_rises(group_rises) > to - base_total -> {:groups_over, group_rises}
+            true -> :used
+          end
 
         {status, notes} =
-          cond do
-            used? ->
+          case verdict do
+            :used ->
               {:review,
                [
                  "allow_rise: the total rose from #{base_total} to #{total} against the base branch, " <>
-                   "which is allowed up to #{to}: #{reason}"
+                   "which is allowed up to #{to}, leaving #{to - total}: #{reason}"
                ]}
 
-            rise? and total > to ->
+            :above ->
               {plain,
                [
                  "allow_rise: the total is #{total - to} above the #{to} that allow_rise allows " <>
                    "(base #{base_total}, now #{total}): #{reason}"
                ]}
 
-            true ->
-              {plain, []}
+            {:moved, rises} ->
+              {plain,
+               [
+                 "allow_rise: the total did not rise (base #{base_total}, now #{total}), so it does not " <>
+                   "apply: it is for a rise of the total, not for a move between groups; " <>
+                   "#{rises_text(rises)}: #{reason}"
+               ]}
+
+            {:groups_over, rises} ->
+              {plain,
+               [
+                 "allow_rise: the groups rose by #{sum_rises(rises)} together over their base totals " <>
+                   "(#{rises_text(rises, false)}), but the total may rise by #{to - base_total} at most " <>
+                   "(base #{base_total}, allowed up to #{to}): #{reason}"
+               ]}
+
+            _ ->
+              {plain, open_room(base_total, to, left, reason)}
           end
 
-        {status, notes ++ stale, Map.put(allow, :applied, used?)}
+        {status, notes ++ stale, Map.merge(allow, %{applied: verdict == :used, left: left})}
     end
   end
+
+  defp sum_rises(rises), do: rises |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+
+  defp rises_text(rises, lead? \\ true) do
+    text = Words.some(for({group, n} <- rises, do: "#{group} by #{n}"), 10)
+    if lead?, do: "rose: #{text}", else: text
+  end
+
+  # What a run with a base says of an allowance that allows something, rise or no rise.
+  defp open_room(base_total, to, left, reason) when is_integer(base_total) and base_total < to,
+    do: [
+      "allow_rise: room for #{left} more (base #{base_total}, up to #{to}), open to every pull " <>
+        "request until the line is deleted: #{reason}"
+    ]
+
+  defp open_room(_base_total, _to, _left, _reason), do: []
 
   # An allowance the base branch has used up (or passed) allows nothing any more.
   defp stale_allowance(base_total, to) when is_integer(base_total) and base_total >= to,
@@ -301,7 +358,14 @@ defmodule DebtCeiling.Policy.Ceiling do
     violation? = committed_violation? or base_violation?
 
     {status, allow_notes, allow_rise} =
-      judge_allowance(rule, committed_violation?, base_violation?, base_total, total)
+      judge_allowance(
+        rule,
+        committed_violation?,
+        base_violation?,
+        base_total,
+        total,
+        group_rises(judged, base_groups)
+      )
 
     %Outcome{
       rule: rule.name,
@@ -323,6 +387,21 @@ defmodule DebtCeiling.Policy.Ceiling do
       group_notes: committed_notes ++ base_notes
     }
   end
+
+  # How much each group rose over its base total, a group the base lacks from 0; nil when the base's
+  # groups are not known (then only the total can be compared).
+  defp group_rises(judged, base_groups) when is_map(base_groups) do
+    for {g, _rose, _committed_rose?, base_rose?} <- judged,
+        rise = group_rise(g, base_rose?),
+        rise > 0,
+        do: {g.group, rise}
+  end
+
+  defp group_rises(_judged, _base_groups), do: nil
+
+  defp group_rise(g, true), do: g.total - g.base_total
+  defp group_rise(%{base: :missing} = g, false), do: g.total
+  defp group_rise(_g, false), do: 0
 
   @doc false
   # Whether `baseline` has a row whose key is too short for the group column.

@@ -447,8 +447,9 @@ defmodule Mix.Tasks.DebtCeilingTest do
 
       assert {:ok, lines} = run("debt_ceiling.explain", ["todo"])
 
-      assert ("  allow_rise: a rise against the base branch is reviewed, not refused, up to a total " <>
-                "of 24: tenant migration, paid back in January") in String.split(
+      assert ("  allow_rise: a rise of the total against the base branch is reviewed, not refused, " <>
+                "up to 24, for any pull request until the line is deleted: " <>
+                "tenant migration, paid back in January") in String.split(
                text(lines),
                "\n"
              )

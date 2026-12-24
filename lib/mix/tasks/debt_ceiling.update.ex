@@ -3,18 +3,20 @@ defmodule Mix.Tasks.DebtCeiling.Update do
 
   @moduledoc """
   Rewrites ceiling baselines to the current counts, including a rise. Replaces a baseline that holds merge
-  conflict markers.
+  conflict markers. Ledger and signal rules have no baseline file.
 
   A rise is for a rule with `tier: :reviewed`, where CI lists it for the reviewer. `mix debt_ceiling --check
   --base REF` in CI still refuses a rise of a `:hard` rule, whatever the committed file says: it compares the
   count with the base branch's. To land a rise that was agreed, give the rule an `allow_rise:` in the same
-  pull request, which lets a rise up to a total through as a review and leaves the rule hard:
+  pull request, which lets a rise of the total up to `to` through as a review and leaves the rule hard:
 
       config_reads: [pattern: ..., allow_rise: [to: 24, reason: "tenant migration, paid back in January"]]
 
-  The report lists a rule whose `allow_rise:` is new or higher for the reviewer. Delete it in the next pull
-  request, or when the base branch's total reaches `to`: the report says so. For one line of code, the
-  rule's `exempt_marker:` takes it out of the count without a rise.
+  For a rule with `group_by:` (every debt tag rule) the groups' rises over their base totals must also fit
+  in what the total may still rise, so a call moved from one group to another is not excused. The room up
+  to `to` is open to every pull request until the line is deleted, and every `--base` run lists the rule
+  with what is left. Delete it in the next pull request. For one line of code, the rule's `exempt_marker:`
+  takes it out of the count without a rise.
 
       mix debt_ceiling.update [--rule NAME]... [--base REF]
 

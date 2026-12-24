@@ -2,8 +2,8 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
   @shortdoc "Explains what one debt rule counts"
 
   @moduledoc """
-  Prints a rule's message, its source, policy, tier and paths, and the source's own explanation when it
-  has one.
+  Prints a rule's message, its source, policy, tier, `allow_rise:`, `allowed_in:` and `exempt_marker:` where
+  it has them, its paths and exclusions, and the source's own explanation when it has one.
 
       mix debt_ceiling.explain RULE
 
@@ -85,8 +85,8 @@ defmodule Mix.Tasks.DebtCeiling.Explain do
 
       %{to: to, reason: reason} ->
         [
-          "  allow_rise: a rise against the base branch is reviewed, not refused, up to a total of " <>
-            "#{to}: #{DebtCeiling.Words.one_line(reason)}"
+          "  allow_rise: a rise of the total against the base branch is reviewed, not refused, up to " <>
+            "#{to}, for any pull request until the line is deleted: #{DebtCeiling.Words.one_line(reason)}"
         ]
     end
   end

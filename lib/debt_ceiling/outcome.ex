@@ -40,8 +40,11 @@ defmodule DebtCeiling.Outcome do
   groups that rose, each against the base branch's row when its group rose there.
 
   `allow_rise` is nil unless the rule sets `allow_rise:` (a hard ceiling rule). A rise against the base
-  branch is then a `:review` instead of a `:fail`, with a note, when the rule's total is at most `to`; it
-  says whether that happened in `applied`. A rise over the committed baseline is never allowed.
+  branch is then a `:review` instead of a `:fail`, with a note, when the rule's total is at most `to`, and
+  for a rule with groups the groups' rises over their base totals together fit in `to` minus the base
+  total (a call moved between groups is not a rise of the total); it says whether that happened in
+  `applied`. A rise over the committed baseline is never allowed. With a base, a note also says how much
+  room is left, whether or not anything rose.
 
   For a ledger rule, `new`, `changed` and `resolved` split the findings against the base side:
   `changed` lists the findings present on both sides whose `data` differs (they are also in `new`
@@ -95,10 +98,16 @@ defmodule DebtCeiling.Outcome do
   ]
 
   @typedoc """
-  A hard rule's `allow_rise:`: `applied` is true when it turned a rise against the base branch into a
-  `:review`.
+  A hard rule's `allow_rise:`: `applied` is true when it is why a rise against the base branch did not
+  fail, so only for a `:review` the allowance made, never for a rule that fails. `left` is how much the
+  base branch's total leaves under `to` (nil without a base total).
   """
-  @type allow_rise :: %{to: pos_integer(), reason: String.t(), applied: boolean()}
+  @type allow_rise :: %{
+          to: pos_integer(),
+          reason: String.t(),
+          applied: boolean(),
+          left: non_neg_integer() | nil
+        }
 
   @type group :: %{
           group: String.t(),
@@ -130,6 +139,18 @@ defmodule DebtCeiling.Outcome do
           violation: boolean(),
           reasons: [reason()]
         }
+
+  @doc false
+  # An allowance is applied only when it is why a rise did not fail, so a rule that fails for another
+  # reason (an uncommitted fall, an error, a missed deadline) has not applied it, whatever the policy
+  # found.
+  @spec settle_allowance(t()) :: t()
+  def settle_allowance(
+        %__MODULE__{status: :fail, allow_rise: %{applied: true} = allow} = outcome
+      ),
+      do: %{outcome | allow_rise: %{allow | applied: false}}
+
+  def settle_allowance(%__MODULE__{} = outcome), do: outcome
 
   @doc false
   # Adds `reason` to the outcome's `reasons`, once, in the order of the `t:reason/0` type.

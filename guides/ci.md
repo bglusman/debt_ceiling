@@ -93,10 +93,29 @@ config_reads: [
 ]
 ```
 
-Run `mix debt_ceiling.update`, commit the baseline and the config. A rise against the base branch with the
-rule's total at most `to` is then a `REVIEW` instead of a `FAIL`, with a note that names the base total, the
-new total, `to` and the reason; the check passes, and the report lists the rule under "Rules that now allow
-a rise" for the reviewer. Above `to` it fails, and the note says by how much. The rule stays hard: unlike
+Run `mix debt_ceiling.update`, commit the baseline and the config. A rise of the total against the base
+branch with the rule's total at most `to` is then a `REVIEW` instead of a `FAIL`, with a note that names
+the base total, the new total, `to`, what is left and the reason; the check passes, and the report lists the
+rule under "Rules that now allow a rise" for the reviewer. Above `to` it fails, and the note says by how
+much.
+
+For a rule with `group_by:` (every debt tag rule) it is the total that may rise. A call moved from one
+group to another leaves the total as it was, and fails; and the groups' rises over their base totals,
+added up, must fit in what the total may still rise (`to` minus the base total). Otherwise the rule fails,
+and the note names the groups that rose.
+
+`to` is a cap, not a one-time pass: several pull requests may use up the room, which is how a migration in
+steps lands. That is also why **the room is open to every pull request until the line is deleted**. Any
+unrelated pull request that adds a call below `to` passes as a `REVIEW` too. So every `--base` run lists
+each rule whose allowance still allows something, with what is left and the reason, whether or not anything
+rose in that pull request:
+
+```
+ok config_reads: 20 (baseline 20, base 20)
+  note: allow_rise: room for 4 more (base 20, up to 24), open to every pull request until the line is deleted: tenant migration, paid back in January
+```
+
+The rule stays hard: unlike
 `tier: :reviewed`, nothing else about it is loosened. Both keys are required (`to:` a positive integer,
 `reason:` a text that is not blank), and the option is for hard ceiling rules only: another rule's rise is
 never refused, or there is no ceiling.
@@ -106,8 +125,8 @@ refuses it until you run `mix debt_ceiling.update`), a fall nobody committed, a 
 that could not be counted, and an overdue debt tag with `on_due: :fail`. The compiler's line for a new
 call says that CI allows the rise when the rule's new total is within `to`.
 
-Take the option out in the next pull request, or when the base branch's total reaches `to`: the report
-says that it allows nothing then. Lowering it or removing it is not listed. For one line of code,
+Take the option out when the migration is done, or when the base branch's total reaches `to`: the report
+says that it allows nothing then. Nothing takes it out for you. Lowering it or removing it is not listed. For one line of code,
 `exempt_marker:` does it without a rise.
 
 ## The file is the count
@@ -226,8 +245,9 @@ finding with its fingerprint, and the overdue tags in `"overdue"`. These fields 
 - A call that is in a template has `data.at`, the template's file and line.
 - With `--base`, `lifecycle.changed_settings` lists the settings (`deadlines`, `debt_tags`, `strict`)
   that changed, and `lifecycle.raised_allowances` the rules whose `allow_rise:` is new or has a higher `to`.
-- A rule has `"allow_rise"`: `null`, or `{"to", "reason", "applied"}` when it sets `allow_rise:`, `applied`
-  being true when it turned a rise against the base side into a `"review"`.
+- A rule has `"allow_rise"`: `null`, or `{"to", "reason", "applied", "left"}` when it sets `allow_rise:`, `applied`
+  being true when it is why a rise against the base side did not fail (a `"review"`; never for a rule that
+  fails), and `left` what the base side's total leaves under `to` (`null` without a base total).
 - Each finding has `"count"`, what it adds to its key's row: 1 unless its source says otherwise, and 0 for
   a debt tag's own finding. A ceiling's `"total"` is the sum, not the number of findings.
 - A signal finding has the boolean `violation`.

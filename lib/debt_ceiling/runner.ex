@@ -260,7 +260,7 @@ defmodule DebtCeiling.Runner do
   end
 
   defp result({outcome, written}, debt \\ []),
-    do: %{outcome: outcome, written: written, debt: debt}
+    do: %{outcome: Outcome.settle_allowance(outcome), written: written, debt: debt}
 
   defp judge(%Rule{policy: :ceiling} = rule, head, run),
     do: RunnerCeiling.run(rule, run.mode, run.root, head, run.base_totals[rule.name])

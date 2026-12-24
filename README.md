@@ -102,7 +102,8 @@ could not be made (an unreadable file, a missing path) is an error, never a zero
 
 When the team agrees to a rise on a hard ceiling rule, `allow_rise: [to: 120, reason: "..."]` turns a rise
 against the base branch into `REVIEW` while the rule's total stays at or below `to`; above it, the run still
-fails. See the [CI guide](guides/ci.md).
+fails. The room up to `to` stays open to every pull request until the line is deleted, and every `--base`
+run lists it. See the [CI guide](guides/ci.md).
 
 ## Guides
 

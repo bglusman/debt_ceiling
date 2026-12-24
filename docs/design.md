@@ -130,15 +130,15 @@ refactors a team kept, and complexity scores added nothing beyond file size.
   report, exits non-zero on a `:fail`. Rewrites baseline rows when they differ from the counts and the
   rule's total did not rise (so a fall is kept, and rows follow moved code), and prints each file it
   changed (`Updated .debt_ceiling/config_reads.txt (14 -> 12). Commit this change.`). Never raises a total.
-- `mix debt_ceiling --check`: CI mode. Writes nothing tracked. Fails on a `:fail`, and when a rule's
-  committed total is above its counted total (a fall nobody committed). Stale rows with an unchanged total
-  do not fail.
+- `mix debt_ceiling --check`: CI mode. Writes nothing tracked. Fails on a `:fail`, and when the committed
+  file is not the count: a total above the counted total (a fall nobody committed), rows that differ at the
+  same total, a reviewed rule's rise over the file, or no committed baseline (section 6.2).
 - `--base <ref>`: compares with the base side (section 6.2, "The base side"). Ledger rules compute their
   "before" from the same commit.
 - `mix debt_ceiling.update [--rule NAME]`: rewrites baselines to the current counts, including a rise
   (for a reviewed rule, or a hard one with an `allow_rise:` that covers it); `--base` reports any rise it wrote.
   Overwrites a baseline file that holds git conflict markers without parsing it.
-- `mix debt_ceiling.report --format terminal|markdown|json [--base REF] [--out PATH]`. JSON is written only
+- `mix debt_ceiling.report --format terminal|json [--base REF] [--out PATH]`. JSON is written only
   with `--out`, so compiler output on stdout cannot corrupt it.
 - `mix debt_ceiling.explain RULE`: the rule's message, what it counts, and the source's explanation.
 - `mix igniter.install debt_ceiling`: writes `.debt_ceiling.exs` with the recommended pack, adds the
@@ -196,8 +196,14 @@ hard total changes the rule (narrows it, adds an `exempt_marker`, moves it to re
 baseline with `update` and gives the rule an `allow_rise: [to: n, reason: r]`. Either change is shown to the
 reviewer by `--base`. Moving a rule to reviewed loosens it for good; `allow_rise:` does not: a rise against the
 base side with the rule's total at most `to` is a `:review` (a note names the base total, the new total,
-`to` and the reason), above it a `:fail` (the note says by how much), and a base total that has reached `to`
-makes the note say that the option allows nothing and can go. It is for hard ceiling rules only (a rise of
+`to`, what is left and the reason), above it a `:fail` (the note says by how much), and a base total that
+has reached `to` makes the note say that the option allows nothing and can go. For a rule with groups it is
+a rise of the total that is allowed, never a move between groups: the groups' rises over their base totals
+(a group the base lacks rises from 0) together must fit in `to` minus the base total, or the rule fails and
+the note names the groups. `to` stays a cap that several pull requests may use up (a migration in steps),
+so the room is open to every pull request until the line is deleted; to make that visible, every `--base`
+run notes each rule whose allowance still has room, with what is left, whether or not anything rose.
+`applied` in the report is true only when the allowance is why the rise did not fail. It is for hard ceiling rules only (a rise of
 another rule is never refused, and the others have no ceiling), and it excuses nothing but a rise against the
 base side: not a rise over the committed baseline (a plain run refuses it until `update` writes it), an
 uncommitted fall, a missing baseline, an error, or an overdue tag. Adding it or raising `to` is listed under

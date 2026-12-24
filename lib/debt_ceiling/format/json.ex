@@ -40,8 +40,10 @@ defmodule DebtCeiling.Format.JSON do
   findings where they differ.
 
   `allow_rise` is null unless the rule sets `allow_rise:` (a hard ceiling rule): `{"to", "reason",
-  "applied"}`, where `applied` is true when it turned a rise against the base branch into a `"review"`
-  (`"status"` says so; `"violation"` stays true and the rule's `"notes"` say what was allowed).
+  "applied", "left"}`, where `applied` is true when it is why a rise against the base branch did not fail
+  (a `"review"`; never for a rule whose `"status"` is `"fail"`; `"violation"` stays true and the rule's
+  `"notes"` say what was allowed) and `left` is what the base branch's total leaves under `to`, null without
+  a base total.
 
   `groups` lists a grouped ceiling's groups (empty for other rules), each
   `{"group", "total", "baseline_total", "base_total", "base", "status"}`: `baseline_total` is null when the
@@ -143,8 +145,8 @@ defmodule DebtCeiling.Format.JSON do
 
   defp allow_rise(nil), do: nil
 
-  defp allow_rise(%{to: to, reason: reason, applied: applied}),
-    do: %{"to" => to, "reason" => text(reason), "applied" => applied}
+  defp allow_rise(%{to: to, reason: reason, applied: applied, left: left}),
+    do: %{"to" => to, "reason" => text(reason), "applied" => applied, "left" => left}
 
   defp group(g) do
     %{
