@@ -66,7 +66,7 @@ defmodule Mix.Tasks.Compile.DebtCeilingTest do
       assert {0, [line, _], _} = compile(dir)
 
       assert line =~
-               "This raises its ceiling 1 -> 2; CI allows the rise, as the total stays within the 2 that"
+               "This raises its ceiling 1 -> 2; allow_rise lets the rule rise to 2 in all"
 
       refute line =~ "refuses"
 

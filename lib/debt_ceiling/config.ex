@@ -600,7 +600,7 @@ defmodule DebtCeiling.Config do
   defp validate_file_opts(name, opts) do
     checks = [
       fn -> OptionChecks.check_allowed_in(opts) end,
-      fn -> OptionChecks.check_string(opts, :exempt_marker) end
+      fn -> OptionChecks.check_exempt_marker(opts) end
     ]
 
     Enum.find_value(checks, :ok, fn check ->

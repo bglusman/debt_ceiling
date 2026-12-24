@@ -122,8 +122,8 @@ The tracer sees what the Elixir compiler resolves. These calls are not counted:
   `apply(Mod, :f, [a | rest])`, `Function.capture(Mod, :f, arity)` with a variable, and `struct/2`. (With a
   literal module, function and argument list or arity they are counted, below);
 - code in a module body, outside any function, in a dynamic call (`@x apply(Mod, :f, [1])`);
-- on Elixir 1.18, an `apply/3` a macro writes, in a module that has no other `apply/3` or
-  `Function.capture/3`: that version tells the tracer nothing of it;
+- on Elixir 1.18.0 to 1.18.3, an `apply/3` a macro writes, in a module that has no other `apply/3` or
+  `Function.capture/3`: those versions tell the tracer nothing of it (1.18.4 and later do);
 - a struct in module-body code (e.g. `@default %S{}`);
 - calls in a module made with `Module.create/3`, unless it is given `__ENV__` (or another `Macro.Env`)
   in the process that is compiling the file; in a process spawned during compilation (`Task.async/1`) it
@@ -160,7 +160,11 @@ project of 2,000 modules, reading the 200 that had an `apply/3` added no measura
 within 3%, the spread between runs).
 
 A [pattern rule](configuration.md#pattern-rules) on `{:call, Module, :fun}` counts the same calls, read
-from the source: it takes a "literal" as defined here, and also counts a `defdelegate` to the module.
+from the source, but the two do not agree on what is literal. Debt tags read the expanded code, so
+`apply(@mod, @fun, [1, 2])` (module attributes) and `apply(Pricing, unquote(name), [1, 2])` in a macro's
+quote, which expand to atoms, are counted. A pattern rule reads the source before expansion, and does not
+see a module attribute or an `unquote` as a module or a function: it needs the atom, an alias or
+`__MODULE__` written there. A pattern rule also counts a `defdelegate` to the module.
 
 ### Build records
 

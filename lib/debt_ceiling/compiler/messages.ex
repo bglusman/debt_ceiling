@@ -52,10 +52,10 @@ defmodule DebtCeiling.Compiler.Messages do
   defp effect(%{ceiling: ceiling, verdict: verdict} = new, rule) do
     case verdict do
       {:rises, total} ->
-        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule, false)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total}#{refused(rule)}#{assumed(new)}"
 
       {:rises_at_least, total} ->
-        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule, true)}#{assumed(new)}"
+        "This raises its ceiling #{ceiling} -> #{total} or more#{refused(rule)}#{assumed(new)}"
 
       :holds ->
         "Its ceiling of #{ceiling} holds; run mix debt_ceiling to update #{baseline(rule)}." <>
@@ -81,20 +81,17 @@ defmodule DebtCeiling.Compiler.Messages do
       "#{files} not compiled in this environment."
   end
 
-  # A hard rule's rise is refused by CI, unless the rule's `allow_rise:` covers the rule's new total.
-  # `at_least?`: the total may be higher than said.
-  defp refused(%{tier: :hard, allow: %{to: to}, total: total}, at_least?) when total <= to do
-    if at_least?,
-      do: "; CI allows the rise up to #{to} (allow_rise), if the total stays there.",
-      else: "; CI allows the rise, as the total stays within the #{to} that allow_rise allows."
-  end
+  # A hard rule's rise is refused by CI, unless the rule's `allow_rise:` covers it. That depends on the base
+  # branch, which a compile does not read, so within `to` this only says that CI can accept it.
+  defp refused(%{tier: :hard, allow: %{to: to}, total: total}) when total <= to,
+    do: "; allow_rise lets the rule rise to #{to} in all, so CI can accept it."
 
-  defp refused(%{tier: :hard, allow: %{to: to}, total: total}, _at_least?),
+  defp refused(%{tier: :hard, allow: %{to: to}, total: total}),
     do:
       "; CI refuses the rise: the total would be #{total}, above the #{to} that allow_rise allows."
 
-  defp refused(%{tier: :hard}, _at_least?), do: "; CI refuses the rise."
-  defp refused(_rule, _at_least?), do: "."
+  defp refused(%{tier: :hard}), do: "; CI refuses the rise."
+  defp refused(_rule), do: "."
 
   defp baseline(rule), do: Baseline.relative_path(rule.name)
 
@@ -229,10 +226,12 @@ defmodule DebtCeiling.Compiler.Messages do
   @doc false
   # Files the tracer failed on, with what went wrong.
   @spec dropped([{String.t(), [String.t(), ...]}, ...]) :: Message.t()
-  def dropped([{_file, [error | _]} | _] = files) do
+  def dropped([{_file, [_ | _]} | _] = files) do
+    {errors, advice} = DebtCeiling.Calls.describe_errors(Enum.map(files, &elem(&1, 1)))
+
     problem(
       "some calls in #{count(files, "file")} are not counted, as DebtCeiling.Tracer failed on them: " <>
-        "#{some(Enum.map(files, &elem(&1, 0)))} (#{error}). #{DebtCeiling.Calls.error_advice(error)}"
+        "#{some(Enum.map(files, &elem(&1, 0)))} (#{errors}). #{advice}"
     )
   end
 

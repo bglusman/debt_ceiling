@@ -129,10 +129,18 @@ defmodule DebtCeiling.Runner do
       once: once
     }
 
+    plan(rules, context)
+
     {ledger_base, ledger_notes} =
-      LedgerBase.findings(base, rules, context, fn rule, context ->
-        with {:ok, findings, _notes} <- findings(rule, context), do: {:ok, findings}
-      end)
+      LedgerBase.findings(
+        base,
+        rules,
+        context,
+        fn rule, context ->
+          with {:ok, findings, _notes} <- findings(rule, context), do: {:ok, findings}
+        end,
+        &plan/2
+      )
 
     run = %{
       root: root,
@@ -297,15 +305,44 @@ defmodule DebtCeiling.Runner do
     with :ok <- Files.check_paths(context.config, rule), do: findings(rule, context)
   end
 
-  # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there.
+  # Runs the rule's source in `context` (HEAD's or the base side's), on the rule's files there. The files
+  # it reads and parses are kept for the rules that run after it (`Runner.Once`), and let go of when none
+  # is left that may ask for them.
   defp findings(rule, %Context{} = context) do
+    with {:ok, files} <- selected_files(rule, context) do
+      planned = Once.begin(context.once, context.root, rule.name)
+
+      try do
+        with {:ok, findings, notes} <-
+               call_source(rule.source, %{context | rule: rule, files: files}, rule.opts) do
+          findings =
+            findings |> FileKeys.drop_allowed(rule) |> FileKeys.drop_exempt(context.root, rule)
+
+          {:ok, findings, notes}
+        end
+      after
+        Once.finish(context.once, context.root, planned)
+      end
+    end
+  end
+
+  # The files the rule's source is given: its glob, the rule's paths, and what `allowed_in:` leaves.
+  defp selected_files(rule, %Context{} = context) do
     with {:ok, glob} <- file_glob(rule),
          {:ok, files} <- rule_files(context, rule, glob),
-         files = FileKeys.allowed_out(files, rule),
-         {:ok, findings, notes} <-
-           call_source(rule.source, %{context | rule: rule, files: files}, rule.opts) do
-      {:ok, FileKeys.drop_exempt(findings, context.root, rule), notes}
+         do: {:ok, FileKeys.allowed_out(files, rule)}
+  end
+
+  # Before the rules run: which files each will be given, so that what one reads is kept for the ones
+  # that come after it and only for them. A rule that reads its files itself (regex), or needs none, plans
+  # none; one whose files cannot be listed fails when it runs.
+  defp plan(rules, %Context{once: once, root: root} = context) do
+    for rule <- rules, not Rule.compiled?(rule), rule.source != DebtCeiling.Sources.Regex do
+      with {:ok, files} <- selected_files(rule, context),
+           do: Once.plan(once, root, rule.name, files)
     end
+
+    :ok
   end
 
   # A directory that cannot be read has files that are not counted: the rule fails.

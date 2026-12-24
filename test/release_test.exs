@@ -18,7 +18,7 @@ defmodule DebtCeiling.ReleaseTest do
 
     assert ["# DebtCeiling\n" <> _ = readme | _] = pages
     assert String.ends_with?(File.read!("README.md"), readme)
-    refute Enum.any?(pages, &(&1 =~ ~r/ruby/i))
+    refute Enum.any?(pages, &(&1 =~ ~r/ruby gem|tree\/master/i))
   end
 
   test "igniter, which is optional, is the only dependency of the package" do

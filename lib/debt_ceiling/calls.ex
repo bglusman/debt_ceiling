@@ -127,6 +127,20 @@ defmodule DebtCeiling.Calls do
   end
 
   @doc false
+  # What to say of the errors the records of several files hold (`errors` is one list for each file): the
+  # first error, and every module that lacks debug info (up to ten of them), so that a project mends them in
+  # one go and not one compile at a time; and the advice for what is shown.
+  @spec describe_errors([[String.t()]]) :: {String.t(), String.t()}
+  def describe_errors(errors) do
+    all = errors |> Enum.concat() |> Enum.uniq()
+    {no_debug, others} = Enum.split_with(all, &String.contains?(&1, "has no debug info"))
+    shown = no_debug ++ Enum.take(others, 1)
+
+    {DebtCeiling.Words.some(shown, 10),
+     shown |> Enum.map(&error_advice/1) |> Enum.uniq() |> Enum.join(" ")}
+  end
+
+  @doc false
   # Lower-case hex SHA-256 of a file's content.
   @spec hash(iodata()) :: String.t()
   def hash(content), do: Base.encode16(:crypto.hash(:sha256, content), case: :lower)

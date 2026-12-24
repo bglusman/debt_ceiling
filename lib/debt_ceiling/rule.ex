@@ -34,7 +34,7 @@ defmodule DebtCeiling.Rule do
           paths: [String.t()] | nil,
           exclude: [String.t()],
           allowed_in: [String.t()],
-          exempt_marker: String.t() | nil,
+          exempt_marker: String.t() | Regex.t() | nil,
           opts: keyword(),
           digest: String.t()
         }

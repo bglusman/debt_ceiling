@@ -289,7 +289,7 @@ defmodule DebtCeiling.CLI do
   @doc "Prints `message` as an error and exits `{:shutdown, 1}`."
   @spec fail!(String.t()) :: no_return()
   def fail!(message) do
-    Mix.shell().error(message)
+    Mix.shell().error(DebtCeiling.Words.escape_lines(message))
     exit({:shutdown, 1})
   end
 

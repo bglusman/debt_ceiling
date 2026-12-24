@@ -123,7 +123,7 @@ never refused, or there is no ceiling.
 What `allow_rise:` does not excuse: a rise over the committed baseline (in a plain run, `mix debt_ceiling`
 refuses it until you run `mix debt_ceiling.update`), a fall nobody committed, a missing baseline, a rule
 that could not be counted, and an overdue debt tag with `on_due: :fail`. The compiler's line for a new
-call says that CI allows the rise when the rule's new total is within `to`.
+call says that CI can accept the rise when the rule's new total is within `to`.
 
 Take the option out when the migration is done, or when the base branch's total reaches `to`: the report
 says that it allows nothing then. Nothing takes it out for you. Lowering it or removing it is not listed. For one line of code,
@@ -162,10 +162,20 @@ CI that checks a pull request's merge ref, or a merge queue, finds both before m
 ## What the report prints
 
 A rule's `message:` may have several lines: the report prints them, indented under the rule, as does
-`mix debt_ceiling.explain`. That is the one text in the output that the config's author wrote. Everything
-else in a line (file names, findings, notes, a tag's reason, what git says) is on one line, and a line break
-or other control character in it is printed as `\n` or `\xNN`, so nothing in a scanned file can make a line
-of its own, such as a `::error` line that a CI reads as a command. The package prints no such command lines
+`mix debt_ceiling.explain`. That is the one text in the output that the config's author wrote, and it is
+escaped like the rest, line by line. Everything else in a line (file names, findings, notes, a tag's reason,
+what git says) is on one line, and the output of `mix compile` and of the tasks' errors is escaped the same
+way. In that text:
+
+- a line break is printed as `\n`, and any other control character, the C1 controls (U+0080 to U+009F)
+  included, as `\xNN`;
+- a line or paragraph separator (U+2028, U+2029) and a bidi embedding, override or isolate (U+202A to
+  U+202E, U+2066 to U+2069) as `\u{NNNN}`;
+- a `::` that starts a line, after any white space (GitHub's runner trims a line before it looks for a command),
+  as `\::`, and `##[` anywhere (its older command) as `#\#[`.
+
+So nothing in a scanned file, a file name, a key, a tag or what git says can make a line of its own, or a
+command that a CI reads, such as `::error` or `##[error]`. The package prints no such command lines
 itself.
 
 ## Commands

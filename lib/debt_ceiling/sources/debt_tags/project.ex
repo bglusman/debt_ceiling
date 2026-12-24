@@ -204,11 +204,10 @@ defmodule DebtCeiling.Sources.DebtTags.Project do
     case for {file, reason} <- stale, reason != :errors, do: file do
       [] ->
         failed = Enum.map(stale, &elem(&1, 0))
-        error = hd(outlines[hd(failed)].errors)
+        {errors, advice} = Calls.describe_errors(for file <- failed, do: outlines[file].errors)
 
         "DebtCeiling.Tracer failed on some calls in #{count(failed)} (#{named(failed)}), so they " <>
-          "cannot be counted: #{error}. " <>
-          Calls.error_advice(error)
+          "cannot be counted: #{errors}. " <> advice
 
       files ->
         "#{count(files)} still #{if length(files) == 1, do: "has", else: "have"} no current call " <>

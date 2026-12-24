@@ -5,9 +5,8 @@
 ### Upgrading from alpha.1
 
 Upgrade in a pull request that changes nothing else: the version, then `mix debt_ceiling.update`, and commit
-`.debt_ceiling/`. An alpha.1 file is no crash, but `--check` fails it as an uncommitted fall until it is
-written again, and a call added in the same pull request would be hidden by what the file holds too much.
-Counts can move:
+`.debt_ceiling/`. Until then `--check` fails with an uncommitted fall. A call added in the same pull request
+could go unnoticed. Counts can move:
 
 - A debt tag no longer counts as one of its own calls, so each tagged function's total falls by one.
 - `{:call, Module, :fun}` also counts `apply(Module, :fun, [a, b])`, `Function.capture(Module, :fun, 2)` and
@@ -51,14 +50,17 @@ Compile records and caches of an older build are not read: the next compile or r
 
 ### Changed
 
-- The rules of a run share the files they list, read and parse. 25 rules over 1,200 files took 6.7 s instead
-  of 23 s, and up to about 120 MB more memory.
+- The rules of a run share the files they list, read and parse: 25 rules over 1,200 files took 4.9 s instead
+  of 15.6 s, and 280 MB of memory instead of 150 MB. At most 40 MB of source stays parsed at once.
+- `exempt_marker:` means the same for every source: a marker in a comment after code exempts that line, and
+  one in a comment alone on its line exempts the next line too. The regex source used to exempt the next line
+  in more cases. It also takes a regex, matched against the comment from its `#`, so that a marker can need a
+  reason: `~r/^#\s*trust:\s*\S/`.
+- Nothing in the output can be read as a command by GitHub Actions: a `::` that starts a line and a `##[` are
+  escaped, and so are all control characters and those that reorder text.
 - A `message:` with several lines is printed as those lines.
-- The notes of an uncommitted fall or rise name the rows that fell or rose, once each. Their advice works
-  where it is printed: a rule that rose against the base is fixed with `mix debt_ceiling.update`, as a plain
-  run writes nothing for it.
-- `mix help debt_ceiling`, `debt_ceiling.update`, `debt_ceiling.report` and `debt_ceiling.explain` say what
-  the tasks do now.
+- The notes of an uncommitted fall or rise name the rows that fell or rose, and their advice works in the mode
+  it is printed in. `mix help` of each task says what it does now.
 - A module compiled with `debug_info: false` that calls `apply/3` or `Function.capture/3` fails a debt tag
   rule, as those calls cannot be read.
 
